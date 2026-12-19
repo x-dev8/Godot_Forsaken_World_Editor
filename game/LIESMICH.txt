@@ -164,11 +164,12 @@ Aufbau
                           [--rendering-method gl_compatibility] -s res://game/tests/render_compare.gd -- --shots=<Ordner>
                           [--name=<Vorsilbe>] [--alpha-mix=1.4] [--add-mode=screen|alpha] [--alpha-add=1.3] (Angleichen der
                           GFX unter Vulkan an GL, Bug-Fahrplan B29, gfx_parser.gd srgb_blend)
-  tests/restart_test.gd   Neustart, Absturz, Wiederverbinden (43 Prüfungen) mit eigenem Server: Neustart
+  tests/restart_test.gd   Neustart, Absturz, Wiederverbinden (44 Prüfungen) mit eigenem Server: Neustart
                           mitten im Kampf (Ort, Leben, Mana, Quest, Inventar bleiben), harter Absturz
                           (Quest bleibt, Ort = zuletzt gespeichert), Verbindung weg / hängt (erzwungene
                           Anmeldung übernimmt), 8 s Stillstand wie beim Laden einer Map (bleibt verbunden;
-                          Gegenprobe: Server mit net_timeout 2 trennt)
+                          Gegenprobe: Server mit net_timeout 2 trennt - aber nicht im Ladebildschirm, dort gilt
+                          net_timeout_load, S2)
   tests/reconnect_test.gd Client bei Verbindungsverlust (23 Prüfungen) mit eigenem Server: Server weg
                           mitten in der Welt -> Login mit Meldung, wieder anmelden, Figur an derselben
                           Stelle; zweite Anmeldung desselben Kontos (braucht die importierte s9)
@@ -478,6 +479,10 @@ In der Welt
   GFX-Shader einmal als lesbare Datei unter ECM_Import/shaders an, statt ihn in jede Szene einzubetten. s31 mit seinen
   NPC-Modellen lädt mit Vulkan in ~5,5 statt ~15 s (GL ~3 statt ~7 s); dafür die Maps einmal neu importieren. Mit GL
   werden die Shader hinter dem Ladebildschirm vorgewärmt (kein Hänger beim ersten Zaubern oder neuen Effekten).
+  Seit Performance-Fahrplan 4 S1 (2026-12-19) in Portionen über viele Bilder (~150 ms je Bild, höchstens 2 s vor dem
+  Zeigen der Welt), das Nötige zuerst: Karten-GFX nahe der Figur, dann die eigenen und die übrigen neu geladenen
+  Angriffs-GFX, dann die fernen Karten-GFX. Den Rest wärmt ein schneller Rechner danach Bild für Bild nach, ein langsamer
+  übersetzt ihn erst beim ersten Zeigen. Weltwechsel nach s1 unter GL 36 -> 13,5 s (Vulkan 6 s).
   Die eigene Figur prüft Gebäude jetzt mit der Kollisionsbox des Originals (0,6 m breit, 1,52 m hoch) statt mit der
   Modellhöhe: sie läuft unter niedrigen Balken hindurch wie im Original (z.B. die Bude am Wiederbelebungspunkt der
   Menschen in s9, an der die Autoroute vorher festhing).
@@ -495,7 +500,9 @@ In der Welt
   Werwolf-NPCs wie Edward Olgen schon in s43 "Land der Entstehung", der Server in s31 - dort steht er auch.
   Verbindung beim Laden (Bug-Fahrplan B16): Server und Client geben eine Verbindung erst nach 30 s ohne Antwort auf
   (Server-Einstellung net_timeout; ENet selbst nimmt 5 s, und so lange antwortete der Client beim Laden von s31 nicht -
-  der Werwolf flog im Ladebildschirm hinaus).
+  der Werwolf flog im Ladebildschirm hinaus). Im Ladebildschirm (ab der Figurenwahl bzw. dem Weltwechsel, bis der Client
+  "world_loaded" meldet) warten beide 300 s (Server-Einstellung net_timeout_load; Performance-Fahrplan 4 S2): ein langsamer
+  Rechner fragt beim Laden lange das Netz nicht ab.
   Effekte (wie CECModel::PlayAttackAction): jede Angriffs-Aktion hat in ihrer .ecm Angriffspunkte
   (Ereignis 104, z.B. Schwert 350 ms, Magierstab 750 ms, Dolch zweimal). Dort startet ihre .att
   (gfx\SkillAttack\): Flug-GFX vom Angreifer zum Ziel (der Energieball des Magiers, 30 m/s im

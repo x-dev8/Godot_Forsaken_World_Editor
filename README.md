@@ -11,6 +11,32 @@ an editor plugin that reads the original game data, plus a playable client/serve
 *Click a date to expand.*
 
 <details>
+<summary><b>2026-12-16</b> – faster loading with OpenGL, slow PCs keep their connection while loading</summary>
+
+**Loading**
+- With OpenGL, effects are now pre-drawn behind the loading screen in small portions spread over many frames (about
+  150 ms per frame, at most 2 s before the world appears) instead of all in one frame. What is needed first comes first:
+  map effects near your character, then your own and the other newly loaded attack effects, then distant map effects.
+  A fast PC warms the rest frame by frame after the loading screen; a slow one compiles it the first time it is shown –
+  a short stutter on the first cast is better than a loading screen that never ends. A world change to Port Kalaires with
+  OpenGL now takes 13.5 s instead of 36 s (Vulkan: 6 s). An old test laptop used to spend about 8 minutes in this step
+  and then lost the connection.
+- Native effects with their own light are no longer pre-drawn: with OpenGL, one point light makes every material of the
+  world around it compile its lit variant (3.7 s in Port Kalaires for a single candle flame) – a cost of the map, not of
+  the effect, and it comes with the first light in the world anyway.
+- The log line for the pre-draw now shows how many effects were warmed, the time per effect, the most expensive frame and
+  what was left for later.
+
+**Network**
+- While loading (from picking a character or changing worlds until the loading screen is gone), the server and the
+  client wait up to 300 s for each other instead of 30 s (new server setting `net_timeout_load`). A slow PC that cannot
+  answer while it loads is no longer thrown out. Afterwards the short time limit applies again.
+- The restart test checks both: a client that stays silent for 8 s in the loading screen stays connected, and once it has
+  loaded, a silent connection is dropped again after the short time limit.
+
+</details>
+
+<details>
 <summary><b>2026-12-07</b> – all skill effects of every class kept in video memory, automatic OpenGL on old graphics, native Rust effect runtime for almost every effect type (decals, particles on the GPU, lights, rings, containers, copies on particles, ribbons, grids), render thread, animations like the original, figure animation on the GPU, loading diagnosis for old laptops</summary>
 
 **Performance**
