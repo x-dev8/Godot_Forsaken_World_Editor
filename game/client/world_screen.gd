@@ -392,9 +392,11 @@ func start(p_login, p_info: Dictionary, changing: bool = false) -> void:
 	_load_begin = _load_mark
 	load_times = {}
 	print("Welt: Laden beginnt (%s)" % ("Weltwechsel" if changing else "Betreten"))
+	session.set_loading(true) # S2: im Ladebildschirm wartet auch der Client länger auf den Server
 	var err = await _load()
 	if err != "":
 		_hide_loading()
+		session.set_loading(false)
 		await login.message(err)
 		left_world.emit()
 		return
@@ -404,6 +406,7 @@ func start(p_login, p_info: Dictionary, changing: bool = false) -> void:
 	var r = await session.world_ready()
 	if r["code"] != Proto.Code.OK:
 		_hide_loading()
+		session.set_loading(false)
 		await login.message(Proto.text(r["code"], login.language))
 		left_world.emit()
 		return
@@ -449,6 +452,8 @@ func start(p_login, p_info: Dictionary, changing: bool = false) -> void:
 	_lt("Vorwärmen")
 	_refresh_quests()
 	_hide_loading()
+	session.set_loading(false)
+	session.world_loaded() # S2: der Server nimmt wieder sein kurzes Zeitlimit (ohne auf die Antwort zu warten)
 	var total = 0
 	for k in load_times:
 		total += int(load_times[k])

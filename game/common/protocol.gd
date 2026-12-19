@@ -199,6 +199,10 @@ const REQUEST_TIMEOUT = 10.0 # Sekunden bis eine Anfrage ohne Antwort scheitert
 # (s31) mehrere Sekunden nicht antworten (Bug-Fahrplan B16); der Server nimmt seine Einstellung net_timeout (s).
 const NET_TIMEOUT_LIMIT = 32
 const NET_TIMEOUT_MS = 30000
+# Im Ladebildschirm (Figur gewählt bzw. Weltwechsel, bis world_loaded; Performance-Fahrplan 4 S2): ein langsamer Rechner
+# blockiert beim Einhängen der Karte und beim Vorwärmen unter OpenGL lange (Test-Laptop: Minuten) - dort warten beide Seiten
+# länger; der Server nimmt seine Einstellung net_timeout_load (s)
+const NET_LOAD_TIMEOUT_MS = 300000
 const CONNECT_TIMEOUT = 8.0
 const HELLO_TIMEOUT = 15.0 # Server trennt Verbindungen ohne "hello" ...
 const LOGIN_TIMEOUT = 300.0 # ... und ohne Anmeldung

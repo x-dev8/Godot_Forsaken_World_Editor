@@ -17,7 +17,9 @@ extends SceneTree
 #    Anmeldung ohne "erzwingen" -> ACCOUNT_ONLINE, erzwungen -> OK, die hängende Sitzung fliegt
 #    (Z sieht R gehen und wiederkommen), R steht an derselben Stelle.
 #  4 Client lädt (Bug-Fahrplan B16): Zs Netz steht 8 s still (wie beim Laden einer großen Map) -> Z bleibt verbunden
-#    (Zeitlimit net_timeout 30 s); Gegenprobe zum Schluss mit einem Server mit net_timeout 2: er gibt die stille Verbindung auf.
+#    (Zeitlimit net_timeout 30 s); Gegenprobe zum Schluss mit einem Server mit net_timeout 2: im Ladebildschirm (nach
+#    char_enter, vor world_loaded; Performance-Fahrplan 4 S2) gilt net_timeout_load - die Verbindung bleibt trotz 8 s
+#    Stillstand; nach world_loaded gibt er die stille Verbindung auf.
 # Zum Schluss sauber beenden: Status gestoppt, niemand online, keine Fehler im Server-Log.
 # Ende: "NEUSTART-TEST OK" (Exit 0) oder "NEUSTART-TEST FEHLER" (Exit 1), nach 300 s Abbruch (Exit 2).
 # ====================================================
@@ -245,20 +247,32 @@ func _loading_pause(z: Session) -> void:
 	_check("Z stand %d s still (wie beim Laden einer Map) und ist noch verbunden (%s)" % [LOAD_PAUSE, Proto.text(r["code"])],
 		z.state == Session.State.LOGGED_IN and r["code"] == Proto.Code.OK)
 
-# Gegenprobe zum Zeitlimit: ein Server mit net_timeout 2 gibt eine still stehende Verbindung nach spätestens 4 s auf
+# Gegenprobe zum Zeitlimit: ein Server mit net_timeout 2 gibt eine still stehende Verbindung nach spätestens 4 s auf - aber
+# nicht im Ladebildschirm (S2: von char_enter bis world_loaded gilt net_timeout_load, Vorgabe 300 s; ein langsamer Rechner
+# fragt beim Laden lange das Netz nicht ab)
 func _short_timeout(zc: int) -> void:
 	srv.extra = ["--maps=s9", "--net_timeout=2"]
 	_check("Server mit net_timeout 2 startet", await srv.start(self))
 	if not srv.running():
 		return
 	var q = u.session("Q", port)
-	var ok = (await q.login("Neustart_Z", PASSWORD))["code"] == Proto.Code.OK and not (await _enter(q, zc)).is_empty()
+	var ok = (await q.login("Neustart_Z", PASSWORD))["code"] == Proto.Code.OK
+	ok = ok and (await q.enter_char(zc))["code"] == Proto.Code.OK
+	u.freeze(q) # "lädt die Map": Netz steht still
+	await create_timer(LOAD_PAUSE).timeout
+	u.thaw(q)
+	var w = await q.world_ready()
+	_check("S2: im Ladebildschirm %d s still und noch verbunden (world_ready %s)" % [LOAD_PAUSE, Proto.text(w["code"])],
+		ok and w["code"] == Proto.Code.OK and q.state == Session.State.LOGGED_IN)
+	var loaded = await q.world_loaded()
+	ok = ok and loaded["code"] == Proto.Code.OK
 	u.freeze(q)
 	var gone = func(): return srv.log_text().contains("Abgemeldet: Neustart_Z")
-	var dropped = await u.until(gone, LOAD_PAUSE)
+	var f0 = Time.get_ticks_msec()
+	var dropped = await u.until(gone, LOAD_PAUSE * 4)
 	u.thaw(q)
-	_check("net_timeout 2: der Server gibt die still stehende Verbindung auf (in der Welt %s, getrennt %s)" % [ok, dropped],
-		ok and dropped)
+	_check("net_timeout 2: der Server gibt die still stehende Verbindung auf (in der Welt %s, getrennt %s nach %.1f s)" % [ok,
+		dropped, (Time.get_ticks_msec() - f0) / 1000.0], ok and dropped)
 	q.close()
 	await srv.stop(self)
 

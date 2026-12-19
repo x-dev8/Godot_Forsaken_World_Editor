@@ -55,6 +55,9 @@ const DEFAULTS = {
 		# s ohne Antwort, bis der Server eine Verbindung aufgibt (ENet-Zeitlimit, höchstens das Doppelte); ein Client, der
 		# lädt (Map einhängen, mehrere Sekunden), darf nicht fliegen (Bug-Fahrplan B16; ENet-Vorgabe wären nur 5 s)
 		"net_timeout": 30,
+		# dasselbe im Ladebildschirm (ab char_enter / Weltwechsel bis world_loaded des Clients; Performance-Fahrplan 4 S2): ein
+		# langsamer Rechner hängt beim Laden lange, ohne das Netz abzufragen (Test-Laptop unter OpenGL: Minuten)
+		"net_timeout_load": 300,
 		# Namen im Tooltip des Gebietsnamens an der Minikarte (MINIMAP_DETAILHINT: Realm, Region - Server; Licht-Fahrplan L3)
 		"realm": "1",
 		"region": "Lokal",

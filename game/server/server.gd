@@ -124,7 +124,8 @@ func _ready() -> void:
 		"skill_cast": _skill_cast, "skill_cancel": _skill_cancel, "debug_state": _debug_state,
 		"debug_skill": _debug_skill, "skill_learn": _skill_learn, "debug_char": _debug_char, "quest_where": _quest_where,
 		"debug_item": _debug_item, "transmit": _transmit, "npc_services": _npc_services, "transmit_graph": _transmit_graph,
-		"debug_world": _debug_world, "free_item": _free_item, "debug_pos": _debug_pos, "debug_refresh": _debug_refresh}
+		"debug_world": _debug_world, "free_item": _free_item, "debug_pos": _debug_pos, "debug_refresh": _debug_refresh,
+		"world_loaded": _world_loaded}
 	log_line("%s startet (Port %d, Protokoll %d, Prozess %d)" % [SERVER_NAME, port, Proto.VERSION, OS.get_process_id()])
 	var tz_text = str(settings.value("tageszeit")).strip_edges()
 	if tz_text != "":
@@ -401,9 +402,7 @@ func _summary(data: Dictionary) -> Dictionary:
 func _on_peer_connected(id: int) -> void:
 	var pp = peer.get_peer(id)
 	var address = pp.get_remote_address() if pp != null else "?"
-	if pp != null: # Zeitlimit statt der ENet-Vorgabe 5 s: ein Client im Ladebildschirm antwortet mehrere Sekunden nicht (B16)
-		var ms = maxi(1, int(settings.value("net_timeout"))) * 1000
-		pp.set_timeout(Proto.NET_TIMEOUT_LIMIT, ms, ms * 2)
+	_peer_timeout(id, false) # Zeitlimit statt der ENet-Vorgabe 5 s: ein Client im Ladebildschirm antwortet mehrere Sekunden nicht (B16)
 	peers[id] = {"address": address, "at": Time.get_ticks_msec(), "hello": false, "account_id": 0, "account": "",
 		"since": "", "window": 0, "requests": 0, "char_id": 0, "char_info": {}, "busy": false}
 	log_line("Verbindung von %s (Peer %d)" % [address, id])
@@ -606,6 +605,20 @@ func _char_enter(id: int, p: Dictionary, args: Dictionary) -> Array:
 		log_line("Figur gewählt: %s (Konto %s, Map %s, Peer %d)" % [r[1]["char"]["name"], p["account"], r[1]["map"], id])
 	return r
 
+# Netz-Zeitlimit eines Peers: net_timeout, im Ladebildschirm net_timeout_load (S2: vom Laden der Figur - char_enter,
+# Weltwechsel - bis world_loaded; ein langsamer Rechner fragt beim Laden lange das Netz nicht ab)
+func _peer_timeout(id: int, loading: bool) -> void:
+	var pp = peer.get_peer(id) if peer != null else null
+	if pp == null:
+		return
+	var ms = maxi(1, int(settings.value("net_timeout_load" if loading else "net_timeout"))) * 1000
+	pp.set_timeout(Proto.NET_TIMEOUT_LIMIT, ms, ms * 2)
+
+# Client fertig geladen (Ladebildschirm weg): wieder das kurze Zeitlimit
+func _world_loaded(id: int, _p: Dictionary, _args: Dictionary) -> Array:
+	_peer_timeout(id, false)
+	return [Proto.Code.OK, {}]
+
 # Figur aus der Datenbank (characters.enter) mit Höchstwerten und Ausrüstung -> p["char_info"] (für world_ready)
 func _load_char(id: int, p: Dictionary, args: Dictionary) -> Array:
 	var r = _db_result(characters.enter(p["account_id"], args))
@@ -623,6 +636,7 @@ func _load_char(id: int, p: Dictionary, args: Dictionary) -> Array:
 		r[1]["exp_split"] = stats.exp_split(c["level"])
 		p["char_id"] = r[1]["char"]["id"]
 		p["char_info"] = r[1]
+		_peer_timeout(id, true) # der Client lädt jetzt die Map (bis world_loaded)
 	return r
 
 # Map geladen: die mit char_enter gewählte Figur kommt in die Welt
@@ -717,6 +731,7 @@ func _world_leave(id: int, p: Dictionary, _args: Dictionary) -> Array:
 		return [Proto.Code.NOT_IN_WORLD, {}]
 	game_world.leave(id)
 	p["char_info"] = {}
+	_peer_timeout(id, false)
 	return [Proto.Code.OK, {}]
 
 func _target(_id: int, p: Dictionary, args: Dictionary) -> Array:

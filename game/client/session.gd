@@ -130,6 +130,19 @@ func world_ready() -> Dictionary:
 func world_leave() -> Dictionary:
 	return await net.request("world_leave")
 
+# Fertig geladen (S2): der Server nimmt wieder sein kurzes Zeitlimit; ein älterer Server kennt die Anfrage nicht (egal).
+# Der Client wartet nicht auf die Antwort (world_screen.gd ruft ohne await)
+func world_loaded() -> Dictionary:
+	return await net.request("world_loaded")
+
+# Ladebildschirm (S2): solange wartet auch der Client länger auf den Server (ein langsamer Rechner fragt beim Laden lange
+# das Netz nicht ab); danach wieder NET_TIMEOUT_MS
+func set_loading(on: bool) -> void:
+	var mp = multiplayer.multiplayer_peer
+	if mp is ENetMultiplayerPeer and mp.get_peer(1) != null:
+		var ms = Proto.NET_LOAD_TIMEOUT_MS if on else Proto.NET_TIMEOUT_MS
+		mp.get_peer(1).set_timeout(Proto.NET_TIMEOUT_LIMIT, ms, ms * 2)
+
 func select_target(id: int) -> Dictionary:
 	return await net.request("target", {"id": id})
 
