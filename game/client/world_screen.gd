@@ -107,6 +107,16 @@ const GFX_REFRESH = "res://addons/PWE-Manager/ECM/gfx_refresh.gd" # Stand des GF
 const NATIVIZED_META = &"fx_nativ" # Kachel: native Karten-GFX schon gegen Platzhalter getauscht (C1d)
 const LATE_WARM_SCALE = 0.001 # nachgewärmte GFX (_warm_late): so klein, dass sie nicht zu sehen sind, aber gezeichnet werden
 const LATE_WARM_FRAMES = 2
+# Vorwärmen unter OpenGL (_prewarm_shaders, Performance-Fahrplan 4 S1): in Portionen über viele Bilder statt alles in einem
+const WARM_FRAME_MS = 150.0 # Ziel je Bild: so lange blockiert der Hauptthread am Stück (Ladebildschirm und Netz laufen
+                            # dazwischen weiter; Portion nach den mittleren ms je Szene, höchstens doppelt so groß wie zuvor -
+                            # die Szenen teilen sich Shader, die Kosten schwanken stark)
+const WARM_MAX_BATCH = 24
+const WARM_BUDGET_MS = 2000 # höchstens so lange vor dem Zeigen der Welt (Ziel S1: OpenGL lädt nicht länger als Vulkan +
+                            # 1 - 2 s); eine Portion beginnt nur, wenn sie nach dem Mittel noch passt (mindestens eine Szene)
+const WARM_LATE_MS = 120.0 # nach dem Zeigen nur nachwärmen, wenn eine Szene im Mittel so wenig kostet - auf langsamen
+                           # Rechnern (Test-Laptop ~5 s je Szene) stockte das Spiel sonst länger als beim ersten Zeigen
+const WARM_NEAR_M = 80.0 # Karten-GFX bis zu diesem Abstand zur Figur zuerst, die übrigen nach den neuen Angriffs-GFX
 const GFX_PARSER = "res://addons/PWE-Manager/GFX/gfx_parser.gd" # gemeinsamer Shader-Vorrat (Performance-Fahrplan P1)
 # statische GFX-Vorräte, die beim Weltwechsel frei werden (P5-A)
 const Fog = preload("fog.gd")
@@ -321,6 +331,8 @@ var load_times = {} # Betreten der Welt: Schritt -> ms seit dem vorigen (Perform
 var _load_mark = 0
 var _load_begin = 0 # Beginn des Betretens (ms)
 var prewarmed = 0 # hinter dem Ladebildschirm vorgewärmte GFX-Szenen (nur GL, Test)
+var warm_cost_ms = 0.0 # gemessene ms je vorgewärmter Szene (S1; entscheidet über das Nachwärmen nach dem Zeigen)
+var _warm_rest: Array = [] # nach dem Ladebildschirm noch nachzuwärmende GFX-Szenen (PackedScene, nur schnelle Rechner)
 var late_warmed = 0 # danach nachgewärmte GFX-Szenen (_warm_late, nur GL, Test)
 var _late_warm: Array = [] # [Knoten, Bilder übrig] der nachgewärmten GFX
 var _dice_hint = {} # Hinweis-Modell eines Quest-Würfels: {node, pos, end ms} (B22)
@@ -643,46 +655,138 @@ func _warm_native() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 
+# OpenGL übersetzt Shader synchron beim ersten Zeichnen (Performance-Fahrplan 4 A5 / S1: Weltwechsel nach s1 21,5 s, der
+# Test-Laptop blockierte ~8 min und flog vom Server). Deshalb hinter dem Ladebildschirm vorzeichnen - in Portionen über viele
+# Bilder (WARM_FRAME_MS je Bild, Portion nach den gemessenen ms je Szene), das Nötige zuerst: Karten-GFX nahe der Figur,
+# dann die neu geladenen Angriffs-GFX (attack_fx.fresh; schon gezeichnete sind übersetzt), dann die übrigen Karten-GFX.
+# Nach WARM_BUDGET_MS zeigt sich die Welt; den Rest wärmt _warm_late Bild für Bild nach (nur wenn eine Szene schnell geht),
+# sonst übersetzt GL ihn beim ersten Zeigen. Vulkan übersetzt im Hintergrund - dort nur die nativen Shader (_warm_native).
 func _prewarm_shaders() -> void:
+	var tn = Time.get_ticks_msec()
 	await _warm_native()
+	var native_ms = Time.get_ticks_msec() - tn
 	if RenderingServer.get_current_rendering_method() != "gl_compatibility" or map_root == null:
 		return
 	var cam = get_viewport().get_camera_3d()
 	if cam == null:
 		return
-	var t0 = Time.get_ticks_msec()
-	var scenes = {}
-	for n in map_root.find_children("*", "Node3D", true, false):
-		var p: String = n.scene_file_path
-		if p != "" and _map_owned(n) and p.begins_with("res://ECM_Import/gfx/") and not scenes.has(p):
-			scenes[p] = load(p)
-	if attack_fx != null:
-		for k in attack_fx._gfx:
-			if attack_fx._gfx[k] != null:
-				scenes["fx:" + str(k)] = attack_fx._gfx[k]
-	var holder = Node3D.new()
-	holder.name = "Vorwaermen"
-	holder.position = Vector3(0.0, 0.0, -4.0)
-	for k in scenes:
-		var inst = _warm_instance(scenes[k])
-		if inst != null:
-			holder.add_child(inst)
-	cam.add_child(holder)
-	var natives = [] # nativ vorbereitete GFX (attack_fx.gd native): je eine Instanz vor der Kamera
+	var items = _warm_list()
+	var total = items.size()
+	var n_map = items.filter(func(it): return it[1] == "map").size()
+	# nativ vorbereitete GFX (attack_fx.gd native): je eine Instanz vor der Kamera, alle in einem Bild - ohne die mit Licht:
+	# unter OpenGL übersetzt ein Punktlicht die Licht-Variante jedes Materials der Welt in seinem Umkreis (s1: 蜡烛火苗.gfx
+	# allein 3,7 s) - das sind Kosten der Karte, nicht der GFX; sie fallen beim ersten Licht in der Welt ohnehin an
+	var natives = []
+	var lit = 0
 	var fx = attack_fx.fx if attack_fx != null else null
 	if fx != null:
 		for k in attack_fx._native:
-			if attack_fx._native[k]:
-				natives.append(fx.play(k, cam.global_transform * Transform3D(Basis(), Vector3(0.0, 0.0, -4.0))))
-	await get_tree().process_frame
-	await get_tree().process_frame
-	holder.queue_free()
-	for h in natives:
-		fx.stop(h)
-	prewarmed = scenes.size() + natives.size()
+			if not attack_fx._native[k]:
+				continue
+			if _has_light(fx, k, 0):
+				lit += 1
+				continue
+			natives.append(fx.play(k, cam.global_transform * Transform3D(Basis(), Vector3(0.0, 0.0, -4.0))))
+	var play_ms = 0
+	if not natives.is_empty(): # eigenes Bild, damit die Kosten getrennt zu sehen sind
+		var p0 = Time.get_ticks_msec()
+		await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		for h in natives:
+			fx.stop(h)
+		play_ms = Time.get_ticks_msec() - p0
+	var t0 = Time.get_ticks_msec()
+	var done = 0
+	var batch = 1
+	var spent = 0.0
+	var frames = 0
+	var worst = [0.0, ""] # teuerstes Bild: ms, erste Szene
+	while not items.is_empty() and Time.get_ticks_msec() - t0 < WARM_BUDGET_MS:
+		if done > 0:
+			var avg = spent / done
+			batch = clampi(int(WARM_FRAME_MS / maxf(1.0, avg)), 1, mini(WARM_MAX_BATCH, batch * 2))
+			var fit = int((WARM_BUDGET_MS - (Time.get_ticks_msec() - t0)) / maxf(1.0, avg))
+			if fit < 1:
+				break
+			batch = mini(batch, fit)
+		var group = Node3D.new()
+		group.name = "Vorwaermen"
+		group.position = Vector3(0.0, 0.0, -4.0)
+		var n = 0
+		var first = ""
+		while n < batch and not items.is_empty():
+			var sc = items.pop_front()[0]
+			var inst = _warm_instance(sc)
+			if first == "":
+				first = (sc as PackedScene).resource_path.get_file()
+			if inst != null:
+				group.add_child(inst)
+				n += 1
+		cam.add_child(group)
+		var f0 = Time.get_ticks_usec()
+		await get_tree().process_frame
+		await RenderingServer.frame_post_draw
+		var ms = (Time.get_ticks_usec() - f0) / 1000.0
+		group.queue_free()
+		if ms > worst[0]:
+			worst = [ms, "%s%s" % [first, " +%d" % (n - 1) if n > 1 else ""]]
+		frames += 1
+		if n > 0:
+			done += n
+			spent += ms
+	warm_cost_ms = spent / maxf(1.0, done)
+	var rest = items.size()
+	_warm_rest.clear()
+	if rest > 0 and warm_cost_ms <= WARM_LATE_MS:
+		for it in items:
+			_warm_rest.append(it[0])
+	prewarmed = done + natives.size()
 	if attack_fx != null:
-		attack_fx.fresh.clear() # alles bis hier ist vorgezeichnet; danach Geladenes wärmt _warm_late nach
-	print("Welt: Vorwärmen (GL): %d GFX-Szenen in %d ms" % [scenes.size(), Time.get_ticks_msec() - t0])
+		attack_fx.fresh.clear() # vorgezeichnet oder in _warm_rest; danach Geladenes wärmt _warm_late nach
+	print("Welt: Vorwärmen (GL): %d von %d GFX-Szenen (%d Karte, %d neue Angriffs-GFX) in %d ms, %d Bilder, je Szene %.0f ms, teuerstes Bild %.0f ms (%s); Rest %d %s; davor native Shader %d ms, %d native GFX %d ms (%d mit Licht ausgelassen)" % [
+		done, total, n_map, total - n_map, Time.get_ticks_msec() - t0, frames, warm_cost_ms, worst[0], worst[1], rest,
+		"wird nachgewärmt" if not _warm_rest.is_empty() else "beim ersten Zeigen", native_ms, natives.size(), play_ms, lit])
+
+# Native GFX mit eigenem Licht (auch in Unter-GFX von Containern)?
+static func _has_light(fx, path: String, depth: int) -> bool:
+	if not fx.light_probe(path, 0, 0.0).is_empty():
+		return true
+	if depth < 4:
+		for sub in fx.sub_paths(path):
+			if _has_light(fx, sub, depth + 1):
+				return true
+	return false
+
+# Was vorzuwärmen ist, das Nötige zuerst -> [[PackedScene, "map" / "fx"]]: Karten-GFX bis WARM_NEAR_M um die Figur (nach
+# Abstand), die neu geladenen Angriffs-GFX (attack_fx.fresh), dann die übrigen Karten-GFX
+func _warm_list() -> Array:
+	var near = []
+	var far = []
+	var seen = {}
+	var at = player.global_position if player != null else Vector3.ZERO
+	var dist = {}
+	for n in map_root.find_children("*", "Node3D", true, false):
+		var p: String = n.scene_file_path
+		if p == "" or not _map_owned(n) or not p.begins_with("res://ECM_Import/gfx/"):
+			continue
+		var d = (n as Node3D).global_position.distance_to(at)
+		if not dist.has(p) or d < dist[p]:
+			dist[p] = d
+	var paths = dist.keys()
+	paths.sort_custom(func(a, b): return dist[a] < dist[b])
+	for p in paths:
+		var sc = load(p)
+		if sc is PackedScene:
+			(near if dist[p] <= WARM_NEAR_M else far).append([sc, "map"])
+			seen[p] = true
+	var fresh = []
+	if attack_fx != null:
+		for k in attack_fx.fresh:
+			var sc = attack_fx._gfx.get(k)
+			if sc is PackedScene and not seen.has(k):
+				seen[k] = true
+				fresh.append([sc, "fx"])
+	return near + fresh + far
 
 # GFX-Szene zum Vorzeichnen: ohne Klänge, ohne eigenen Takt (Time_Manual: kein Kamerawackeln) -> Knoten oder null
 static func _warm_instance(scene) -> Node3D:
@@ -715,15 +819,19 @@ func _warm_late() -> void:
 			_late_warm.erase(e)
 			if is_instance_valid(e[0]):
 				e[0].queue_free()
-	if attack_fx == null or attack_fx.fresh.is_empty():
+	if attack_fx == null or (attack_fx.fresh.is_empty() and _warm_rest.is_empty()):
 		return
-	if RenderingServer.get_current_rendering_method() != "gl_compatibility":
+	# Vulkan übersetzt selbst im Hintergrund; ein langsamer Rechner (S1: Szene teurer als WARM_LATE_MS) stockte beim Nachwärmen
+	# länger als beim ersten Zeigen - dort übersetzt GL erst, wenn die GFX wirklich erscheint
+	if RenderingServer.get_current_rendering_method() != "gl_compatibility" or warm_cost_ms > WARM_LATE_MS:
 		attack_fx.fresh.clear()
+		_warm_rest.clear()
 		return
 	var cam = get_viewport().get_camera_3d()
 	if cam == null:
 		return
-	var inst = _warm_instance(attack_fx._gfx.get(attack_fx.fresh.pop_front()))
+	var scene = attack_fx._gfx.get(attack_fx.fresh.pop_front()) if not attack_fx.fresh.is_empty() else _warm_rest.pop_front()
+	var inst = _warm_instance(scene)
 	if inst == null:
 		return
 	inst.name = "Nachwaermen"
@@ -2292,6 +2400,7 @@ func _on_transmit(target: int) -> bool:
 		return false
 	if r["data"].get("change", false) and r["data"].get("enter") is Dictionary:
 		ready_in_world = false
+		_warm_rest.clear() # Szenen der alten Karte nicht weiter nachwärmen (S1)
 		if player != null:
 			player.input_enabled = false
 		login.change_world(r["data"]["enter"])
