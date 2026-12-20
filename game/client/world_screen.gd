@@ -1322,20 +1322,22 @@ func _set_shadow(lv: int, gl: bool) -> void:
 	_shadow_set = lv
 	shadow_level = lv
 	var sun = map_root.get_node_or_null("Sun") if map_root != null else null
-	if not sun is DirectionalLight3D:
-		return
-	var s: Array = SHADOW[shadow_level]
-	if gl and shadow_level == 0 and gl_shadow_ready:
+	if sun is DirectionalLight3D:
+		gl_shadow_ready = configure_sun(sun, shadow_level, gl, gl_shadow_ready)
+
+# Sonne für eine Schatten-Stufe einstellen (auch die Grafik-Vorbereitung shader_prep.gd, damit sie dieselben Shader-Varianten
+# übersetzt) -> gl_ready danach (unter OpenGL: Materialien haben Schatten-Varianten)
+static func configure_sun(sun: DirectionalLight3D, lv: int, gl: bool, gl_ready: bool) -> bool:
+	var s: Array = SHADOW[lv]
+	if gl and lv == 0 and gl_ready:
 		sun.shadow_enabled = true # Schatten-Art bleibt, nur nichts wirft mehr einen
 		sun.shadow_caster_mask = 0
 		sun.directional_shadow_max_distance = GL_SHADOW_OFF_DISTANCE
 		RenderingServer.directional_shadow_atlas_set_size(GL_SHADOW_OFF_ATLAS, true)
-		return
-	sun.shadow_enabled = shadow_level > 0
-	if shadow_level == 0:
-		return
-	if gl:
-		gl_shadow_ready = true
+		return gl_ready
+	sun.shadow_enabled = lv > 0
+	if lv == 0:
+		return gl_ready
 	var splits = GL_SHADOW_SPLITS if gl else int(s[1])
 	sun.shadow_caster_mask = ModelLight.SHADOW_LAYER
 	sun.directional_shadow_max_distance = float(s[0])
@@ -1345,6 +1347,7 @@ func _set_shadow(lv: int, gl: bool) -> void:
 	sun.directional_shadow_fade_start = 0.8
 	sun.shadow_blur = GL_SHADOW_BLUR if gl else 1.5
 	RenderingServer.directional_shadow_atlas_set_size(int(s[2]), true)
+	return gl_ready or gl
 
 # Erstes Einschalten unter OpenGL nach einem Start ohne Schatten: der Hinweis im Chat soll zu sehen sein, bevor GL alle
 # Materialien neu übersetzt - erst zwei Bilder zeichnen, dann die zuletzt gewählte Stufe setzen

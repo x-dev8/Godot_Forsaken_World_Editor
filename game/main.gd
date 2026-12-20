@@ -6,6 +6,8 @@ extends Node
 #   Server   --server oder Export mit "dedicated_server"   -> Net + Server (server/server.gd)
 #   Bot      --bot (Test ohne Fenster)                      -> Bot (tests/bot.gd)
 #   Rauchtest --smoke (exportiertes Programm, Leiste EXPORT) -> Client wie unten + tests/smoke.gd (betritt die Welt)
+#   Vorbereitung --vorbereiten (vom Patcher)                 -> client/shader_prep.gd: zeichnet alle Shader-Varianten einmal,
+#            damit OpenGL sie vor dem ersten Spielstart in den Shader-Cache legt (Performance-Fahrplan 4 S15)
 #   sonst    Client                                        -> Net + Session + Login im Spielstil
 #            (client/login_screen.gd; ohne Spieldaten das einfache Fenster client/client.gd); vorher der Renderer aus den
 #            Einstellungen (client/renderer.gd: für die nächsten Starts festhalten, anderer als der laufende -> Neustart), der
@@ -27,6 +29,7 @@ const VulkanGuard = preload("client/vulkan_guard.gd")
 const TEXTURE_ARRAY = "res://addons/PWE-Manager/MAP/angelica_texture_array.gd"
 const Audio = preload("client/audio.gd")
 const ResourceMonitor = preload("client/resource_monitor.gd")
+const ShaderPrep = preload("client/shader_prep.gd")
 
 enum Role {CLIENT, SERVER, BOT}
 
@@ -56,6 +59,9 @@ func _ready() -> void:
 			Engine.max_fps = 60
 			_add(Bot.new(), "Bot")
 		_:
+			if Settings.user_args().has("vorbereiten"):
+				_add(ShaderPrep.new(), "Vorbereitung") # ohne Login, Netz, Klang; Renderer kommt vom Patcher (Kommandozeile)
+				return
 			var cs = Settings.new("client")
 			var wanted_renderer = str(cs.value("renderer"))
 			if DisplayServer.get_name() != "headless":
