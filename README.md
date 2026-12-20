@@ -11,7 +11,7 @@ an editor plugin that reads the original game data, plus a playable client/serve
 *Click a date to expand.*
 
 <details>
-<summary><b>2026-12-16</b> – faster loading with OpenGL, slow PCs keep their connection while loading, a patcher like the original with graphics settings before the game starts</summary>
+<summary><b>2026-12-16</b> – faster loading with OpenGL, slow PCs keep their connection while loading, a patcher like the original with graphics settings before the game starts, no more freeze at the shadow slider with OpenGL, stutter log</summary>
 
 **Patcher**
 - The export now puts a patcher next to the game (`PWE-Patcher.x86_64`), built like the original Forsaken World
@@ -24,6 +24,19 @@ an editor plugin that reads the original game data, plus a playable client/serve
   the original are greyed out for now, and the web and update buttons are disabled until patching follows.
 - The middle of the patcher, a web page in the original, shows these patch notes.
 - The game now takes its window size and fullscreen mode from these settings.
+
+**Shadows with OpenGL**
+- Moving the shadow slider with OpenGL no longer freezes the game. OpenGL builds the kind of shadow into every compiled
+  material, so each change used to recompile the whole world on the spot (6 s on a fast PC with an empty shader cache,
+  over a minute on an old laptop). With OpenGL all shadow levels now use the same kind of shadow – two shadow zones with
+  softer, smoothed edges – and only the distance and the shadow map size change. "Off" keeps the sun's shadows on but
+  lets nothing cast one, so nothing has to be compiled. Only the first time shadows are switched on after starting
+  without them does the game compile them once, with a note in the chat first. Vulkan is unchanged.
+
+**Diagnosis**
+- Every frame longer than 250 ms in the world is now written to the log with what happened in it (drawing, scripts,
+  physics, new map tiles, new character types, new effects, settings changes, position). The laptop diagnosis script
+  sums them up, so stutters can be traced instead of guessed.
 
 **Loading**
 - With OpenGL, effects are now pre-drawn behind the loading screen in small portions spread over many frames (about

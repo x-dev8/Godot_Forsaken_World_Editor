@@ -738,6 +738,14 @@ Export über die Leiste EXPORT (Plugin, Performance-Fahrplan P2f / P4-C): "Clien
   stehen die Patch Notes. Eigenes Paket, weil das durchsichtige Fenster eine Projekt-Einstellung braucht, die unter Vulkan
   auch das Spielfenster durchsichtig machen würde. Prüflauf: PWE-Patcher.x86_64 -- --patcher_probe=<Ordner> (Bilder,
   Bericht, schreibt nur <Ordner>/settings.cfg).
+  Schatten unter OpenGL (Performance-Fahrplan 4 S14, 2026-12-20): GL baut die Schatten-Art (an / aus, Zahl der Zonen) fest
+  in jedes übersetzte Material ein - ein Wechsel am Regler übersetzte alle Materialien der Welt neu (kalter Cache auf dem
+  Ryzen 6 s, auf dem Laptop über eine Minute eingefroren). Unter GL jetzt immer 2 Zonen mit stärker geglätteten Kanten,
+  die Stufen ändern nur Weite und Größe der Schattenkarte; "aus" lässt die Sonne mit Schatten an, aber ohne Werfer. Nur
+  nach einem Start ohne Schatten übersetzt das erste Einschalten einmal (Hinweis im Chat). Vulkan wie bisher.
+  Hänger-Protokoll (S13, client/hitch_log.gd): jedes Bild ab 250 ms in der Welt als Zeile "Hänger: ..." im Log, mit
+  Zeichnen / Takt / Physik und was geschah (Kacheln, Figuren-Typen, GFX, Sicht, Schatten, Knoten, Ort); Docs/
+  Laptop-Ladediagnose.sh fasst sie zusammen. Prüfstand: fps_bench.gd --schatten_wechsel=2,0,4 [--schatten_alt].
 Export von Hand (Projekt -> Exportieren), einmal einrichten:
   1. Projekteinstellungen (Erweitert): Eintrag "application/run/main_scene.fw_game" hinzufügen,
      Wert res://game/main.tscn. Die normale Hauptszene des Projekts bleibt, wie sie ist.
