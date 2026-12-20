@@ -11,7 +11,7 @@ an editor plugin that reads the original game data, plus a playable client/serve
 *Click a date to expand.*
 
 <details>
-<summary><b>2026-12-16</b> – faster loading with OpenGL, slow PCs keep their connection while loading, a patcher like the original with graphics settings before the game starts, no more freeze at the shadow slider with OpenGL, the patcher prepares the graphics so the first start runs at full speed, stutter log, effects with sounds and camera shake in the native runtime</summary>
+<summary><b>2026-12-16</b> – faster loading with OpenGL, slow PCs keep their connection while loading, a patcher like the original with graphics settings before the game starts, no more freeze at the shadow slider with OpenGL, the patcher prepares the graphics so the first start runs at full speed, stutter log, effects with sounds, camera shake and curve particles in the native runtime</summary>
 
 **Patcher**
 - The export now puts a patcher next to the game (`PWE-Patcher.x86_64`), built like the original Forsaken World
@@ -45,9 +45,9 @@ an editor plugin that reads the original game data, plus a playable client/serve
   without them does the game compile them once, with a note in the chat first. Vulkan is unchanged.
 
 **Effects**
-- Effects with sounds, camera shake, a fixed direction, facing the camera or fading out with distance now run in the
-  fast native effect runtime too instead of as scene nodes: 1,065 instead of 660 of the 1,730 skill effects and 9,156
-  instead of 7,605 of the other effects. The runtime plays their sounds like the original (a random file from the
+- Effects with sounds, camera shake, a fixed direction, facing the camera or fading out with distance, and effects with
+  particles emitted along a curve, now run in the fast native effect runtime too instead of as scene nodes: 1,120
+  instead of 660 of the 1,730 skill effects and 9,479 instead of 7,605 of the other effects. The runtime plays their sounds like the original (a random file from the
   effect's list, its volume and pitch range, repeats, the position taken from the effect, silent beyond the maximum
   distance) and returns the camera exactly to its place when a shake ends or the effect is stopped.
 
