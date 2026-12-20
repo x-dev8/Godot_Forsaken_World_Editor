@@ -19,7 +19,8 @@ const LAYER_RANK: [(i32, i32); 9] = [(0, 0), (1, -1), (2, 1), (3, -2), (4, 2), (
 const ORDER_STEP: i32 = 25;
 const PRIORITY_MIN: i32 = -128; // Material.RENDER_PRIORITY_MIN (Warp)
 const PRIORITY_MAX: i32 = 127;
-const PARTICLE_KINDS: [i32; 4] = [120, 121, 123, 124]; // C2a; 122 (Ebenen) und 125 (Kurve) folgen
+const PARTICLE_KINDS: [i32; 5] = [120, 121, 123, 124, 125]; // C2a, 125 (Kurve) seit S3b; 122 (Ebenen) folgt
+const CURVE_DIV: usize = 5; // _div_num in A3DGFXKeyPoint.cpp (gfx_curve_path.gd DIV_NUM)
 const MAX_QUOTA: i64 = 750; // create_id_120.gd MAX_QUOTA (_max_quota in A3DParticleSystemEx.cpp)
 const EMITTER_CTRLS: [i32; 10] = [100, 101, 104, 105, 106, 107, 108, 109, 110, 111]; // create_id_120.gd EMITTER_CTRL_TYPES
 const AFFECTOR_CTRLS: [i32; 12] = [100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111];
@@ -1348,7 +1349,10 @@ fn compile_particle(e: &Element, idx: usize, p: &mut Program, label: &str, probl
     if d0.get("ShaderFile").map(|v| !v.is_empty()).unwrap_or(false) || !e.ps_consts.is_empty() {
         problems.push(format!("{}: Pixel-Shader (ShaderFile / PSConst) noch nicht nativ", label));
     }
-    if !e.loose_ctrls.is_empty() {
+    // 125: die CtrlMethods ohne Keypoint gehören dem Emitter-Keypoint (create_id_125.gd _emitter_owned_ctrl_count) - nur die
+    // Kurve (110) zählt, die übrigen lassen auch die Knoten weg
+    let curve_owner = e.id == 125;
+    if !e.loose_ctrls.is_empty() && !curve_owner {
         problems.push(format!("{}: CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
     if truthy("IsDummy") {
@@ -1356,7 +1360,11 @@ fn compile_particle(e: &Element, idx: usize, p: &mut Program, label: &str, probl
         return None;
     }
     // IsBind 0 (G7): bleiben dort, wo die GFX bei der Emission war - die Lage-Geschichte führt der Effekt-Manager (peval.rs Trail)
-    let ctrls: Vec<&Ctrl> = e.all_ctrls();
+    let ctrls: Vec<&Ctrl> = if curve_owner {
+        e.keypoints.iter().flat_map(|k| k.ctrls.iter()).collect()
+    } else {
+        e.all_ctrls()
+    };
     if ctrls.iter().any(|c| c.ctype == 110) || e.affectors.iter().any(|c| c.ctype == 110) {
         problems.push(format!("{}: CtrlType 110 (Pfad) noch nicht nativ", label));
     }
@@ -1547,5 +1555,113 @@ fn compile_particle(e: &Element, idx: usize, p: &mut Program, label: &str, probl
             }
         }
     }
+    if curve_owner {
+        compile_curve_emitter(e, &mut d, label, notes);
+    }
     Some(d)
+}
+
+// Kurven-Emitter 125 (create_id_125.gd): Kurve aus der CtrlMethod 110 des Emitter-Keypoints; ohne sie emittiert er nicht
+// (GetEmissionCount 0), mit weniger als 3 Punkten starten die Partikel am Ursprung
+fn compile_curve_emitter(e: &Element, d: &mut Particle, label: &str, notes: &mut Vec<String>) {
+    let d0 = &e.data;
+    d.radius = f(d0, "Radius", 0.0);
+    let seg = d0.get("AvgGenSeg").map(text::to_int).unwrap_or(0);
+    d.avg_seg = seg as f32;
+    d.avg_steps = avg_step_count(seg) as f32;
+    if d0.get("IsAvgGenSeq").map(text::to_bool).unwrap_or(true) {
+        d.pflags |= PA_AVG_SEQ;
+    }
+    let Some(c) = e.loose_ctrls.iter().find(|c| c.ctype == 110) else {
+        notes.push(format!("{}: Kurven-Emitter ohne CtrlType 110 - keine Emission", label));
+        d.pflags &= !PA_EMIT;
+        return;
+    };
+    let count = c.data.get("Count").map(|v| text::to_int(v).max(0) as usize).unwrap_or(0);
+    let verts: Vec<[f32; 3]> = (0..count).map(|j| c.data.nth("Pos", j).map(text::to_vec::<3>).unwrap_or([0.0; 3])).collect();
+    match gen_path(&verts) {
+        Some((points, ratios, dirs)) => {
+            for i in 0..points.len() {
+                let (p, r, q) = (points[i], ratios[i], dirs[i]);
+                d.curve.push([p[0], p[1], p[2], r]);
+                d.curve.push([q[0], q[1], q[2], 0.0]);
+            }
+        }
+        None => notes.push(format!("{}: Kurven-Emitter mit weniger als 3 Punkten - Partikel starten am Ursprung", label)),
+    }
+}
+
+// A3DGFXCtrlCurveMove::GenPath wie gfx_curve_path.gd gen_path (Vector3 in f32): Bezier-Kontrollpunkte mit Tangente
+// (P[i+1] - P[i-1]) / 6, je Abschnitt CURVE_DIV Zwischenpunkte, Anteil der Bogenlänge, normierte Abschnitts-Richtung
+pub fn gen_path(verts: &[[f32; 3]]) -> Option<(Vec<[f32; 3]>, Vec<f32>, Vec<[f32; 3]>)> {
+    let n = verts.len();
+    if n < 3 {
+        return None;
+    }
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let add = |a: [f32; 3], b: [f32; 3]| [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+    let mul = |a: [f32; 3], s: f32| [a[0] * s, a[1] * s, a[2] * s];
+    let div = |a: [f32; 3], s: f32| [a[0] / s, a[1] / s, a[2] / s];
+    let len = |a: [f32; 3]| (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt();
+    let buf = 3 * n - 2;
+    let mut corner = vec![[0.0f32; 3]; buf];
+    corner[0] = verts[0];
+    corner[buf - 1] = verts[n - 1];
+    for i in 1..n - 1 {
+        let diff = div(sub(verts[i + 1], verts[i - 1]), 6.0);
+        let base = 2 + (i - 1) * 3;
+        corner[base] = sub(verts[i], diff);
+        corner[base + 1] = verts[i];
+        corner[base + 2] = add(verts[i], diff);
+    }
+    corner[1] = add(corner[2], div(sub(verts[0], verts[1]), 3.0));
+    corner[buf - 2] = add(corner[buf - 3], div(sub(verts[n - 1], verts[n - 2]), 3.0));
+    let count = (n - 1) * CURVE_DIV + n;
+    let mut points = vec![[0.0f32; 3]; count];
+    for i in 0..n - 1 {
+        let base = i * 3;
+        let insert = i * (CURVE_DIV + 1);
+        points[insert] = verts[i];
+        for j in 1..=CURVE_DIV {
+            // bezier4 mit t in f64 wie GDScript (Skalar), mal Vector3 in f32
+            let t = j as f64 / (CURVE_DIV + 1) as f64;
+            let rt = 1.0 - t;
+            let (k0, k1, k2, k3) = ((rt * rt * rt) as f32, (3.0 * rt * rt * t) as f32, (3.0 * rt * t * t) as f32, (t * t * t) as f32);
+            points[insert + j] = add(add(add(mul(corner[base], k0), mul(corner[base + 1], k1)), mul(corner[base + 2], k2)),
+                mul(corner[base + 3], k3));
+        }
+    }
+    points[count - 1] = verts[n - 1];
+    let mut ratios = vec![0.0f32; count];
+    let mut dirs = vec![[0.0f32; 3]; count];
+    for i in 1..count {
+        let seg = sub(points[i], points[i - 1]);
+        let l = len(seg);
+        ratios[i] = ratios[i - 1] + l;
+        dirs[i - 1] = if l > 0.0 { div(seg, l) } else { [0.0; 3] };
+    }
+    dirs[count - 1] = dirs[count - 2];
+    let total = ratios[count - 1];
+    if total > 0.0 {
+        for r in ratios.iter_mut().skip(1) {
+            *r /= total;
+        }
+    }
+    Some((points, ratios, dirs))
+}
+
+// IsAvgGenSeq: wie viele Schritte 0, 1/S, 2/S ... (f32) bis über 1 -> Zykluslänge (create_id_125.gd _avg_step_count)
+fn avg_step_count(seg_num: i64) -> i64 {
+    let step = 1.0f32 / seg_num.max(1) as f32;
+    let mut cur = 0.0f32;
+    let mut count = 0;
+    while count < 100000 {
+        count += 1;
+        let next = cur + step;
+        if next > 1.0 {
+            break;
+        }
+        cur = next;
+    }
+    count
 }

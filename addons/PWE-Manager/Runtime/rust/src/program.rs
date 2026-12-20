@@ -43,6 +43,7 @@ pub const PA_ORIGIN: u32 = 1024; // Keypoint 0 hat Position (Emitter-Ursprung)
 pub const PA_AXIS: u32 = 2048; // ein Affector mit Achse (102 - 104) hat Pos: Achs-Versatz ungebundener Partikel
 pub const PA_EMIT: u32 = 4096; // Emitter_Enabled
 pub const PA_DUMMY: u32 = 8192; // DummyEle: statt Vierecken je Partikel eine Kopie der Unter-GFX des Dummy-Containers (dummy)
+pub const PA_AVG_SEQ: u32 = 16384; // IsAvgGenSeq (125, fehlt: an): feste Schritte 1 / AvgGenSeg nacheinander statt zufälliger Stufe
 
 // Licht 130 (G8a): A3DLIGHTTYPE und Schalter
 pub const LI_POINT: u32 = 1;
@@ -128,7 +129,7 @@ impl Decal {
     }
 }
 
-// Partikel-Element (120 Punkt, 121 Quader, 123 Ellipsoid, 124 Zylinder; C2a) wie der Universal-Shader der Knoten-Partikel
+// Partikel-Element (120 Punkt, 121 Quader, 123 Ellipsoid, 124 Zylinder; C2a; 125 Kurve S3b) wie der Universal-Shader der Knoten-Partikel
 // (create_id_120.gd: Uniforms + _pack_particle_data) - zustandslos: jeder Platz des Pools rechnet seinen Partikel aus der
 // Emissionsnummer, dem Alter und dem 32-Bit-Zufall (seed) wie die GPU
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -185,6 +186,12 @@ pub struct Particle {
     pub orbits: Vec<OrbitEntry>,
     pub affectors: Vec<CtrlEntry>, // je Partikel nach Alter; 102 / 103: a = Pos, b = Achse; 108: b[3] = AlphaOnly
     pub dummy: i32, // PA_DUMMY: Index des Dummy-Containers in Program.containers (-1: zeigt nichts)
+    // Kurven-Emitter 125 (S3b, create_id_125.gd): Schlauch-Radius, AvgGenSeg, Schritte bis zur Wiederholung (Avg_Step_Count),
+    // Kurve aus A3DGFXCtrlCurveMove::GenPath je Punkt 2 Einträge (Ort + Anteil der Bogenlänge, Richtung des Abschnitts + 0)
+    pub radius: f32,
+    pub avg_seg: f32,
+    pub avg_steps: f32,
+    pub curve: Vec<[f32; 4]>,
 }
 
 impl Particle {

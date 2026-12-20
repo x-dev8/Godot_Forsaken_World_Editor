@@ -23,7 +23,9 @@
 //                      8): Kopf G_HEAD, Punkte (7 Wörter), Zeiten der Grid-Animation, ihre Punkte, dann die Keypoints.
 //                      Klänge 170 (Format 9, S3a): Kopf S_HEAD, die Pfade der Dateien als Texte (TEXT_SOUND), dann die
 //                      Keypoints. Kopf-Werte zu FadeByDist / ShakeCam (Format 9): ein Block der Art 1 (HX_WORDS) vor den
-//                      Elementen, nur wenn der Kopf sie braucht (zählt bei der Anzahl der Elemente mit).
+//                      Elementen, nur wenn der Kopf sie braucht (zählt bei der Anzahl der Elemente mit). Kurven-Partikel
+//                      125 (Format 10, S3b): im Partikel-Block Radius, AvgGenSeg, Schritte und Anzahl der Kurven-Einträge
+//                      (P_BODY), die Einträge (je 4 Wörter) hinter den Affectors.
 // Die Laufzeit liest die Datei einmal ein; open() prüft nur Kopf und Verzeichnisse (keine GFX), eine GFX wird erst beim
 // ersten Abspielen aus ihrem festen Block gelesen (program(), kein Text, keine Suche). Eine andere Formatversion lehnt
 // open() mit klarer Meldung ab (kein Umbau zur Laufzeit); eine andere Prüfsumme des Übersetzers lädt, meldet aber, dass
@@ -34,8 +36,9 @@ use std::collections::HashMap;
 use crate::program::*;
 
 pub const MAGIC: &[u8; 4] = b"FWGX";
-pub const FORMAT: u32 = 9; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
-                           // (G8a), 5 = Container, 6 = DummyEle, 7 = Bänder, 8 = Gitter; nicht mehr gelesen
+pub const FORMAT: u32 = 10; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
+                            // (G8a), 5 = Container, 6 = DummyEle, 7 = Bänder, 8 = Gitter, 9 = Klänge / Kopf-Werte (S3a);
+                            // nicht mehr gelesen
 
 pub const TEXT_PATH: u32 = 0; // Pfad eines Eintrags
 pub const TEXT_TEXTURE: u32 = 1;
@@ -51,7 +54,7 @@ const DECAL_BODY: usize = 12;
 const CTRL_WORDS: usize = 8 + 4 + 4 + 24;
 const ORBIT_WORDS: usize = 7 + 3 + 3;
 const P_HEAD: usize = 9; // Partikel: Art, Länge, Bits, Zeichenrang, Textur, StartTime, Ende, RepeatCount, RepeatDelay
-const P_BODY: usize = 64; // Partikel-Werte (write_particle) samt Dummy-Container und Anzahl Controller / Bahnen / Affectors
+const P_BODY: usize = 68; // Partikel-Werte (write_particle) samt Dummy-Container, Anzahl Controller / Bahnen / Affectors, Kurve 125
 const L_HEAD: usize = 15; // Licht (G8a): Art 130, Länge, Bits, Lichtart, Zeiten 4, Range, Decay, Energie, Glanz, Kegel 2, Keypoints
 const KP_WORDS: usize = 16; // Keypoint: TimeSpan, Interp, Pos 3, Richtung 4, Farbe 4, Scale, Rad_2D, Anzahl CtrlMethods
 const R_HEAD: usize = 20; // Ring (G8a): Art 140, Länge, Bits, Zeichenrang, Textur, Form-Bits, Zeiten 4, Radius, Height, Pitch,
@@ -196,6 +199,8 @@ fn write_particle(w: &mut W, p: &Program, d: &Particle, strings: &mut Strings) {
     w.u(d.ctrls.len() as u32);
     w.u(d.orbits.len() as u32);
     w.u(d.affectors.len() as u32);
+    w.fs(&[d.radius, d.avg_seg, d.avg_steps]);
+    w.u(d.curve.len() as u32);
     for c in &d.ctrls {
         write_ctrl(w, c);
     }
@@ -204,6 +209,9 @@ fn write_particle(w: &mut W, p: &Program, d: &Particle, strings: &mut Strings) {
     }
     for c in &d.affectors {
         write_ctrl(w, c);
+    }
+    for v in &d.curve {
+        w.fs(v);
     }
     let words = (w.0.len() - start) / 4;
     w.set_u(start + 4, words as u32);
@@ -829,7 +837,12 @@ impl Pack {
         let nc = r.u()? as usize;
         let no = r.u()? as usize;
         let na = r.u()? as usize;
-        if P_HEAD + P_BODY + (nc + na) * CTRL_WORDS + no * ORBIT_WORDS != words {
+        let cv: [f32; 3] = r.fa()?;
+        d.radius = cv[0];
+        d.avg_seg = cv[1];
+        d.avg_steps = cv[2];
+        let ncurve = r.u()? as usize;
+        if P_HEAD + P_BODY + (nc + na) * CTRL_WORDS + no * ORBIT_WORDS + ncurve * 4 != words {
             return Err("Partikel-Block hat eine falsche Länge".to_string());
         }
         if d.pool > 750 {
@@ -843,6 +856,9 @@ impl Pack {
         }
         for _ in 0..na {
             d.affectors.push(read_ctrl(r)?);
+        }
+        for _ in 0..ncurve {
+            d.curve.push(r.fa()?);
         }
         Ok(d)
     }

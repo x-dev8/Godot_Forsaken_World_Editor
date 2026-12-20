@@ -391,6 +391,28 @@ impl FwGfxRuntime {
         GString::from(concat!("fw_gfx ", env!("CARGO_PKG_VERSION"), " (gdext 0.5.6)"))
     }
 
+    /// Kurve wie A3DGFXCtrlCurveMove::GenPath (S3b, compile.rs gen_path; Test gegen gfx_curve_path.gd): {points, ratios, dirs},
+    /// leer bei weniger als 3 Punkten
+    #[func]
+    fn curve_path(verts: PackedVector3Array) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        let v: Vec<[f32; 3]> = verts.as_slice().iter().map(|p| [p.x, p.y, p.z]).collect();
+        if let Some((points, ratios, dirs)) = compile::gen_path(&v) {
+            let mut pa = PackedVector3Array::new();
+            let mut ra = PackedFloat32Array::new();
+            let mut da = PackedVector3Array::new();
+            for i in 0..points.len() {
+                pa.push(Vector3::new(points[i][0], points[i][1], points[i][2]));
+                ra.push(ratios[i]);
+                da.push(Vector3::new(dirs[i][0], dirs[i][1], dirs[i][2]));
+            }
+            d.set("points", &pa);
+            d.set("ratios", &ra);
+            d.set("dirs", &da);
+        }
+        d
+    }
+
     /// Summe aller Werte (in f64 gerechnet)
     #[func]
     fn sum_f32(values: PackedFloat32Array) -> f64 {
