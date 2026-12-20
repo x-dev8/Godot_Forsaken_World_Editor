@@ -24,6 +24,9 @@ extends SceneTree
 #   --gruppen[=gelaende,...] Kostenaufteilung (A2): je Blick jede Gruppe (GROUPS) einmal aus (unsichtbar und angehalten,
 #                           Schatten: Sonne ohne Schatten), --gruppen_frames=300 Bilder; Ausgabe Unterschied zu "alles an".
 #                           Teile der NPCs (W7) nur ausdrücklich: npc_namen, npc_schatten, npc_anim, npc_takt, npc_modelle
+#   --schatten_wechsel=2,0,2,4,1,0   Schatten-Regler wie im Spiel nacheinander stellen (Performance-Fahrplan 4 S14): je Wechsel
+#                           das längste Bild der nächsten 20 (unter OpenGL übersetzt ein Wechsel der Schatten-Art alle
+#                           Materialien neu); --schatten_alt = ohne S14 (alte Tabelle auch unter OpenGL) zum Vergleich
 #   --sicht_stufen=3,6,10 --schatten_stufen=0,1,2,3,4   Stufen-Tabelle (A3) statt der Einzel-Blicke: je Paar alle Blicke,
 #                           --tabelle_frames=200, --tabelle_settle=5 s nach dem Nachladen der Kacheln
 # Ausgabe je Blick: Bild (FPS, längstes), Hauptthread (frame_split.gd: Physik / Takt / Zeichnen / Rest), Zeichnen CPU / GPU
@@ -224,7 +227,9 @@ func _run(game: Node) -> void:
 	split.start(self)
 	var views = int(args.get("blicke", "4"))
 	var base_yaw = w.player.cam_yaw.rotation.y
-	if args.has("sicht_stufen") or args.has("schatten_stufen"):
+	if args.has("schatten_wechsel"):
+		await _shadow_switches(w)
+	elif args.has("sicht_stufen") or args.has("schatten_stufen"):
 		await _level_table(w, vp, fx, split, views, base_yaw)
 	else:
 		var frames = int(args.get("frames", "400"))
@@ -427,6 +432,29 @@ func _group_nodes(w, g: String) -> Array:
 		"oberflaeche":
 			out.append(w.hud)
 	return out
+
+# Schatten-Regler nacheinander (S14): je Wechsel das längste Bild der nächsten 20 Bilder (Zeit von Bild zu Bild), dazu ob
+# Figuren / Gebäude danach Schatten werfen
+func _shadow_switches(w) -> void:
+	w.shadow_gl_fixed = not args.has("schatten_alt")
+	var steps = Array(str(args.get("schatten_wechsel", "2,0,2,4,1,0")).split(",")).map(func(v): return int(v))
+	_out("Schatten-Wechsel (%s, %s): Stufe beim Betreten %d" % [Renderer.current(), "S14" if w.shadow_gl_fixed else "ohne S14",
+		w.shadow_level])
+	for sh in steps:
+		var from = w.shadow_level
+		await _frames(30)
+		var t_prev = Time.get_ticks_usec()
+		w.apply_shadow(sh)
+		var longest = 0.0
+		var total = 0.0
+		for i in 20:
+			await process_frame
+			var now = Time.get_ticks_usec()
+			longest = maxf(longest, (now - t_prev) / 1000.0)
+			total += (now - t_prev) / 1000.0
+			t_prev = now
+		_out("Schatten %d -> %d: längstes Bild %.0f ms, 20 Bilder %.0f ms, Schatten sichtbar %s" % [from, sh, longest, total,
+			str(w.shadows_visible())])
 
 # Stufen-Tabelle (A3): je Sichtstufe (--sicht_stufen=3,6,10; Kacheln nachladen lassen) und Schattenstufe (--schatten_stufen=0,2,4)
 # alle Blicke messen (--tabelle_frames, Vorgabe 200); eine Zeile je Paar: Mittel und schlechtester Blick

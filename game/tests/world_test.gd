@@ -1640,8 +1640,10 @@ func _light(w) -> void:
 	var own = w.player.model.find_children("*", "MeshInstance3D", true, false).filter(func(mi): return mi.layers & ModelLight.SHADOW_LAYER).size() if w.player.model != null else 0
 	_check("Schatten beim Betreten: Stufe %d (Einstellung %d), Sonne %s, Werfer-Maske %s; Gebäude werfen %s, eigene Figur %d Netze" % [
 		w.shadow_level, saved, str(sun.shadow_enabled), str(sun.shadow_caster_mask == ModelLight.SHADOW_LAYER), str(casters), own],
-		w.shadow_level == saved and sun.shadow_enabled == (saved > 0) and (saved == 0 or sun.shadow_caster_mask == ModelLight.SHADOW_LAYER)
+		w.shadow_level == saved and w.shadows_visible() == (saved > 0) and (saved == 0 or sun.shadow_caster_mask == ModelLight.SHADOW_LAYER)
 		and casters and own > 0)
+	var gl = Renderer.current() == "opengl"
+	var mode0 = sun.directional_shadow_mode
 	h.open_settings()
 	await _frames(1)
 	var d = h.dlg(h.SETTINGS)
@@ -1652,15 +1654,27 @@ func _light(w) -> void:
 	d.set_level("Slider_Shadow", 0)
 	h._on_settings_command("shadow")
 	await _frames(1)
-	var off = not sun.shadow_enabled and w.shadow_level == 0
+	var off = not w.shadows_visible() and w.shadow_level == 0
+	var off_kept = sun.shadow_enabled # unter OpenGL nach Schatten in dieser Sitzung: Sonne bleibt an, ohne Werfer (S14)
 	d.set_level("Slider_Shadow", 4)
 	h._on_settings_command("shadow")
+	await _frames(4) # unter OpenGL nach einem Start ohne Schatten erst Hinweis, dann zwei Bilder später die Stufe
+	var far = w.shadows_visible() and absf(sun.directional_shadow_max_distance - 320.0) < 0.1
+	var mode4 = sun.directional_shadow_mode
+	d.set_level("Slider_Shadow", 0)
+	h._on_settings_command("shadow")
 	await _frames(1)
-	var far = sun.shadow_enabled and absf(sun.directional_shadow_max_distance - 320.0) < 0.1
+	var off_again = not w.shadows_visible() and (not gl or sun.shadow_enabled)
 	h.close_settings(true)
-	await _frames(1)
-	_check("Regler Schatten: 0 -> aus %s, 4 -> 320 m %s, Verwerfen -> Stufe %d" % [str(off), str(far), w.shadow_level],
-		off and far and w.shadow_level == saved and sun.shadow_enabled == (saved > 0))
+	await _frames(4)
+	_check("Regler Schatten: 0 -> aus %s, 4 -> 320 m %s, wieder 0 -> aus %s, Verwerfen -> Stufe %d" % [str(off), str(far),
+		str(off_again), w.shadow_level], off and far and off_again and w.shadow_level == saved and w.shadows_visible() == (saved > 0))
+	if gl:
+		# S14: unter OpenGL feste Schatten-Art - immer 2 Zonen, "aus" nach Schatten in dieser Sitzung ohne Werfer statt aus
+		_check("OpenGL (S14): 2 Zonen bei Stufe 4 (%s, beim Betreten %s), aus nach Schatten = Sonne an ohne Werfer (%s / %s), bereit %s" % [
+			mode4, mode0, str(off_kept), str(off_again), str(w.gl_shadow_ready)],
+			mode4 == DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS and (saved == 0 or mode0 == DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS)
+			and off_again and w.gl_shadow_ready and (saved == 0 or off_kept))
 
 # Farben gleich bis auf die Schwelle, ab der der Client das Licht nachführt (world_screen.gd _near)
 static func _close(a: Color, b: Color) -> bool:

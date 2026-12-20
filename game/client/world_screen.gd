@@ -146,6 +146,12 @@ const SIGHT_MARGIN = 16.0
 # Schatten der Sonne je Stufe des Reglers (Licht-Fahrplan L4): [Weite m, Teilungen (1 / 2 / 4), Größe der Schattenkarte];
 # Stufe 0 aus
 const SHADOW = [[0.0, 0, 0], [40.0, 2, 2048], [80.0, 4, 4096], [160.0, 4, 4096], [320.0, 4, 8192]]
+# Unter OpenGL (Performance-Fahrplan 4 S14): Schatten-Art fest - immer 2 Zonen, Kanten stärker geglättet (Entscheidung des
+# Spielers: glätten statt perfekt zeichnen); "aus" = keine Werfer, sobald die Schatten-Varianten übersetzt sind
+const GL_SHADOW_SPLITS = 2
+const GL_SHADOW_BLUR = 2.5 # Vulkan 1.5
+const GL_SHADOW_OFF_DISTANCE = 1.0 # "aus" ohne Werfer: kaum ein Pixel schaut noch in die (leere) Schattenkarte
+const GL_SHADOW_OFF_ATLAS = 1024
 # Verdeckung (Occlusion Culling, Verdecker der Kacheln aus angelica_occluders.gd) ab dieser Sichtstufe: bei den Stufen des
 # Originals begrenzt der Nebel die Sicht schon, die Prüfung kostete dort mehr (~0,5 ms) als sie sparte; bei Sicht 10 in Port
 # Kalaires im dichtesten Blick 12,0 -> 5,7 ms je Bild (Performance-Fahrplan P6 E)
@@ -267,6 +273,9 @@ var dn = 0.0 # Tag-Nacht-Faktor (0 Tag .. 1 Nacht), jedes Bild aus day_night
 var server_info = {} # Realm / Region / Server aus world_ready (Tooltip der Minikarte, L3)
 var _light_key = [] # zuletzt gesetzte globale Licht-Werte der Shader
 var shadow_level = 0 # Stufe der echten Schatten (apply_shadow)
+var shadow_gl_fixed = true # S14: unter OpenGL feste Schatten-Art (Prüfstand: false = alte Tabelle zum Vergleich)
+var gl_shadow_ready = false # unter OpenGL hatten die Materialien in dieser Sitzung schon Schatten (Varianten übersetzt)
+var _shadow_hint_pending = -1 # Stufe, die nach dem Hinweis "Schatten werden vorbereitet" gesetzt wird
 var _sun_base = Vector3.ZERO # gebackene Lichtrichtung der Map (Sonne beim Laden), ZERO = noch nicht gelesen
 var _sun_key = [] # zuletzt gesetzte Sonnenfarbe der Shader (angelica_sun)
 var _water_mats: Array = [] # Materialien des Wassers der Map (angelica_water.gdshader): Spiegelung und Sonne setzt _update_water
@@ -1279,23 +1288,65 @@ func apply_sight(level: int) -> void:
 # Echte Schatten der Sonne (Einstellung shadow, Regler wirkt sofort; Licht-Fahrplan L4): werfen nur Figuren, Gebäude und
 # Map-Modelle (Render-Ebene ModelLight.SHADOW_LAYER), empfangen Figuren (Licht-Teil), Gelände und Gebäude (bis zur Helligkeit
 # eines gebackenen Schattens). Richtung = feste Lichtrichtung der Map wie im Original.
+# Unter OpenGL (S14) ist die Schatten-Art fest in jedes übersetzte Material-Programm eingebaut (an / aus, Zahl der Zonen):
+# ein Wechsel übersetzte alle Materialien der Welt neu, im Hauptthread (Laptop: über eine Minute eingefroren). Darum dort
+# immer GL_SHADOW_SPLITS Zonen, die Stufen ändern nur Weite und Größe der Schattenkarte; "aus" lässt die Schatten an, aber
+# ohne Werfer (Maske 0: die Karte bleibt leer, alles gilt als beleuchtet) - sofern die Materialien schon Schatten hatten
+# (gl_shadow_ready). Wer mit Schatten 0 startet, hat echtes Aus (je Pixel am billigsten); das erste Einschalten übersetzt
+# dann einmal, mit Hinweis vorher (_shadow_after_hint). Vulkan übersetzt im Hintergrund: dort die Tabelle SHADOW wie immer.
 func apply_shadow(level: int) -> void:
-	shadow_level = clampi(level, 0, SHADOW.size() - 1)
+	var lv = clampi(level, 0, SHADOW.size() - 1)
+	var gl = shadow_gl_fixed and Renderer.current() == "opengl"
+	if gl and lv > 0 and not gl_shadow_ready and ready_in_world and hud != null and DisplayServer.get_name() != "headless":
+		if _shadow_hint_pending < 0:
+			_shadow_after_hint.call_deferred()
+		_shadow_hint_pending = lv
+		shadow_level = lv
+		hud.add_system("Schatten werden vorbereitet ...")
+		return
+	_set_shadow(lv, gl)
+
+func _set_shadow(lv: int, gl: bool) -> void:
+	shadow_level = lv
 	var sun = map_root.get_node_or_null("Sun") if map_root != null else null
 	if not sun is DirectionalLight3D:
 		return
 	var s: Array = SHADOW[shadow_level]
+	if gl and shadow_level == 0 and gl_shadow_ready:
+		sun.shadow_enabled = true # Schatten-Art bleibt, nur nichts wirft mehr einen
+		sun.shadow_caster_mask = 0
+		sun.directional_shadow_max_distance = GL_SHADOW_OFF_DISTANCE
+		RenderingServer.directional_shadow_atlas_set_size(GL_SHADOW_OFF_ATLAS, true)
+		return
 	sun.shadow_enabled = shadow_level > 0
 	if shadow_level == 0:
 		return
+	if gl:
+		gl_shadow_ready = true
+	var splits = GL_SHADOW_SPLITS if gl else int(s[1])
 	sun.shadow_caster_mask = ModelLight.SHADOW_LAYER
 	sun.directional_shadow_max_distance = float(s[0])
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if int(s[1]) <= 1 else (
-		DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if int(s[1]) == 2 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS)
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if splits <= 1 else (
+		DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if splits == 2 else DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS)
 	sun.directional_shadow_blend_splits = true
 	sun.directional_shadow_fade_start = 0.8
-	sun.shadow_blur = 1.5
+	sun.shadow_blur = GL_SHADOW_BLUR if gl else 1.5
 	RenderingServer.directional_shadow_atlas_set_size(int(s[2]), true)
+
+# Erstes Einschalten unter OpenGL nach einem Start ohne Schatten: der Hinweis im Chat soll zu sehen sein, bevor GL alle
+# Materialien neu übersetzt - erst zwei Bilder zeichnen, dann die zuletzt gewählte Stufe setzen
+func _shadow_after_hint() -> void:
+	await get_tree().process_frame
+	await get_tree().process_frame
+	var lv = _shadow_hint_pending
+	_shadow_hint_pending = -1
+	if lv >= 0 and is_inside_tree():
+		_set_shadow(lv, shadow_gl_fixed and Renderer.current() == "opengl")
+
+# Werfen Figuren / Gebäude gerade Schatten? (unter OpenGL ist "aus" Sonne an, aber ohne Werfer)
+func shadows_visible() -> bool:
+	var sun = map_root.get_node_or_null("Sun") if map_root != null else null
+	return sun is DirectionalLight3D and sun.shadow_enabled and sun.shadow_caster_mask != 0
 
 # Wasser (B11): das Original spiegelt die Szene im Wasser - hier die Farbe von Nebel / Himmel der Gegend (Tag / Nacht, sonst
 # leuchtete es nachts türkis); den Grund sieht man durch den Nebel unter Wasser (fest wie das Original: 1 - 50 m türkis,
