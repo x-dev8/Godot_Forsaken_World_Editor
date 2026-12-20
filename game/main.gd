@@ -69,6 +69,8 @@ func _ready() -> void:
 				get_tree().quit() # Vulkan taugt hier nicht: der neue Start mit OpenGL übernimmt
 				return
 			Renderer.apply_vsync(bool(Settings.new("client").value("vsync")))
+			if not Settings.user_args().has("smoke"):
+				Renderer.apply_window(bool(cs.value("windowed")), str(cs.value("resolution"))) # aus dem Patcher
 			# Gelände-Arrays: Bilder nach dem Aufbau freigeben (angelica_texture_array.gd keep_images, P7 F)
 			if ResourceLoader.exists(TEXTURE_ARRAY):
 				load(TEXTURE_ARRAY).keep_images = false

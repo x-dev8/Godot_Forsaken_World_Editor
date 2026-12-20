@@ -44,6 +44,21 @@ static func apply_vsync(on: bool) -> void:
 		return
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if on else DisplayServer.VSYNC_DISABLED)
 
+# Fenster beim Start (Einstellungen windowed / resolution, gesetzt im Patcher): Größe "BxH" mittig auf dem Bildschirm, ohne
+# "Im Fenster" Vollbild. Leere bzw. ungültige Größe = so lassen.
+static func apply_window(windowed: bool, resolution: String) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var p = resolution.to_lower().split("x")
+	if p.size() == 2 and p[0].strip_edges().is_valid_int() and p[1].strip_edges().is_valid_int():
+		var s = Vector2i(int(p[0]), int(p[1]))
+		if s.x >= 320 and s.y >= 240:
+			var screen = DisplayServer.screen_get_usable_rect(DisplayServer.window_get_current_screen())
+			DisplayServer.window_set_size(s)
+			DisplayServer.window_set_position(screen.position + (screen.size - s) / 2)
+	if not windowed:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+
 static func vsync_on() -> bool:
 	return DisplayServer.window_get_vsync_mode() != DisplayServer.VSYNC_DISABLED
 
