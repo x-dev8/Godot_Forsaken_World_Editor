@@ -9,9 +9,13 @@ extends Node
 # unter OpenGL auch das Einhängen der Kacheln im Hauptthread. Die Zähler meldet world_screen.gd (note_event), dazu die
 # Zahl der Knoten (Performance OBJECT_NODE_COUNT) und neu gebaute Angriffs-GFX (attack_fx.gd built). Im Ladebildschirm
 # nichts (dort messen die Ladeschritte). Beim Verlassen der Welt eine Summe.
+# Unter OpenGL dazu der Shader-Cache (shader_cache.gd, S15): "Shader übersetzt", wenn seit dem letzten Hänger eine Cache-Datei
+# neu geschrieben wurde (Godot schreibt jedes neu übersetzte Programm sofort), und am Ende die Zahl der in dieser Sitzung neu
+# übersetzten Programme - nach der Grafik-Vorbereitung im Patcher sollte sie 0 sein.
 # ====================================================
 
 const FrameSplit = preload("frame_split.gd")
+const ShaderCache = preload("shader_cache.gd")
 const HITCH_MS = 250.0
 
 var world # world_screen.gd
@@ -22,6 +26,9 @@ var _split
 var _last = 0
 var _nodes = 0
 var _gfx_built = 0
+var gl = false
+var programs_start = -1 # Programme im Shader-Cache beim Betreten (nur OpenGL)
+var _cache_mark = 0 # jüngste Cache-Datei beim letzten Blick
 var _prev = {} # Ereignisse des vorigen Bilds: ein Hänger wird erst im Bild danach gemessen (Zeichnen nach den Skripten), was
 				# vor diesem Knoten im Hänger-Bild geschah (z.B. nach await process_frame), lag beim letzten Blick schon vor
 
@@ -32,12 +39,19 @@ func _ready() -> void:
 	_split.start(get_tree())
 	_last = Time.get_ticks_usec()
 	_nodes = int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT))
+	gl = RenderingServer.get_current_rendering_method() == "gl_compatibility"
+	if gl:
+		programs_start = ShaderCache.count(ShaderCache.programs())
+		_cache_mark = ShaderCache.newest()
 
 func _exit_tree() -> void:
 	if _split != null:
 		_split.stop()
 	if count > 0:
 		print("Hänger insgesamt: %d ab %.0f ms, zusammen %.1f s, längster %.0f ms" % [count, HITCH_MS, total_ms / 1000.0, worst_ms])
+	if gl and programs_start >= 0:
+		var now = ShaderCache.count(ShaderCache.programs())
+		print("Shader-Programme in dieser Sitzung neu übersetzt: %d (im Cache %d)" % [now - programs_start, now])
 
 func _process(_delta: float) -> void:
 	var now = Time.get_ticks_usec()
@@ -67,6 +81,11 @@ func _process(_delta: float) -> void:
 		parts.append("GFX geladen +%d" % d_gfx)
 	if d_nodes != 0:
 		parts.append("Knoten %+d" % d_nodes)
+	if gl:
+		var t = ShaderCache.newest()
+		if t > _cache_mark:
+			parts.append("Shader übersetzt")
+			_cache_mark = t
 	var where = ""
 	if world.player != null:
 		var p: Vector3 = world.player.global_position
