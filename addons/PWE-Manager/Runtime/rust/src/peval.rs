@@ -347,6 +347,33 @@ fn emitter_init(p: &Particle, e_idx: f32, is_bind: bool, ee_rot: Q, ee_scale: f3
             };
             (area(u), gen_direction(p, e_idx, is_bind, ee_rot), rot0)
         }
+        125 => {
+            // A3DCurveEmitter::InitParticle (create_id_125.gd): Ort auf der Kurve nach dem Anteil der Bogenlänge, im Schlauch
+            // mit Radius senkrecht zur Abschnitts-Richtung; ungebunden nur skaliert, nicht gedreht
+            let mut c_pos = [0.0; 3];
+            if p.curve.len() >= 4 {
+                let mut ratio = rnd(s, e_idx, 11.0);
+                if p.pa(PA_AVG_GEN) {
+                    let seg_num = p.avg_seg.max(1.0);
+                    ratio = if p.pa(PA_AVG_SEQ) {
+                        gmod(e_idx, p.avg_steps) / seg_num
+                    } else if e_idx < 0.5 {
+                        0.0
+                    } else {
+                        (rnd(s, e_idx, 14.0) * seg_num).floor() / seg_num
+                    };
+                }
+                let (pos, seg) = curve_point(&p.curve, ratio);
+                c_pos = pos;
+                if p.radius > 0.001 {
+                    let r = if p.pa(PA_SURFACE) { p.radius } else { p.radius * rnd(s, e_idx, 12.0) };
+                    let e = p.curve[seg * 2 + 1];
+                    let cd = [e[0], e[1], e[2]];
+                    c_pos = add(c_pos, mul(qrot(qaxis(cd, rnd(s, e_idx, 13.0) * TAU), calc_vert_vec(cd)), r));
+                }
+            }
+            (if is_bind { c_pos } else { mul(c_pos, ee_scale) }, gen_direction(p, e_idx, is_bind, ee_rot), rot0)
+        }
         _ => {
             // 120: A3DPointEmitter
             let (move_dir, p_rot) = if p.pa(PA_SURFACE) {
@@ -360,6 +387,36 @@ fn emitter_init(p: &Particle, e_idx: f32, is_bind: bool, ee_rot: Q, ee_scale: f3
             };
             (mul(move_dir, 0.001), move_dir, p_rot)
         }
+    }
+}
+
+// A3DGFXCtrlCurveMove::GetInterpPoint (lineare Suche ab Punkt 0) -> (Ort, Abschnitt); curve je Punkt (Ort, Anteil), Richtung
+fn curve_point(curve: &[[f32; 4]], ratio: f32) -> (V3, usize) {
+    let n = curve.len() / 2;
+    let last = n - 1;
+    let mut seg = 0;
+    for i in 0..last {
+        if ratio <= curve[(i + 1) * 2][3] {
+            break;
+        }
+        seg = i + 1;
+    }
+    if seg >= last {
+        let e = curve[last * 2];
+        return ([e[0], e[1], e[2]], last);
+    }
+    let (a, b) = (curve[seg * 2], curve[seg * 2 + 2]);
+    let f = (ratio - a[3]) / (b[3] - a[3]).max(0.000001);
+    ([lerp(a[0], b[0], f), lerp(a[1], b[1], f), lerp(a[2], b[2], f)], seg)
+}
+
+// CalcVertVec: beliebiger Vektor senkrecht zu d (create_id_120.gd _calc_vert_vec_glsl)
+fn calc_vert_vec(d: V3) -> V3 {
+    let v = if d[1].abs() > 0.999 { cross(d, [1.0, 0.0, 0.0]) } else { cross([0.0, 1.0, 0.0], d) };
+    if length(v) > 0.000001 {
+        normalize(v)
+    } else {
+        [1.0, 0.0, 0.0]
     }
 }
 

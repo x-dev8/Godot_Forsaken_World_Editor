@@ -24,7 +24,7 @@ use crate::program::*;
 pub const PROG_W: usize = 256; // Texel je Zeile der Programm-Textur
 pub const EMIT_W: usize = 256; // Texel je Zeile der Emitter-Tabelle
 pub const EMIT_ROW: usize = 8; // Texel je Emitter
-pub const P_HEAD: usize = 18; // Kopf eines Programm-Blocks
+pub const P_HEAD: usize = 19; // Kopf eines Programm-Blocks
 pub const P_CTRL: usize = 10; // je CtrlMethod / Affector
 pub const P_ORBIT: usize = 4; // je Bahn
 const MIN_INSTANCES: usize = 256;
@@ -66,6 +66,7 @@ pub fn particle_block(p: &Particle) -> Vec<T4> {
     o.push([p.zoff, p.tex_row, p.tex_col, p.tex_interval]); // 15
     o.push([p.speed1, p.speed2, f(p.ctrls.len() as u32), f(p.orbits.len() as u32)]); // 16
     o.push([f(p.affectors.len() as u32), 0.0, 0.0, 0.0]); // 17
+    o.push([p.radius, f((p.curve.len() / 2) as u32), p.avg_seg, p.avg_steps]); // 18: Kurven-Emitter 125
     for c in &p.ctrls {
         ctrl_texels(&mut o, c);
     }
@@ -78,6 +79,7 @@ pub fn particle_block(p: &Particle) -> Vec<T4> {
     for c in &p.affectors {
         ctrl_texels(&mut o, c);
     }
+    o.extend_from_slice(&p.curve); // 125: je Kurvenpunkt (Ort, Anteil), (Richtung, 0)
     o
 }
 

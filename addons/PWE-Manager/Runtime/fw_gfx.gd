@@ -92,7 +92,7 @@ varying float v_alive;
 const int PW = 256;
 const int EW = 256;
 const int EROW = 8;
-const int PHEAD = 18;
+const int PHEAD = 19;
 const int PCTRL = 10;
 const int PORBIT = 4;
 const float TAU_ = 6.28318530718;
@@ -279,6 +279,30 @@ vec3 area_of(vec3 u, vec3 area, bool is_bind, vec4 ee_rot, float ee_scale) {
 	return is_bind ? local : qrot(ee_rot, local * ee_scale);
 }
 
+// CalcVertVec: beliebiger Vektor senkrecht zu d
+vec3 calc_vert_vec(vec3 d) {
+	vec3 v = abs(d.y) > 0.999 ? cross(d, vec3(1.0, 0.0, 0.0)) : cross(vec3(0.0, 1.0, 0.0), d);
+	return length(v) > 0.000001 ? normalize(v) : vec3(1.0, 0.0, 0.0);
+}
+
+// A3DGFXCtrlCurveMove::GetInterpPoint (lineare Suche ab Punkt 0); Kurve ab cb: je Punkt (Ort, Anteil), (Richtung, 0)
+vec3 curve_point(int cb, int n, float ratio, out int seg) {
+	int last = n - 1;
+	seg = 0;
+	for (int i = 0; i < last; i++) {
+		if (ratio <= pg(cb + (i + 1) * 2).w) break;
+		seg = i + 1;
+	}
+	if (seg >= last) {
+		seg = last;
+		return pg(cb + last * 2).xyz;
+	}
+	vec4 p0 = pg(cb + seg * 2);
+	vec4 p1 = pg(cb + seg * 2 + 2);
+	float f = (ratio - p0.w) / max(0.000001, p1.w - p0.w);
+	return mix(p0.xyz, p1.xyz, f);
+}
+
 // InitParticle der Emitter -> p_rel, move_dir, p_rot
 void emitter_init(int P, int kind, float pf, uint seed, float e_idx, bool is_bind, vec4 ee_rot, float ee_scale, vec4 par_dir,
 		out vec3 p_rel, out vec3 move_dir, out vec4 p_rot) {
@@ -359,6 +383,30 @@ void emitter_init(int P, int kind, float pf, uint seed, float e_idx, bool is_bin
 			u = vec3(r * cos(phi), r * sin(phi), srnd(seed, e_idx, 13.0));
 		}
 		p_rel = area_of(u, area, is_bind, ee_rot, ee_scale);
+		move_dir = gen_direction(P, seed, e_idx, is_bind, ee_rot);
+	} else if (kind == 125) {
+		// A3DCurveEmitter::InitParticle: auf der Kurve, im Schlauch mit Radius; ungebunden nur skaliert, nicht gedreht
+		vec4 cv = pg(P + 18);
+		int cn = int(cv.y);
+		vec3 c_pos = vec3(0.0);
+		if (cn >= 2) {
+			float c_ratio = rnd(seed, e_idx, 11.0);
+			if (bit(pf, 128)) {
+				float seg_num = max(1.0, cv.z);
+				if (bit(pf, 16384)) c_ratio = mod(e_idx, cv.w) / seg_num;
+				else c_ratio = e_idx < 0.5 ? 0.0 : floor(rnd(seed, e_idx, 14.0) * seg_num) / seg_num;
+			}
+			vec4 h16 = pg(P + 16);
+			int cb = P + PHEAD + (int(h16.z) + int(pg(P + 17).x)) * PCTRL + int(h16.w) * PORBIT;
+			int c_seg;
+			c_pos = curve_point(cb, cn, c_ratio, c_seg);
+			if (cv.x > 0.001) {
+				float c_r = bit(pf, 16) ? cv.x : cv.x * rnd(seed, e_idx, 12.0);
+				vec3 c_d = pg(cb + c_seg * 2 + 1).xyz;
+				c_pos += qrot(qaxis(c_d, rnd(seed, e_idx, 13.0) * TAU_), calc_vert_vec(c_d)) * c_r;
+			}
+		}
+		p_rel = is_bind ? c_pos : c_pos * ee_scale;
 		move_dir = gen_direction(P, seed, e_idx, is_bind, ee_rot);
 	} else {
 		// 120: A3DPointEmitter
@@ -800,7 +848,7 @@ static func element_materials(infos: Array, textures: Callable = Callable(), str
 			continue
 		var tex_path = str(info["texture"])
 		var warp = bool(info.get("warp", false))
-		var gpu = gpu_particles and int(info.get("kind", 0)) in [120, 121, 122, 123, 124]
+		var gpu = gpu_particles and int(info.get("kind", 0)) in [120, 121, 122, 123, 124, 125]
 		var key = "%s|%s|%s|%d|%s|%s%s" % [info["blend_add"], info["z_off"], info["src_one"], int(info["priority"]),
 			tex_path.replace("\\", "/").to_lower(), warp, "|gpu" if gpu else ""]
 		if _mat_cache.has(key):
