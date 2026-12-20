@@ -103,6 +103,7 @@ const BUFF_DATA = "res://addons/PWE-Manager/Data/angelica_buffs.gd"
 const ITEM_DESC = "res://addons/PWE-Manager/Data/angelica_itemdesc.gd" # Tooltips wie das Original (LuaItemDesc)
 const PRECINCT = "res://addons/PWE-Manager/Data/angelica_precinct.gd"
 const Renderer = preload("renderer.gd")
+const HitchLog = preload("hitch_log.gd") # Hänger-Protokoll (Performance-Fahrplan 4 S13)
 const GFX_REFRESH = "res://addons/PWE-Manager/ECM/gfx_refresh.gd" # Stand des GFX-Codes, Neubau veralteter GFX (B10)
 const NATIVIZED_META = &"fx_nativ" # Kachel: native Karten-GFX schon gegen Platzhalter getauscht (C1d)
 const LATE_WARM_SCALE = 0.001 # nachgewärmte GFX (_warm_late): so klein, dass sie nicht zu sehen sind, aber gezeichnet werden
@@ -273,9 +274,12 @@ var dn = 0.0 # Tag-Nacht-Faktor (0 Tag .. 1 Nacht), jedes Bild aus day_night
 var server_info = {} # Realm / Region / Server aus world_ready (Tooltip der Minikarte, L3)
 var _light_key = [] # zuletzt gesetzte globale Licht-Werte der Shader
 var shadow_level = 0 # Stufe der echten Schatten (apply_shadow)
+var hitch_log: HitchLog
+var _events = {} # S13: was seit dem letzten Bild geschah (note_event / take_events) -> Hänger-Protokoll
 var shadow_gl_fixed = true # S14: unter OpenGL feste Schatten-Art (Prüfstand: false = alte Tabelle zum Vergleich)
 var gl_shadow_ready = false # unter OpenGL hatten die Materialien in dieser Sitzung schon Schatten (Varianten übersetzt)
 var _shadow_hint_pending = -1 # Stufe, die nach dem Hinweis "Schatten werden vorbereitet" gesetzt wird
+var _shadow_set = 0 # zuletzt wirklich gesetzte Stufe (Hänger-Protokoll)
 var _sun_base = Vector3.ZERO # gebackene Lichtrichtung der Map (Sonne beim Laden), ZERO = noch nicht gelesen
 var _sun_key = [] # zuletzt gesetzte Sonnenfarbe der Shader (angelica_sun)
 var _water_mats: Array = [] # Materialien des Wassers der Map (angelica_water.gdshader): Spiegelung und Sonne setzt _update_water
@@ -998,6 +1002,11 @@ func _load() -> String:
 	apply_shadow(int(login.settings.value("shadow")))
 	attack_fx = AttackFx.new()
 	attack_fx.name = "Angriffe"
+	if hitch_log == null:
+		hitch_log = HitchLog.new()
+		hitch_log.name = "Haenger"
+		hitch_log.world = self
+		add_child(hitch_log)
 	attack_fx.store = login.get("fx_store") if login != null else null # Vorrat aller Fertigkeits-Effekte (fx_store.gd)
 	add_child(attack_fx)
 	waves = WaterWaves.new()
@@ -1252,6 +1261,7 @@ func _setup_fog() -> void:
 # Sichtweite anwenden (Einstellung sight, Regler im Einstellungsfenster wirkt sofort): Kamera-Weite, Nebel-Faktor, Weite
 # der Gebäude (visibility_range der Netze) und der Effekte / Modelle (angelica_world_objects.gd Load_Radius)
 func apply_sight(level: int) -> void:
+	note_event("Sicht", "%d -> %d" % [sight_level, clampi(level, 0, SIGHT.size() - 1)])
 	sight_level = clampi(level, 0, SIGHT.size() - 1)
 	var s: Array = SIGHT[sight_level]
 	if player != null and player.camera != null:
@@ -1301,12 +1311,15 @@ func apply_shadow(level: int) -> void:
 		if _shadow_hint_pending < 0:
 			_shadow_after_hint.call_deferred()
 		_shadow_hint_pending = lv
+		note_event("Schatten", "%d -> %d angefragt (Hinweis)" % [_shadow_set, lv])
 		shadow_level = lv
 		hud.add_system("Schatten werden vorbereitet ...")
 		return
 	_set_shadow(lv, gl)
 
 func _set_shadow(lv: int, gl: bool) -> void:
+	note_event("Schatten", "%d -> %d" % [_shadow_set, lv])
+	_shadow_set = lv
 	shadow_level = lv
 	var sun = map_root.get_node_or_null("Sun") if map_root != null else null
 	if not sun is DirectionalLight3D:
@@ -1342,6 +1355,18 @@ func _shadow_after_hint() -> void:
 	_shadow_hint_pending = -1
 	if lv >= 0 and is_inside_tree():
 		_set_shadow(lv, shadow_gl_fixed and Renderer.current() == "opengl")
+
+# Hänger-Protokoll (S13): Ereignis zählen (int) oder beschreiben (Text, z.B. "Schatten 2 -> 0")
+func note_event(kind: String, v: Variant = 1) -> void:
+	if v is int:
+		_events[kind] = int(_events.get(kind, 0)) + v
+	else:
+		_events[kind] = v
+
+func take_events() -> Dictionary:
+	var e = _events
+	_events = {}
+	return e
 
 # Werfen Figuren / Gebäude gerade Schatten? (unter OpenGL ist "aus" Sonne an, aber ohne Werfer)
 func shadows_visible() -> bool:
@@ -1957,6 +1982,7 @@ func _loops_of_ecm(ecm: String) -> Dictionary:
 
 # Nachgeladene Kachel (P5-D): ihre Karten-Effekte aus einem älteren Import wie beim Laden der Map merken
 func _on_tile_loaded(tile: Node3D) -> void:
+	note_event("Kacheln")
 	if attack_fx != null:
 		_nativize_tile(tile)
 		_scan_map_gfx(tile)
@@ -1993,6 +2019,7 @@ func _refresh_map_gfx(p: String) -> void:
 	refreshed_gfx += 1
 
 func _build_model(ecm: String) -> PackedScene:
+	note_event("Figuren-Typen")
 	# umgewandelt (Map-Import, Leiste EXPORT: Modelle aller NPC- / Monster-Vorlagen und Hinweis-Modelle) mit aktuellem GFX-Stand
 	var conv: String = npc_data.importer().scene_of(ecm)
 	if conv != "" and ResourceLoader.exists(conv):
