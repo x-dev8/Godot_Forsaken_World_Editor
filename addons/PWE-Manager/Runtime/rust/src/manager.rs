@@ -44,22 +44,30 @@
 // Partikels (Facing: Flugrichtung aus der Lage 20 ms davor), Maßstab = Partikelgröße * DedaultScale der Unter-GFX (ohne
 // DummyUseGScale geteilt durch den Maßstab der GFX), Zeit = Alter * PlaySpeed von Container und Unter-GFX, Alpha = Partikel-
 // Alpha * Emitter-Alpha * Alpha der GFX (bis 1) * DefaultAlpha der Unter-GFX (die Kopie ist ein eigener Kopf).
+// Kopf-Schalter (S3a, head.rs): an der obersten Instanz NoChangeDir, FaceToViewer, FadeByDist und ShakeCam; an Unter-GFX eines
+// Containers nur NoChangeDir (ihr Kopf ist passiv, gfx_container_200.gd); an DummyEle-Kopien NoChangeDir, FaceToViewer und
+// FadeByDist (die Kopie tickt als eigener Kopf mit Zeit von Hand - wackelt also nicht).
+// Klänge 170 (S3a, sound.rs): je Klang-Element und Instanz ein Zustand; gespielt über einen Vorrat eigener Spieler (Kinder des
+// Managers, Bus sound_bus), auch für ausgelassene und unsichtbare Instanzen (wie die Knoten: der Klang hängt an der Uhr).
 
 use std::collections::HashMap;
 
 use godot::classes::rendering_server::{LightBakeMode, LightParam};
-use godot::classes::{Camera3D, INode3D, Material, Node3D, RenderingServer, Skeleton3D};
+use godot::classes::{AudioStream, AudioStreamPlayer, AudioStreamPlayer3D, Camera3D, INode3D, Material, Node, Node3D,
+    RenderingServer, Skeleton3D};
 use godot::prelude::*;
 
 use crate::draw::{Batch, HIDE_ALPHA};
 use crate::gpu::{self, DataTex, PBatch, EMIT_ROW, EMIT_W, PROG_W};
 use crate::eval::{self, Quad};
+use crate::head::{self, Shake};
 use crate::kpeval::{self, KpState, LightState};
+use crate::sound::{self, Player, Rng, SoundSlot};
 use crate::ring;
 use crate::peval::{self, Cam, Trail, TRAIL_N};
 use crate::pack;
 use crate::player::element_info;
-use crate::program::{Container, Light, Program, CO_DUMMY, CO_GSCALE, CO_LOOP, EL_ENDLESS, PA_DUMMY, PA_FACING, EL_NO_FADE, LI_DIRECTIONAL, LI_SPOT, NO_LOOP_MS, PA_3D, PA_EMIT};
+use crate::program::{Container, Light, Program, CO_DUMMY, CO_GSCALE, CO_LOOP, EL_ENDLESS, PA_DUMMY, PA_FACING, EL_NO_FADE, LI_DIRECTIONAL, LI_SPOT, NO_LOOP_MS, PA_3D, PA_EMIT, HEAD_FACE, HEAD_FADE, HEAD_NO_DIR, HEAD_SHAKE, SO_2D};
 use crate::FwGfxPack;
 
 const PROCESS_PRIORITY: i32 = 100;
@@ -94,6 +102,7 @@ struct Template {
     dummy_elems: Vec<(usize, usize)>, // DummyEle: (Partikel-Element, Dummy-Container)
     dummy_reach: f32,      // DummyEle: weiteste Kopie (Partikel-Ort + Reichweite ihrer Unter-GFX) vom Ursprung, Raum der GFX
     dummy_learned_ms: f64, // ... gelernt bis zu dieser GFX-Zeit (wie learned_ms)
+    sound_streams: Vec<Vec<Gd<AudioStream>>>, // S3a: je Klang-Element die Dateien (set_sounds; leer = stumm)
 }
 
 enum Bind {
@@ -124,6 +133,8 @@ struct Inst {
     dkids: Vec<Vec<usize>>,        // DummyEle: je dummy_elems der Vorlage je Pool-Platz die Kind-Instanz
     eff_alpha: f64,                // Alpha dieses Bilds (GFX_Alpha der Elemente)
     eff_fading: bool,              // blendet aus (Elemente mit CanDoFadeOut 0 sind weg)
+    sounds: Vec<SoundSlot>,        // S3a: je Klang-Element der Vorlage
+    shake: Option<Box<Shake>>,     // S3a: Kamerawackeln (nur oberste Instanzen mit ShakeCam)
 }
 
 // RenderingServer-Licht einer Instanz (G8a) mit dem zuletzt gesetzten Zustand
@@ -179,6 +190,16 @@ pub struct FwGfxManager {
     last_pslots: i64,           // im letzten Bild gezeichnete GPU-Partikel-Plätze
     frame: u64,                 // Zähler der advance()-Aufrufe
     max_level: u8,              // tiefste Ebene einer Kind-Instanz bisher
+    /// Bus der Klang-Spieler (S3a); im Client legt audio.gd Spieler auf "Master" auf den Effekte-Bus
+    #[var]
+    #[init(val = StringName::from("Master"))]
+    sound_bus: StringName,
+    p3_pool: Vec<Gd<AudioStreamPlayer3D>>, // freie Klang-Spieler (Kinder des Managers)
+    p2_pool: Vec<Gd<AudioStreamPlayer>>,
+    players_made: i64,
+    sounds_started: i64,
+    #[init(val = Rng(0x9e37_79b9_7f4a_7c15))]
+    rng: Rng,
 }
 
 #[godot_api]
@@ -456,9 +477,13 @@ impl FwGfxManager {
                 if !self.insts[i].live || self.insts[i].level != level {
                     continue;
                 }
-                if level == 0 && !self.step_top(i, delta) {
+                let t_before = self.insts[i].time_ms;
+                if level == 0 && !self.step_top(i, delta, cam) {
                     ended.push(i);
                     continue;
+                }
+                if level == 0 && self.insts[i].shake.is_some() {
+                    self.tick_shake(i, self.insts[i].time_ms - t_before);
                 }
                 let inst = &mut self.insts[i];
                 let step = self.templates[inst.tpl].trail_step_ms;
@@ -535,6 +560,13 @@ impl FwGfxManager {
                 }
                 tm.radius = tm.radius.max(ext);
                 tm.learned_ms = tm.learned_ms.max(now); // bis hier lief eine Instanz ohne Auslassung (vorher nie ausgelassen)
+            }
+        }
+        // S3a: Klänge aller lebenden Instanzen (auch ausgelassener / unsichtbarer, Zeit und Lage aus diesem Bild)
+        let listener = self.listener_position();
+        for i in 0..self.insts.len() {
+            if self.insts[i].live && !self.insts[i].sounds.is_empty() {
+                self.tick_sounds(i, listener);
             }
         }
         if !self.warm_pending.is_empty() {
@@ -871,6 +903,87 @@ impl FwGfxManager {
     }
 
     /// Dauer des letzten advance() in µs
+    /// Klang-Elemente einer Vorlage (S3a): je Element die Dateien (relativ zu sfx\\); leer = keine / nicht im Paket
+    #[func]
+    fn sound_paths(&mut self, path: GString) -> VarArray {
+        let mut out = VarArray::new();
+        if let Some(t) = self.template(&path.to_string()) {
+            for so in &self.templates[t].prog.sounds {
+                let mut a = PackedStringArray::new();
+                for p in &so.paths {
+                    a.push(&GString::from(p));
+                }
+                out.push(&a.to_variant());
+            }
+        }
+        out
+    }
+
+    /// Klang-Element -> IsLoop (die Anbindung stellt die Dateien darauf ein)
+    #[func]
+    fn sound_loops(&mut self, path: GString) -> PackedInt32Array {
+        let mut out = PackedInt32Array::new();
+        if let Some(t) = self.template(&path.to_string()) {
+            for so in &self.templates[t].prog.sounds {
+                out.push(so.has(crate::program::SO_LOOP) as i32);
+            }
+        }
+        out
+    }
+
+    /// Dateien je Klang-Element setzen (Array je Element mit AudioStream; fehlende Dateien weglassen)
+    #[func]
+    fn set_sounds(&mut self, path: GString, streams: VarArray) -> bool {
+        let Some(t) = self.template(&path.to_string()) else {
+            return false;
+        };
+        let list: Vec<Vec<Gd<AudioStream>>> = streams.iter_shared().map(|v| {
+            v.try_to::<VarArray>().map(|a| a.iter_shared().filter_map(|x| x.try_to::<Gd<AudioStream>>().ok()).collect())
+                .unwrap_or_default()
+        }).collect();
+        self.templates[t].sound_streams = list;
+        true
+    }
+
+    /// Klänge: [gerade spielende Spieler, je angelegte Spieler, je gestartete Klänge]
+    #[func]
+    fn sound_stats(&self) -> PackedInt64Array {
+        let playing = self.insts.iter().filter(|i| i.live).flat_map(|i| i.sounds.iter())
+            .filter(|s| s.player.as_ref().map(|p| p.is_playing()).unwrap_or(false)).count() as i64;
+        PackedInt64Array::from(&[playing, self.players_made, self.sounds_started])
+    }
+
+    /// Klang-Element index einer Instanz (Tests): {spielt, datei, lautstaerke_db, tempo, ort, wiederholung, aktiv (Spieler belegt)}
+    #[func]
+    fn sound_info(&self, h: i64, index: i32) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        let Some(i) = self.slot(h) else {
+            return d;
+        };
+        let Some(so) = self.insts[i].sounds.get(index.max(0) as usize) else {
+            return d;
+        };
+        let (playing, stream, pitch, pos) = match &so.player {
+            Some(Player::P3(p)) => (p.is_playing(), p.get_stream(), p.get_pitch_scale(), p.get_global_position()),
+            Some(Player::P2(p)) => (p.is_playing(), p.get_stream(), p.get_pitch_scale(), Vector3::ZERO),
+            None => (false, None, 1.0, Vector3::ZERO),
+        };
+        d.set("spielt", playing);
+        d.set("datei", &stream.map(|s| s.get_path()).unwrap_or_default());
+        d.set("lautstaerke_db", so.vol_db);
+        d.set("tempo", pitch);
+        d.set("ort", pos);
+        d.set("wiederholung", so.repeat);
+        d.set("aktiv", so.player.is_some());
+        d
+    }
+
+    /// Eigener Versatz der Kamera durch das Wackeln einer Instanz (Tests); (0, 0) ohne
+    #[func]
+    fn shake_offset(&self, h: i64) -> Vector2 {
+        self.slot(h).and_then(|i| self.insts[i].shake.as_ref().map(|s| s.offset())).unwrap_or(Vector2::ZERO)
+    }
+
     #[func]
     fn last_update_usec(&self) -> i64 {
         self.last_usec
@@ -909,7 +1022,7 @@ impl FwGfxManager {
         self.templates.push(Template {
             path: path.to_string(), hash: h, prog, end_ms, materials: None, elem_batch: Vec::new(), batch_quads: Vec::new(), in_use: 0,
             radius: 0.0, learned_ms: 0.0, learn_need, trail_step_ms, gpu: false, elem_pbatch: Vec::new(), prog_off: Vec::new(),
-            reach_frame: u64::MAX, subs: None, dummy_elems, dummy_reach: 0.0, dummy_learned_ms: 0.0,
+            reach_frame: u64::MAX, subs: None, dummy_elems, dummy_reach: 0.0, dummy_learned_ms: 0.0, sound_streams: Vec::new(),
         });
         let t = self.templates.len() - 1;
         self.by_hash.insert(h, t);
@@ -1092,7 +1205,7 @@ impl FwGfxManager {
                     gen: 0, live: false, tpl: 0, time_ms: 0.0, speed: 1.0, alpha: 1.0, once: false, life: -1.0,
                     life_fade: 0.0, fading: None, bind: Bind::World, world: Transform3D::IDENTITY, shown: false,
                     lights: Vec::new(), check_in: 0.0, hist: Vec::new(), level: 0, kids: Vec::new(), dkids: Vec::new(),
-                    eff_alpha: 1.0, eff_fading: false,
+                    eff_alpha: 1.0, eff_fading: false, sounds: Vec::new(), shake: None,
                 });
                 self.insts.len() - 1
             }
@@ -1102,12 +1215,15 @@ impl FwGfxManager {
         let scenario = self.scenario().unwrap_or(Rid::Invalid);
         let defs = self.templates[t].prog.lights.clone();
         let lights: Vec<LightSlot> = defs.iter().map(|l| self.take_light(l, scenario)).collect();
+        let prog = &self.templates[t].prog;
+        let sounds: Vec<SoundSlot> = prog.sounds.iter().map(SoundSlot::new).collect();
+        let shake = if level == 0 && prog.head_flags & HEAD_SHAKE != 0 { Some(Box::new(Shake::default())) } else { None };
         self.insts[i] = Inst {
             gen, live: true, tpl: t, time_ms: 0.0, speed: 1.0, alpha: 1.0, once: level > 0, life: -1.0,
             life_fade: 0.0, fading: None, bind, world, shown, lights,
             check_in: (i % 30) as f64 * CULL_REFRESH / 30.0, // Nachrechnen ausgelassener Instanzen über die Bilder verteilt
             hist: std::mem::take(&mut self.insts[i].hist), // Speicher wiederverwenden
-            level, kids: Vec::new(), dkids: Vec::new(), eff_alpha: 1.0, eff_fading: false,
+            level, kids: Vec::new(), dkids: Vec::new(), eff_alpha: 1.0, eff_fading: false, sounds, shake,
         };
         self.insts[i].hist.clear();
         // Container: Unter-GFX als Kind-Instanzen (Lage, Zeit, Alpha setzt advance() aus der Eltern-Instanz)
@@ -1178,6 +1294,13 @@ impl FwGfxManager {
             for k in slots {
                 self.stop_slot(k);
             }
+        }
+        let mut slots = std::mem::take(&mut self.insts[i].sounds);
+        for so in slots.iter_mut() {
+            self.free_player(so);
+        }
+        if let Some(mut sh) = self.insts[i].shake.take() {
+            sh.stop();
         }
         let inst = &mut self.insts[i];
         inst.live = false;
@@ -1252,7 +1375,7 @@ impl FwGfxManager {
     }
 
     // Oberste Instanz ein Bild weiter: Zeit, Lebensdauer, Ausblenden, Ende, Bindung, Alpha -> false = beendet
-    fn step_top(&mut self, i: usize, delta: f64) -> bool {
+    fn step_top(&mut self, i: usize, delta: f64, cam: Option<Vector3>) -> bool {
         let inst = &mut self.insts[i];
         let tpl = &self.templates[inst.tpl];
         inst.time_ms += delta * 1000.0 * tpl.prog.play_speed as f64 * inst.speed;
@@ -1285,15 +1408,151 @@ impl FwGfxManager {
             None => return false, // gebundener Knoten weg
         }
         inst.shown = bound_visible(&inst.bind);
-        inst.eff_alpha = inst.alpha * fade * tpl.prog.default_alpha as f64;
+        // Kopf-Schalter (S3a, gfx_data_node.gd tick): NoChangeDir, FaceToViewer, FadeByDist statt des Alphas von außen
+        let flags = tpl.prog.head_flags;
+        if flags & HEAD_NO_DIR != 0 {
+            head::no_dir(&mut inst.world);
+        }
+        let mut a = inst.alpha;
+        if let Some(c) = cam {
+            if flags & HEAD_FACE != 0 {
+                head::face(&mut inst.world, c);
+            }
+            if flags & HEAD_FADE != 0 {
+                a = head::fade_alpha(&tpl.prog.head, c.distance_to(inst.world.origin));
+            }
+        }
+        inst.eff_alpha = a * fade * tpl.prog.default_alpha as f64;
         inst.eff_fading = inst.fading.is_some();
         true
+    }
+
+    // Kamerawackeln einer obersten Instanz (S3a); step_ms = GFX-Zeit seit dem letzten Bild
+    fn tick_shake(&mut self, i: usize, step_ms: f64) {
+        let cam = self.camera_node();
+        let inst = &mut self.insts[i];
+        let tpl = &self.templates[inst.tpl];
+        if let Some(sh) = inst.shake.as_mut() {
+            sh.tick(&tpl.prog.head, step_ms, inst.time_ms, tpl.prog.global_loop as f64, inst.world.origin, cam, &mut self.rng);
+        }
+    }
+
+    // Klänge einer Instanz ein Bild weiter (gfx_sound_170.gd apply_time / _sync_sound / _update_distance)
+    fn tick_sounds(&mut self, i: usize, listener: Option<Vector3>) {
+        let t = self.insts[i].tpl;
+        let (time, once, world) = (self.insts[i].time_ms, self.insts[i].once, self.insts[i].world);
+        let global_loop = if once { NO_LOOP_MS } else { self.templates[t].prog.global_loop } as f64;
+        let mut slots = std::mem::take(&mut self.insts[i].sounds);
+        let n = slots.len().min(self.templates[t].prog.sounds.len());
+        for j in 0..n {
+            let so = &mut slots[j];
+            let (st, lp, streams, max_dist, two_d) = {
+                let def = &self.templates[t].prog.sounds[j];
+                (sound::play_state(def, time, global_loop), sound::local_pos(def, time, global_loop),
+                    self.templates[t].sound_streams.get(j).map(|v| v.len()).unwrap_or(0), def.max_dist, def.has(SO_2D))
+            };
+            if let Some(p) = lp {
+                so.local = Vector3::new(p[0] as f32, p[1] as f32, p[2] as f32);
+            }
+            let at = world * so.local;
+            // Neuer GFX-Durchlauf oder Zeit zurückgesetzt: Stop (Klang freigeben) + Play (neue Auswahl)
+            if st.cycle != so.cycle || time < so.last_time {
+                self.free_player(so);
+                so.cycle = st.cycle;
+                so.repeat = -1;
+                so.pick = None;
+            }
+            so.last_time = time;
+            if st.finished {
+                self.free_player(so);
+                continue;
+            }
+            // In der RepeatDelay-Pause tickt das Element nicht: der Klang läuft weiter, startet aber nicht
+            if st.active && st.repeat != so.repeat {
+                so.repeat = st.repeat;
+                if so.pick.is_none() {
+                    so.pick = sound::new_pick(&self.templates[t].prog.sounds[j], streams, so, &mut self.rng);
+                }
+                self.free_player(so);
+                if let Some(pick) = so.pick {
+                    let mut player = self.take_player(two_d);
+                    let stream = self.templates[t].sound_streams[j][pick.index].clone();
+                    so.vol_db = sound::start(&mut player, &stream, &pick, &self.templates[t].prog.sounds[j], at);
+                    so.player = Some(player);
+                    so.started = self.frame;
+                    self.sounds_started += 1;
+                }
+            }
+            if let Some(Player::P3(p)) = so.player.as_mut() {
+                p.set_global_position(at);
+                // CheckDist: ab MaxDist zum Zuhörer stumm
+                let muted = listener.map(|l| max_dist > 0.0 && at.distance_to(l) >= max_dist).unwrap_or(false);
+                let limit = if muted { sound::SILENT_DB } else { so.vol_db };
+                if p.get_max_db() != limit {
+                    p.set_max_db(limit);
+                }
+            }
+            // Datei ohne Loop zu Ende: Spieler zurück in den Vorrat (ein Bild nach dem Start, dann meldet er sicher)
+            if so.player.as_ref().map(|p| !p.is_playing()).unwrap_or(false) && self.frame > so.started + 1 {
+                self.free_player(so);
+            }
+        }
+        self.insts[i].sounds = slots;
+    }
+
+    fn take_player(&mut self, two_d: bool) -> Player {
+        if two_d {
+            if let Some(p) = self.p2_pool.pop() {
+                return Player::P2(p);
+            }
+            let p = sound::make_2d(&self.sound_bus);
+            self.base_mut().add_child(&p.clone().upcast::<Node>());
+            self.players_made += 1;
+            Player::P2(p)
+        } else {
+            if let Some(p) = self.p3_pool.pop() {
+                return Player::P3(p);
+            }
+            let p = sound::make_3d(&self.sound_bus);
+            self.base_mut().add_child(&p.clone().upcast::<Node>());
+            self.players_made += 1;
+            Player::P3(p)
+        }
+    }
+
+    fn free_player(&mut self, so: &mut SoundSlot) {
+        if let Some(mut p) = so.player.take() {
+            p.stop();
+            match p {
+                Player::P3(mut x) => {
+                    x.set_stream(Gd::<AudioStream>::null_arg()); // die Datei nicht im Vorrat festhalten
+                    self.p3_pool.push(x)
+                }
+                Player::P2(mut x) => {
+                    x.set_stream(Gd::<AudioStream>::null_arg());
+                    self.p2_pool.push(x)
+                }
+            }
+        }
+    }
+
+    // Zuhörer wie bei AudioStreamPlayer3D: AudioListener3D des Viewports, sonst die Kamera
+    fn listener_position(&self) -> Option<Vector3> {
+        if let Some(vp) = self.base().get_viewport() {
+            if let Some(l) = vp.get_audio_listener_3d() {
+                if l.is_inside_tree() {
+                    return Some(l.get_global_position());
+                }
+            }
+        }
+        self.camera_position()
     }
 
     // DummyEle: Kopien der Unter-GFX an den lebenden Partikeln (gfx_dummy_particles.gd tick / _tick_instances "container")
     // Außerhalb des Bildes (Kugel mit der gelernten Reichweite der Kopien, erst wenn sie und die Unter-GFX gelernt sind) rechnet
     // sie die Partikel nicht und blendet die Kopien aus - alles hängt nur an der Uhr, beim Wiedereintritt stimmt es sofort.
     fn drive_dummies(&mut self, i: usize, frustum: &[Plane]) {
+        let cam = self.camera_position();
         let dk = std::mem::take(&mut self.insts[i].dkids);
         let p = &self.insts[i];
         let (t, time, once, world, alpha, shown, fading) = (p.tpl, p.time_ms, p.once, p.world, p.eff_alpha, p.shown, p.eff_fading);
@@ -1342,6 +1601,7 @@ impl FwGfxManager {
             let sub = &templates[insts[slots[0]].tpl].prog;
             let speed = c.play_speed as f64 * sub.play_speed as f64;
             let (sub_alpha, sub_scale) = (sub.default_alpha as f64, sub.default_scale);
+            let (sub_flags, sub_head) = (sub.head_flags, &sub.head);
             let gscale = c.cflags & CO_GSCALE != 0;
             let pool = part.pool as i64;
             peval::for_each_particle(part, time as f32, global_loop, trail, &mut |e_idx, age, t_emit, _v, pt| {
@@ -1372,6 +1632,19 @@ impl FwGfxManager {
                 let kid = &mut insts[k];
                 kid.world = world * Transform3D::new(Basis::from_cols(basis.col_a() * s, basis.col_b() * s, basis.col_c() * s),
                     v3(pt.pos));
+                // Kopf der Kopie (S3a): NoChangeDir, FaceToViewer, FadeByDist ersetzt das Alpha von außen
+                let mut a = a;
+                if sub_flags & HEAD_NO_DIR != 0 {
+                    head::no_dir(&mut kid.world);
+                }
+                if let Some(c) = cam {
+                    if sub_flags & HEAD_FACE != 0 {
+                        head::face(&mut kid.world, c);
+                    }
+                    if sub_flags & HEAD_FADE != 0 {
+                        a = head::fade_alpha(sub_head, c.distance_to(kid.world.origin)) * sub_alpha;
+                    }
+                }
                 kid.time_ms = age as f64 * 1000.0 * speed;
                 kid.eff_alpha = a;
                 kid.shown = a > HIDE_ALPHA as f64; // A3DGFXEx::Render: so durchsichtig gar nicht
@@ -1411,6 +1684,9 @@ impl FwGfxManager {
                 continue;
             }
             kid.world = world * container_xform(&st, sc as f32);
+            if sub.head_flags & HEAD_NO_DIR != 0 {
+                head::no_dir(&mut kid.world); // NoChangeDir der Unter-GFX: sie folgt nur Lage und Scale
+            }
             kid.time_ms = sub_ms * c.play_speed as f64 * sub.play_speed as f64;
             kid.eff_alpha = st.color[3] * alpha;
             kid.shown = shown && kid.eff_alpha > HIDE_ALPHA as f64; // A3DGFXEx::Render: so durchsichtig gar nicht
@@ -1471,11 +1747,15 @@ impl FwGfxManager {
     }
 
     fn camera_position(&self) -> Option<Vector3> {
+        self.camera_node().map(|c| c.get_global_position())
+    }
+
+    fn camera_node(&self) -> Option<Gd<Camera3D>> {
         let cam = match &self.camera {
             Some(c) if c.is_instance_valid() => Some(c.clone()),
             _ => self.base().get_viewport().and_then(|v| v.get_camera_3d()),
         };
-        cam.filter(|c| c.is_inside_tree()).map(|c| c.get_global_position())
+        cam.filter(|c| c.is_inside_tree())
     }
 }
 

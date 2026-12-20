@@ -20,10 +20,12 @@ extends RefCounted
 #   new_manager()               Effekt-Manager einer Welt (C1, FwGfxManager in rust/src/manager.rs) mit den Paketen aus
 #                               open_group; null ohne Erweiterung. Abspielen über Griffnummern (play / play_on_node /
 #                               play_on_bone, set_once, set_life, fade_out, stop, alive ...), siehe manager.rs
-#   prepare(Manager, GfxPath[, Vorrat, Texturen])  Vorlage vorbereiten: Materialien wie bei spawn, Vorrat an Netzen
+#   prepare(Manager, GfxPath[, Vorrat, Texturen, Klänge])  Vorlage vorbereiten: Materialien wie bei spawn, Vorrat an Netzen
 #                               -> false, wenn die GFX nicht nativ geht (nicht im Paket oder eine Textur fehlt - dann
 #                               spielt der Aufrufer die Knoten-Szene). Lichter (130, G8a) legt der Manager selbst an.
 #                               Container (200): die Unter-GFX werden mit vorbereitet (Kind-Instanzen im Manager).
+#                               Klänge (170, Performance-Fahrplan 4 S3a): Callable(Pfad relativ zu sfx\) -> AudioStream,
+#                               Standard gfx_sources.gd; fehlende Dateien spielen nicht (wie bei den Knoten), die GFX bleibt nativ.
 #   release()                   Shader und Materialien freigeben (Weltwechsel, Ende)
 #   nativize_tree(Wurzel, native)  native GFX eines Baums gegen Platzhalter tauschen (C1d, fw_gfx_slot.gd): jede GFX-Wurzel
 #                               mit Pfad (gfx_path_of), für die native.call(Pfad) true sagt -> Anzahl getauschter
@@ -56,6 +58,7 @@ static var _mat_cache = {} # "add|z|one|Rang|Textur" -> ShaderMaterial: gleiche 
 static var _warm = [] # je Shader-Variante ein Material mit weißer Textur (warm_materials)
 static var _pwarm = [] # dasselbe für den GPU-Partikel-Shader (warm_particle_materials)
 static var _groups = {} # Gruppe -> FwGfxPack oder Text (warum nicht)
+static var _loop_streams = {} # "<Instanz-ID>|loop" -> AudioStream mit dem Loop-Schalter eines Klang-Elements (S3a)
 
 const SHADER = """shader_type spatial;
 render_mode %s, depth_draw_opaque, cull_disabled, unshaded%s;
@@ -714,6 +717,7 @@ static func release() -> void:
 	_mat_cache.clear()
 	_warm.clear()
 	_pwarm.clear()
+	_loop_streams.clear()
 
 static func spawn(data: PackedByteArray, textures: Callable = Callable()) -> Node3D:
 	if not available():
@@ -860,7 +864,8 @@ static func new_manager() -> Node3D:
 			m.add_pack(pack)
 	return m
 
-static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures: Callable = Callable(), _busy: Dictionary = {}) -> bool:
+static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures: Callable = Callable(), sounds: Callable = Callable(),
+		_busy: Dictionary = {}) -> bool:
 	if manager == null:
 		return false
 	var key = gfx_path.replace("\\", "/").to_lower()
@@ -872,7 +877,7 @@ static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures:
 		# Container 200: erst die Unter-GFX (Kind-Instanzen im Manager); geht eine nicht, bleibt die ganze GFX Knoten-Szene
 		_busy[key] = true
 		for sub in manager.sub_paths(gfx_path):
-			if not prepare(manager, sub, count, textures, _busy):
+			if not prepare(manager, sub, count, textures, sounds, _busy):
 				_busy.erase(key)
 				return false
 		_busy.erase(key)
@@ -881,15 +886,61 @@ static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures:
 		if mats.is_empty() and not infos.is_empty():
 			return false
 		manager.set_materials(gfx_path, mats)
+		_set_sounds(manager, gfx_path, sounds)
 	elif count > 0:
 		for sub in manager.sub_paths(gfx_path):
 			if not _busy.has(sub.replace("\\", "/").to_lower()):
 				_busy[key] = true
-				prepare(manager, sub, count, textures, _busy)
+				prepare(manager, sub, count, textures, sounds, _busy)
 				_busy.erase(key)
 	if count > 0:
 		manager.reserve(gfx_path, count)
 	return true
+
+# Klänge 170 einer Vorlage (S3a): je Element die gefundenen Dateien, auf den Loop-Schalter des Elements eingestellt
+static func _set_sounds(manager: Node3D, gfx_path: String, sounds: Callable) -> void:
+	if not manager.has_method("sound_paths"):
+		return
+	var per: Array = manager.sound_paths(gfx_path)
+	if per.is_empty():
+		return
+	var loops: PackedInt32Array = manager.sound_loops(gfx_path)
+	var out = []
+	for j in per.size():
+		var list = []
+		for p in per[j]:
+			var s: AudioStream = sounds.call(p) if sounds.is_valid() else Sources.sound(p)
+			if s != null:
+				list.append(loop_stream(s, j < loops.size() and loops[j] != 0))
+		out.append(list)
+	manager.set_sounds(gfx_path, out)
+
+# Play(IsLoop) gilt unabhängig von den Import-Einstellungen der Datei (wie gfx_sound_170.gd _stream_for): Kopie mit dem
+# passenden Loop-Schalter, je Datei und Schalter einmal
+static func loop_stream(stream: AudioStream, loop: bool) -> AudioStream:
+	var key = "%d|%s" % [stream.get_instance_id(), loop]
+	if _loop_streams.has(key):
+		return _loop_streams[key]
+	var result = stream
+	if stream is AudioStreamWAV:
+		var wav: AudioStreamWAV = stream
+		if (wav.loop_mode != AudioStreamWAV.LOOP_DISABLED) != loop:
+			var copy: AudioStreamWAV = wav.duplicate()
+			if loop:
+				copy.loop_mode = AudioStreamWAV.LOOP_FORWARD
+				copy.loop_begin = 0
+				copy.loop_end = int(round(wav.get_length() * wav.mix_rate))
+			else:
+				copy.loop_mode = AudioStreamWAV.LOOP_DISABLED
+			result = copy
+	elif "loop" in stream and bool(stream.get("loop")) != loop:
+		var copy = stream.duplicate()
+		copy.set("loop", loop)
+		if "loop_offset" in copy:
+			copy.set("loop_offset", 0.0)
+		result = copy
+	_loop_streams[key] = result
+	return result
 
 # GfxPath einer GFX-Wurzel: Meta gfx_path (CoGfx, ecm_cogfx.gd) bzw. Instanz einer importierten GFX-Szene
 # (ECM_Import/gfx/<Pfad>.scn); "" = keine
