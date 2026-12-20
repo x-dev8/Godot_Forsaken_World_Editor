@@ -128,10 +128,13 @@ Aufbau
                           Rechnung des Knoten-Treibers (gfx_dummy_particles.gd), 4 GFX zu 60 Zeiten; Band 110: Klingen-
                           Spur an einem bewegten Knoten bleibt zurück, Warp-Band bleibt Knoten; S3a: FaceToViewer /
                           NoChangeDir / FadeByDist wie der Knoten-Kopf, Kamerawackeln nur in seiner Zeit und genau zurück,
-                          Klang 170 wie der Knoten-Treiber (Wiederholung, Ort, Ende, Spieler-Vorrat), Loop-Kopie; ohne Server
+                          Klang 170 wie der Knoten-Treiber (Wiederholung, Ort, Ende, Spieler-Vorrat), Loop-Kopie; S3b:
+                          Kurve der Kurven-Partikel 125 wie gfx_curve_path.gd für alle Fertigkeits-GFX, Beispiele im
+                          Manager; ohne Server
   tests/native_compare.gd Bildvergleich Knoten-GFX <-> native Laufzeit (Performance-Fahrplan-3 N2), mit Fenster: 14 Decal-GFX
                           (dazu ein Zielring mit MatchSurface), 7 Partikel-GFX (C2a), 3 Warp-GFX vor einem Schachbrett und
-                          2 Ring-GFX (G8a), 7 Band-GFX (110), 6 Gitter-GFX (210) je 6 Zeitpunkte, Rauschen mit Amplitude 0, dazu Effekt-Manager (Partikel dort
+                          2 Ring-GFX (G8a), 7 Band-GFX (110), 6 Gitter-GFX (210), 5 Kurven-Partikel-GFX (125, S3b; eine davon
+                          Knoten gegen Manager: CPU_UNSTABLE) je 6 Zeitpunkte, Rauschen mit Amplitude 0, dazu Effekt-Manager (Partikel dort
                           auf der GPU, G3: Grenze GPU_MAX_MEAN gegen den Abspieler auf dem Prozessor); 4 Container-GFX
                           (200) und 3 DummyEle-GFX nur über den Manager gegen die Knoten-GFX (Unter-GFX als Kind-Instanzen)
                           = Abspieler; --bench: 300 Kopien (gebündelt gezeichnet = 300 Abspieler, C3)

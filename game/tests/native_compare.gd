@@ -75,7 +75,17 @@ const GFX_LIST = [
 	"人物/时装/烟雾.gfx", # Bahn 102, Bildfolge
 	"人物/击中/神版断罪者_贪婪折磨_击中花子效果.gfx", # AffByScl, Warp, Bahn 102
 	"场景/法师塔特效文件/法师塔二层地面法阵效果.gfx", # RotFromView, dazu Decals und Ring
+	# Kurven-Partikel 125 (Performance-Fahrplan 4, S3b)
+	"人物/技能/刺客/刺客奇袭_第3次攻击击打出的效果.gfx", # 7 x 125, gleichmäßige Schritte (IsAvgGenSeq)
+	"人物/技能/战士/战士_拦截_刀锋.gfx", # Schlauch mit Radius
+	"怪物/技能/毁灭战神_技能攻击4_刀光02.gfx", # Radius, zufällige Stufen (IsAvgGen ohne Seq)
+	"怪物/技能/npc露西技能攻击1_刀光.gfx", # Radius auf der Oberfläche (IsSurface)
+	"人物/技能/刺客/刺客_终结技_二段刀光火.gfx", # ungebunden (IsBind 0)
 ]
+# Prozessor-Weg (Abspieler) nicht vergleichbar: 3D-Streifen entlang der Flugrichtung (Facing) mit Tempo 0 - die Richtung kommt aus
+# einem winzigen Ortsunterschied in 20 ms und kippt mit Rundungsunterschieden zwischen Prozessor und Grafikkarte. Hier vergleicht
+# der Test die Knoten direkt mit dem Effekt-Manager (beide rechnen die Partikel auf der Grafikkarte gleich).
+const CPU_UNSTABLE = ["怪物/技能/毁灭战神_技能攻击4_刀光02.gfx"]
 # Waffen-Spuren ohne eigene Bewegung (z.B. 狼人刺客_轨迹) zeigen erst mit bewegter Waffe etwas (Lage-Geschichte) - hier nicht
 const WARP_GFX = ["场景/神魔场景特效/苏科莱斯海港路灯.gfx", "场景/火/篝火.gfx", "场景/烟雾/烟.gfx",
 	"怪物/怪物身上效果/黑灵翅膀流光.gfx", "人物/击中/神版断罪者_贪婪折磨_击中花子效果.gfx"]
@@ -277,6 +287,7 @@ func _compare(idx: int, path: String) -> void:
 	var worst_share = 0.0
 	var pixels = 0
 	var mgr_mean = 0.0 if h >= 0 else INF
+	var direct = path in CPU_UNSTABLE and h >= 0 and bool(mgr.gpu_particles) # Knoten gegen Manager statt gegen den Abspieler
 	for f in FRACTIONS:
 		var t = length * f
 		node.Time_Ms = t
@@ -305,8 +316,11 @@ func _compare(idx: int, path: String) -> void:
 			mgr.set_alpha(h, 0.0)
 			mgr.advance(0.0)
 			native.visible = true
-			var dm: PackedFloat64Array = ClassDB.class_call_static("FwGfxRuntime", "image_diff", b.get_data(), m_img.get_data(), FLOOR, BIG)
+			var dm: PackedFloat64Array = ClassDB.class_call_static("FwGfxRuntime", "image_diff",
+				(a if direct else b).get_data(), m_img.get_data(), FLOOR, BIG)
 			mgr_mean = maxf(mgr_mean, dm[0])
+			if direct:
+				b = m_img
 		var d: PackedFloat64Array = ClassDB.class_call_static("FwGfxRuntime", "image_diff", a.get_data(), b.get_data(), FLOOR, BIG)
 		worst_mean = maxf(worst_mean, d[0])
 		worst_share = maxf(worst_share, d[1])
@@ -319,15 +333,16 @@ func _compare(idx: int, path: String) -> void:
 				m_shot.save_png(stem + "_manager.png")
 		if d[0] > MAX_MEAN or d[1] > MAX_SHARE:
 			print("    t = %.0f ms: Mittel %.2f, große Abweichung %.1f %%, größte %d, Effekt-Pixel %d" % [t, d[0], d[1] * 100.0, int(d[2]), int(d[3])])
-	_check("%d %s (%d Elemente, %.0f ms%s): Abweichung Mittel bis %.2f, groß bis %.2f %%, Effekt-Pixel %d" % [idx, path,
-		native.element_count(), length, ", ohne Rauschen" if src[1] else "", worst_mean, worst_share * 100.0, pixels],
+	_check("%d %s (%d Elemente, %.0f ms%s%s): Abweichung Mittel bis %.2f, groß bis %.2f %%, Effekt-Pixel %d" % [idx, path,
+		native.element_count(), length, ", ohne Rauschen" if src[1] else "", ", gegen den Manager" if direct else "", worst_mean,
+		worst_share * 100.0, pixels],
 		worst_mean <= MAX_MEAN and worst_share <= MAX_SHARE and pixels > 0)
 	var gpu_parts = false
 	for e in native.element_count():
-		gpu_parts = gpu_parts or int(native.element_info(e).get("kind", 0)) in [120, 121, 122, 123, 124]
+		gpu_parts = gpu_parts or int(native.element_info(e).get("kind", 0)) in [120, 121, 122, 123, 124, 125]
 	gpu_parts = gpu_parts and bool(mgr.gpu_particles)
-	_check("%d Effekt-Manager = Abspieler%s: Abweichung Mittel bis %.3f" % [idx, " (Partikel auf der GPU)" if gpu_parts else "",
-		mgr_mean], mgr_mean <= (GPU_MAX_MEAN if gpu_parts else MANAGER_MAX_MEAN))
+	_check("%d Effekt-Manager = %s%s: Abweichung Mittel bis %.3f" % [idx, "Knoten" if direct else "Abspieler",
+		" (Partikel auf der GPU)" if gpu_parts else "", mgr_mean], mgr_mean <= (GPU_MAX_MEAN if gpu_parts else MANAGER_MAX_MEAN))
 	native.queue_free()
 	node.queue_free()
 	mgr.queue_free()

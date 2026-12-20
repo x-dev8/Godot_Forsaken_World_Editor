@@ -48,6 +48,9 @@ extends SceneTree
 # Abstand; ShakeCam wackelt die Kamera nur in seiner Zeit und gibt sie danach genau zurück; der Klang 170 startet wie der
 # Knoten-Treiber (gfx_sound_170.gd, Wiederholung je Zeit), mit der Datei am Ort der GFX, endet mit dem Element und gibt
 # seinen Spieler in den Vorrat zurück; Loop-Kopie einer Datei.
+# S3b: Kurven-Partikel 125 - die Kurve des Übersetzers (FwGfxRuntime.curve_path) gleicht gfx_curve_path.gd gen_path für jedes
+# 125-Element aller Fertigkeits-GFX; Beispiele mit Radius, gleichmäßigen Schritten und ungebundenen Partikeln übersetzt und im
+# Manager mit lebenden Partikeln (Bildvergleich mit den Knoten: native_compare.gd).
 # Aufrufe über ClassDB: fehlt die Erweiterung, meldet der Test das, statt am Klassennamen zu scheitern.
 # Ende: "NATIV-TEST OK" (Exit 0) oder "NATIV-TEST FEHLER" (Exit 1).
 # ====================================================
@@ -62,7 +65,7 @@ const GfxPacks = preload("res://addons/PWE-Manager/Export/client_gfx.gd")
 const PACK_TEST_DIR = "user://native_test/gfx_pakete"
 const MISSING_GFX = "gibt/es/nicht.gfx"
 const SKILL_GFX = "res://addons/PWE-Manager/Data/skill_gfx.json"
-const NOT_NATIVE = "人物/击中/狼人_刺客_追踪击中.gfx" # Kurven-Partikel 125: noch nicht nativ
+const NOT_NATIVE = "人物/击中/绳网击中子效果.gfx" # Modell 160: noch nicht nativ
 const FIRST_SUFFIX = ["Vec", "TexSpeed", "NoScale", "OrgPt", "GridVector"] # gfx_parser.gd: schon das erste Vorkommen mit _1
 const BENCH_COUNT = 2000
 const BENCH_STEPS = 300
@@ -84,6 +87,9 @@ const FACE_GFX = "人物/击中/巨人_重击.gfx"
 const NODIR_GFX = "人物/击中/圣光护甲击中.gfx"
 const FADE_GFX = "人物/技能/巨人/岩灵疾走.gfx"
 const SHAKE_ON_GFX = "人物/击中/神族血魔_魔击_击中.gfx"
+# S3b: Kurven-Partikel 125 - gleichmäßige Schritte, Radius, zufällige Stufen + Radius, Radius mit Oberfläche, ungebunden
+const CURVE_GFX = ["人物/技能/刺客/刺客奇袭_第3次攻击击打出的效果.gfx", "人物/技能/战士/战士_拦截_刀锋.gfx",
+	"怪物/技能/毁灭战神_技能攻击4_刀光02.gfx", "怪物/技能/npc露西技能攻击1_刀光.gfx", "人物/技能/刺客/刺客_终结技_二段刀光火.gfx"]
 
 var checks = 0
 var failures = 0
@@ -122,6 +128,7 @@ func _run() -> void:
 		_check_dummies()
 		_check_ribbons()
 		_check_s3a()
+		_check_s3b()
 	Sources.release()
 	Parser.release_decoder()
 	FwGfx.release()
@@ -803,6 +810,87 @@ func _check_s3a() -> void:
 	m.free()
 	parent.free()
 	cam.free()
+
+# S3b: Kurve der 125-Elemente gegen gfx_curve_path.gd, Beispiele übersetzt und im Manager mit Partikeln
+func _check_s3b() -> void:
+	var CurvePath = load("res://addons/PWE-Manager/GFX/gfx_curve_path.gd")
+	var paths: Array = JSON.parse_string(FileAccess.get_file_as_string(SKILL_GFX))["gfx"]
+	var n = 0
+	var short = 0
+	var worst = [0.0, 0.0, 0.0]
+	var t0 = Time.get_ticks_msec()
+	for p in paths:
+		var file = Sources.gfx_file(str(p))
+		if file == "":
+			continue
+		var m: Dictionary = ClassDB.class_call_static(CLASS, "read_gfx", "\n".join(Parser._decoder().read_lines(file)))
+		for e in m.get("elements", []):
+			if int(e["id"]) != 125:
+				continue
+			var verts = _curve_verts(e)
+			if verts == null:
+				continue
+			n += 1
+			var want: Dictionary = CurvePath.gen_path(verts)
+			var got: Dictionary = ClassDB.class_call_static(CLASS, "curve_path", PackedVector3Array(verts))
+			if want.is_empty() != got.is_empty():
+				worst[0] = INF
+				continue
+			if want.is_empty():
+				short += 1
+				continue
+			for i in (want["points"] as PackedVector3Array).size():
+				worst[0] = maxf(worst[0], (want["points"][i] - got["points"][i]).length())
+				worst[1] = maxf(worst[1], absf(want["ratios"][i] - got["ratios"][i]))
+				worst[2] = maxf(worst[2], (want["dirs"][i] - got["dirs"][i]).length())
+	_check("S3b: Kurve von %d 125-Elementen (%d mit < 3 Punkten) wie gfx_curve_path.gd: Ort bis %.7f, Anteil bis %.7f, Richtung bis %.7f (%d ms)" % [
+		n, short, worst[0], worst[1], worst[2], Time.get_ticks_msec() - t0], n > 100 and worst[0] <= 1e-5 and worst[1] <= 1e-6
+		and worst[2] <= 1e-5)
+	var texts = _texts_with_subs(CURVE_GFX)
+	var built: Dictionary = ClassDB.class_call_static(CLASS, "build_pack", texts)
+	var mgr: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
+	mgr.add_pack(FwGfx.open_pack(built["data"]))
+	root.add_child(mgr)
+	mgr.set_process(false)
+	var res = []
+	var ok = true
+	for p in CURVE_GFX:
+		var key = p.to_lower()
+		var prepared = FwGfx.prepare(mgr, key)
+		var h = mgr.play(key, Transform3D.IDENTITY)
+		mgr.set_time(h, 400.0)
+		mgr.advance(0.0)
+		var pts: PackedVector3Array = mgr.instance_points(h)
+		var far = 0.0
+		for q in pts:
+			far = maxf(far, q.length())
+		res.append("%s %d Partikel bis %.2f m" % [p.get_file(), pts.size(), far])
+		ok = ok and prepared and pts.size() > 0 and far < 50.0
+		mgr.stop(h)
+	mgr.release()
+	mgr.free()
+	_check("S3b: Kurven-GFX im Manager: %s" % ", ".join(res), ok)
+
+# Punkte der Kurve (CtrlType 110 ohne Keypoint) eines 125-Elements aus dem Modell, null ohne Kurve
+static func _curve_verts(e: Dictionary):
+	for item in e.get("lines", []):
+		if not item.has("block") or str(item["block"]) != "ctrls":
+			continue
+		for c in item["items"]:
+			if int(c.get("type", 0)) != 110:
+				continue
+			var count = 0
+			var verts = []
+			for kv in c.get("lines", []):
+				if str(kv.get("k", "")) == "Count":
+					count = int(str(kv["v"]))
+				elif str(kv.get("k", "")) == "Pos":
+					var a = str(kv["v"]).split(",")
+					verts.append(Vector3(float(a[0]), float(a[1]), float(a[2])) if a.size() >= 3 else Vector3.ZERO)
+			while verts.size() < count:
+				verts.append(Vector3.ZERO)
+			return verts.slice(0, count)
+	return null
 
 # Knoten-GFX wie der Importer (oberste GFX), unter parent, Kopf eingerichtet
 func _s3a_node(path: String, parent: Node) -> Node3D:
