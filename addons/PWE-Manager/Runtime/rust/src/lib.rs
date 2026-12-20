@@ -27,6 +27,7 @@ pub mod draw;
 pub mod eval;
 pub mod gpu;
 pub mod grid;
+pub mod head;
 pub mod kpeval;
 pub mod manager;
 pub mod model;
@@ -36,6 +37,7 @@ pub mod player;
 pub mod program;
 pub mod ribbon;
 pub mod ring;
+pub mod sound;
 pub mod text;
 
 struct FwGfx;
@@ -107,6 +109,18 @@ impl FwGfxPack {
         if let Some(p) = &self.pack {
             for i in 0..p.count() {
                 out.push(&GString::from(&p.path(i)));
+            }
+        }
+        out
+    }
+
+    /// Alle Klang-Dateien des Pakets (je einmal, relativ zu sfx\\; S3a) - zum Prüfen / Vorladen
+    #[func]
+    fn sounds(&self) -> PackedStringArray {
+        let mut out = PackedStringArray::new();
+        if let Some(p) = &self.pack {
+            for t in p.texts_of_kind(pack::TEXT_SOUND) {
+                out.push(&GString::from(&t));
             }
         }
         out

@@ -62,6 +62,41 @@ fn shake_never(h: &Block) -> bool {
     end >= 0.0 && end < 0.002 && f(h, "StartTime", 0.0) <= end
 }
 
+// Kopf-Schalter (S3a) wie gfx_data_node.gd _read_cfg: FaceToViewer / FadeByDist / NoChangeDir als Bits, ShakeCam nur mit dem
+// Rauschen CtrlType 112 im Kopf (sonst wackelt auch der Knoten-Kopf nicht)
+fn compile_head(h: &Block, p: &mut Program, notes: &mut Vec<String>) {
+    let on = |k: &str| h.get(k).map(text::to_bool).unwrap_or(false);
+    p.head_flags |= bit(on("FaceToViewer"), HEAD_FACE) | bit(on("FadeByDist"), HEAD_FADE) | bit(on("NoChangeDir"), HEAD_NO_DIR);
+    if p.head_flags & HEAD_FADE != 0 {
+        p.head.fade_start = f(h, "FadeStart", 10.0);
+        p.head.fade_end = f(h, "FadeEnd", 50.0); // A3DGFXEx: m_fFadeStart 10, m_fFadeEnd 50
+    }
+    let shake = h.get("ShakeCam").map(text::to_int).unwrap_or(0);
+    if shake == 0 {
+        return;
+    }
+    if h.get("CtrlType").map(text::to_int) != Some(112) {
+        notes.push("Kopf: ShakeCam ohne Rauschen (CtrlType 112) - wackelt nie (wie die Knoten)".to_string());
+        return;
+    }
+    if shake_never(h) {
+        notes.push("Kopf: ShakeCam mit EndTime 0 - wackelt nie (wie im Original)".to_string());
+        return;
+    }
+    p.head_flags |= HEAD_SHAKE;
+    p.head.shake = shake.clamp(0, u32::MAX as i64) as u32;
+    p.head.shake_start = f(h, "StartTime", 0.0);
+    p.head.shake_end = f(h, "EndTime", -1.0);
+    p.head.shake_amp = f(h, "Amplitude", 2.0);
+    p.head.shake_wave = f(h, "WaveLen", 1.0);
+    p.head.shake_pers = f(h, "Persistence", 0.25);
+    p.head.shake_oct = (f(h, "OctaveNum", 5.0) as i32) as f32;
+    p.head.shake_period = (f(h, "ShakePeriod", 0.0) as i32) as f32;
+    p.head.shake_by_dist = h.get("ShakeByDistance").map(text::to_bool).unwrap_or(true);
+    p.head.shake_attenu = f(h, "ShakeCamAttenu", 30.0);
+    p.head.shake_damp = (f(h, "ShakeDamp", 0.0) as i32).max(0) as u32;
+}
+
 pub fn compile(src: &str) -> Compiled {
     let gfx = text::parse(src);
     compile_parsed(&gfx)
@@ -78,16 +113,7 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
         head_flags: bit(h.get("2DRender").map(text::to_bool).unwrap_or(false), HEAD_2D_RENDER),
         ..Default::default()
     };
-    for (key, what) in [("FaceToViewer", "zur Kamera drehen"), ("FadeByDist", "Ausblenden nach Abstand"),
-        ("ShakeCam", "Kamerawackeln"), ("NoChangeDir", "feste Richtung")] {
-        if h.get(key).map(|v| text::to_int(v) != 0).unwrap_or(false) {
-            if key == "ShakeCam" && shake_never(h) {
-                notes.push("Kopf: ShakeCam mit EndTime 0 - wackelt nie (wie im Original)".to_string());
-                continue;
-            }
-            problems.push(format!("Kopf: {} ({}) noch nicht nativ", key, what));
-        }
-    }
+    compile_head(h, &mut p, &mut notes);
     if gfx.elements.is_empty() {
         problems.push("keine Elemente".to_string());
     }
@@ -134,6 +160,12 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
         if e.id == 130 {
             if let Some(l) = compile_light(e, &label, &mut problems, &mut notes) {
                 p.lights.push(l);
+            }
+            continue;
+        }
+        if e.id == 170 {
+            if let Some(so) = compile_sound(e, &label, &mut problems, &mut notes) {
+                p.sounds.push(so);
             }
             continue;
         }
@@ -714,6 +746,74 @@ fn compile_light(e: &Element, label: &str, problems: &mut Vec<String>, notes: &m
         spot_angle: (fd("Phi", 90.0) * 0.5).clamp(0.01, 179.9) as f32,
         spot_att: spot_att as f32,
         keypoints: kps,
+    })
+}
+
+// ----------------------------------------------------------------------------------------------------------- Klang
+
+// Klang 170 (S3a) wie create_id_170.gd build_sound_node: Werte roh aus der Datei, fehlende Zeilen (ältere SoundVer) mit den
+// Standardwerten aus GfxSoundParamInfo; Zeiten wie die Lichter (_apply_time_settings). Ohne Datei: spielt nichts.
+fn compile_sound(e: &Element, label: &str, problems: &mut Vec<String>, notes: &mut Vec<String>) -> Option<Sound> {
+    let d0 = &e.data;
+    let n_before = problems.len();
+    if d0.get("BindEle").map(|v| !v.is_empty()).unwrap_or(false) {
+        problems.push(format!("{}: BindEle (Zeit eines anderen Elements) noch nicht nativ", label));
+    }
+    if !e.loose_ctrls.is_empty() {
+        problems.push(format!("{}: CtrlMethods ohne Keypoint noch nicht nativ", label));
+    }
+    if e.all_ctrls().iter().any(|c| c.ctype == 110) {
+        problems.push(format!("{}: CtrlType 110 (Pfad) noch nicht nativ", label));
+    }
+    if problems.len() > n_before {
+        return None;
+    }
+    // "PathNum: n" + n Zeilen "Path: <Datei>" (Dateiversion < 88: eine Path-Zeile ohne PathNum); RandStringContainer::UniqueAdd
+    let count = match d0.get("PathNum") {
+        Some(v) => text::to_int(v).max(0) as usize,
+        None => d0.has("Path") as usize,
+    };
+    let mut paths: Vec<String> = Vec::new();
+    for i in 0..count {
+        let v = d0.nth("Path", i).unwrap_or("").trim().to_string();
+        if !v.is_empty() && !paths.contains(&v) {
+            paths.push(v);
+        }
+    }
+    if paths.is_empty() {
+        notes.push(format!("{}: Klang ohne Datei (Path) - spielt nichts", label));
+        return None;
+    }
+    // SoundVer <= 1: "Volume", ab 2: "VolMin" / "VolMax" (0..100)
+    let int = |k: &str, def: i64| d0.get(k).map(text::to_int).unwrap_or(def);
+    let (mut vmin, mut vmax) = (100i64, 100i64);
+    if d0.has("VolMin") || d0.has("VolMax") {
+        vmin = int("VolMin", 100);
+        vmax = int("VolMax", 100);
+    } else if d0.has("Volume") {
+        vmin = int("Volume", 100);
+        vmax = vmin;
+    }
+    let (vmin, vmax) = (vmin.clamp(0, 100), vmax.clamp(0, 100));
+    let pmin = f(d0, "PitchMin", 0.0).clamp(-12.0, 12.0);
+    let pmax = f(d0, "PitchMax", 0.0).clamp(-12.0, 12.0);
+    let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
+    let (start, total, endless) = element_times(e);
+    let zero = total <= start && !endless;
+    Some(Sound {
+        flags: bit(endless, EL_ENDLESS) | bit(zero, EL_ZERO_SPAN) | bit(truthy("IsLoop"), SO_LOOP) | bit(truthy("Force2D"), SO_2D),
+        start,
+        total: if zero { start + 3000.0 } else { total },
+        repeat: d0.get("RepeatCount").map(|v| text::to_int(v) as f32).unwrap_or(1.0),
+        delay: f(d0, "RepeatDelay", 0.0),
+        vol_min: vmin.min(vmax) as f32,
+        vol_max: vmin.max(vmax) as f32,
+        pitch_min: pmin.min(pmax),
+        pitch_max: pmin.max(pmax),
+        min_dist: f(d0, "MinDist", 12.0),
+        max_dist: f(d0, "MaxDist", 50.0),
+        paths,
+        keypoints: keypoints_of(e),
     })
 }
 

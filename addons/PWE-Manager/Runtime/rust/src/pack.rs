@@ -21,6 +21,9 @@
 //                      GfxPath der Unter-GFX als Text (TEXT_GFX), dann die Keypoints. Bänder 110 (Format 7): Kopf B_HEAD,
 //                      dann Controller (CTRL_WORDS), Bahnen (ORBIT_WORDS) und Pfad-Punkte (3 Wörter). Gitter 210 (Format
 //                      8): Kopf G_HEAD, Punkte (7 Wörter), Zeiten der Grid-Animation, ihre Punkte, dann die Keypoints.
+//                      Klänge 170 (Format 9, S3a): Kopf S_HEAD, die Pfade der Dateien als Texte (TEXT_SOUND), dann die
+//                      Keypoints. Kopf-Werte zu FadeByDist / ShakeCam (Format 9): ein Block der Art 1 (HX_WORDS) vor den
+//                      Elementen, nur wenn der Kopf sie braucht (zählt bei der Anzahl der Elemente mit).
 // Die Laufzeit liest die Datei einmal ein; open() prüft nur Kopf und Verzeichnisse (keine GFX), eine GFX wird erst beim
 // ersten Abspielen aus ihrem festen Block gelesen (program(), kein Text, keine Suche). Eine andere Formatversion lehnt
 // open() mit klarer Meldung ab (kein Umbau zur Laufzeit); eine andere Prüfsumme des Übersetzers lädt, meldet aber, dass
@@ -31,12 +34,14 @@ use std::collections::HashMap;
 use crate::program::*;
 
 pub const MAGIC: &[u8; 4] = b"FWGX";
-pub const FORMAT: u32 = 8; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
-                           // (G8a), 5 = Container, 6 = DummyEle, 7 = Bänder; nicht mehr gelesen
+pub const FORMAT: u32 = 9; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
+                           // (G8a), 5 = Container, 6 = DummyEle, 7 = Bänder, 8 = Gitter; nicht mehr gelesen
 
 pub const TEXT_PATH: u32 = 0; // Pfad eines Eintrags
 pub const TEXT_TEXTURE: u32 = 1;
 pub const TEXT_GFX: u32 = 2; // GfxPath eines Containers
+pub const TEXT_SOUND: u32 = 3; // Datei eines Klangs (relativ zu sfx\)
+const KIND_HEAD: u32 = 1; // Block mit den Kopf-Werten (HeadExtra)
 
 const HEAD_WORDS: usize = 12;
 const TOC_WORDS: usize = 6;
@@ -57,6 +62,10 @@ const B_HEAD: usize = 41; // Band: Art 110, Länge, Bits, Zeichenrang, Textur, B
 const G_HEAD: usize = 18; // Gitter: Art 210, Länge, Bits, Zeichenrang, Textur, Gitter-Bits, Zeiten 4, Bildfolge 3, TexSpeed 2,
                           // w, h, Anzahl Schlüssel
 const C_HEAD: usize = 11; // Container: Art 200, Länge, Bits, Container-Bits, GfxPath (Text), Zeiten 4, PlaySpeed, Keypoints
+const S_HEAD: usize = 15; // Klang (S3a): Art 170, Länge, Bits, Anzahl Pfade, Zeiten 4, Lautstärke 2, Tonhöhe 2, Abstand 2,
+                          // Keypoints; danach die Pfade (je ein Text), dann die Keypoints
+const HX_WORDS: usize = 15; // Kopf-Werte: Art 1, Länge, Fade 2, Wackeln (Richtung, Zeiten 2, Amplitude, WaveLen, Persistence,
+                            // Oktaven, Periode, nach Abstand, Abschwächung, Dämpfung)
 
 // Prüfsumme des Übersetzers: aus dem Quelltext von Leser, Übersetzer und Format beim Bau errechnet - ändert sich mit jeder
 // Änderung daran von selbst
@@ -249,6 +258,37 @@ fn write_light(w: &mut W, d: &Light) {
     w.set_u(start + 4, words as u32);
 }
 
+fn write_sound(w: &mut W, d: &Sound, strings: &mut Strings) {
+    let start = w.0.len();
+    w.u(170);
+    w.u(0); // Länge, unten gesetzt
+    w.u(d.flags);
+    w.u(d.paths.len() as u32);
+    w.fs(&[d.start, d.total, d.repeat, d.delay, d.vol_min, d.vol_max, d.pitch_min, d.pitch_max, d.min_dist, d.max_dist]);
+    // Keypoints-Anzahl steht in write_keypoints vorn - die Pfade davor
+    for p in &d.paths {
+        w.u(strings.add(p, TEXT_SOUND));
+    }
+    write_keypoints(w, &d.keypoints);
+    let words = (w.0.len() - start) / 4;
+    w.set_u(start + 4, words as u32);
+}
+
+fn needs_head_block(p: &Program) -> bool {
+    p.head_flags & (HEAD_FADE | HEAD_SHAKE) != 0
+}
+
+fn write_head(w: &mut W, h: &HeadExtra) {
+    w.u(KIND_HEAD);
+    w.u(HX_WORDS as u32);
+    w.fs(&[h.fade_start, h.fade_end]);
+    w.u(h.shake);
+    w.fs(&[h.shake_start, h.shake_end, h.shake_amp, h.shake_wave, h.shake_pers, h.shake_oct, h.shake_period]);
+    w.u(h.shake_by_dist as u32);
+    w.f(h.shake_attenu);
+    w.u(h.shake_damp);
+}
+
 fn write_container(w: &mut W, d: &Container, strings: &mut Strings) {
     let start = w.0.len();
     w.u(200);
@@ -331,9 +371,12 @@ fn write_grid(w: &mut W, p: &Program, d: &Grid, strings: &mut Strings) {
 
 fn write_gfx(w: &mut W, p: &Program, strings: &mut Strings) {
     w.u((p.decals.len() + p.particles.len() + p.rings.len() + p.lights.len() + p.containers.len() + p.ribbons.len()
-        + p.grids.len()) as u32);
+        + p.grids.len() + p.sounds.len() + needs_head_block(p) as usize) as u32);
     w.u(p.head_flags);
     w.fs(&[p.global_loop, p.play_speed, p.default_alpha, p.default_scale, p.length_ms(), 0.0]);
+    if needs_head_block(p) {
+        write_head(w, &p.head);
+    }
     for d in &p.decals {
         let start = w.0.len();
         let tex = if d.tex >= 0 {
@@ -382,6 +425,9 @@ fn write_gfx(w: &mut W, p: &Program, strings: &mut Strings) {
     }
     for d in &p.containers {
         write_container(w, d, strings);
+    }
+    for d in &p.sounds {
+        write_sound(w, d, strings);
     }
 }
 
@@ -617,6 +663,15 @@ impl Pack {
             }
             if kind == 130 {
                 p.lights.push(read_light(&mut r, words)?);
+                continue;
+            }
+            if kind == KIND_HEAD {
+                p.head = read_head(&mut r, words)?;
+                continue;
+            }
+            if kind == 170 {
+                let d = self.read_sound(&mut r, words)?;
+                p.sounds.push(d);
                 continue;
             }
             if kind == 140 {
@@ -930,6 +985,37 @@ impl Pack {
         Ok(d)
     }
 
+    fn read_sound(&self, r: &mut R, words: usize) -> Result<Sound, String> {
+        if words < S_HEAD {
+            return Err("Klang-Block zu kurz".to_string());
+        }
+        let mut d = Sound { flags: r.u()?, ..Default::default() };
+        let n = r.u()? as usize;
+        if S_HEAD + n > words {
+            return Err("Pfade des Klangs passen nicht in den Block".to_string());
+        }
+        let v: [f32; 10] = r.fa()?;
+        d.start = v[0];
+        d.total = v[1];
+        d.repeat = v[2];
+        d.delay = v[3];
+        d.vol_min = v[4];
+        d.vol_max = v[5];
+        d.pitch_min = v[6];
+        d.pitch_max = v[7];
+        d.min_dist = v[8];
+        d.max_dist = v[9];
+        for _ in 0..n {
+            let t = r.u()? as usize;
+            if t >= self.text_count {
+                return Err(format!("Klang-Datei {} gibt es nicht", t));
+            }
+            d.paths.push(self.text(t).0.to_string());
+        }
+        d.keypoints = read_keypoints(r, words, S_HEAD + n)?;
+        Ok(d)
+    }
+
     pub fn program_of(&self, path: &str) -> Result<Program, String> {
         match self.find(path) {
             Some(i) => self.program(i),
@@ -1011,6 +1097,29 @@ fn read_keypoints(r: &mut R, words: usize, head: usize) -> Result<Vec<KeyPoint>,
         return Err("Block mit Keypoints hat eine falsche Länge".to_string());
     }
     Ok(out)
+}
+
+fn read_head(r: &mut R, words: usize) -> Result<HeadExtra, String> {
+    if words != HX_WORDS {
+        return Err("Block der Kopf-Werte hat eine falsche Länge".to_string());
+    }
+    let mut h = HeadExtra::default();
+    let fd: [f32; 2] = r.fa()?;
+    h.fade_start = fd[0];
+    h.fade_end = fd[1];
+    h.shake = r.u()?;
+    let v: [f32; 7] = r.fa()?;
+    h.shake_start = v[0];
+    h.shake_end = v[1];
+    h.shake_amp = v[2];
+    h.shake_wave = v[3];
+    h.shake_pers = v[4];
+    h.shake_oct = v[5];
+    h.shake_period = v[6];
+    h.shake_by_dist = r.u()? != 0;
+    h.shake_attenu = r.f()?;
+    h.shake_damp = r.u()?;
+    Ok(h)
 }
 
 fn read_light(r: &mut R, words: usize) -> Result<Light, String> {

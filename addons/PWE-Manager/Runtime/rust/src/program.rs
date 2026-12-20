@@ -2,6 +2,12 @@
 // Laufzeit (eval.rs, player.rs) abspielt. Auf der Platte liegt es im Paket-Format (pack.rs, X1).
 
 pub const HEAD_2D_RENDER: u32 = 1; // 2DRender: ohne Tiefentest
+// Kopf-Schalter (Performance-Fahrplan 4, S3a) wie gfx_data_node.gd: wirken an der obersten Instanz; an Unter-GFX eines Containers
+// nur NoChangeDir (der Kopf ist dort passiv), an DummyEle-Kopien NoChangeDir, FaceToViewer und FadeByDist (ohne Wackeln)
+pub const HEAD_FACE: u32 = 2; // FaceToViewer: +Z jedes Bild zur Kamera, Scale bleibt
+pub const HEAD_FADE: u32 = 4; // FadeByDist: Alpha (FadeEnd - Abstand) / (FadeEnd - FadeStart) statt des Alphas von außen
+pub const HEAD_NO_DIR: u32 = 8; // NoChangeDir: vom Elternteil nur Lage und Scale, Drehung bleibt die der Welt
+pub const HEAD_SHAKE: u32 = 16; // ShakeCam (mit Rauschen CtrlType 112 im Kopf): Kamerawackeln, Werte in Program.head
 
 pub const EL_BLEND_ADD: u32 = 1;
 pub const EL_SRC_ONE: u32 = 2;
@@ -406,6 +412,55 @@ impl Light {
     }
 }
 
+// Werte der Kopf-Schalter FadeByDist / ShakeCam (gfx_data_node.gd _read_cfg; Zeiten in s wie im Kopf)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeadExtra {
+    pub fade_start: f32,
+    pub fade_end: f32,
+    pub shake: u32, // Richtung: 1 zufällig, 2 auf / ab, 3 entlang der Kamera
+    pub shake_start: f32,
+    pub shake_end: f32, // < 0 = offen
+    pub shake_amp: f32,
+    pub shake_wave: f32,
+    pub shake_pers: f32,
+    pub shake_oct: f32,
+    pub shake_period: f32, // ms, 0 = ShakeCamera (Rauschen), sonst ShakeCamera2 (Sinus)
+    pub shake_by_dist: bool,
+    pub shake_attenu: f32,
+    pub shake_damp: u32, // 1 linear, 2 quadratisch
+}
+
+// Klang 170 (S3a, A3DGFXSound wie create_id_170.gd / gfx_sound_170.gd): Datei zufällig aus paths (relativ zu sfx\), Lautstärke
+// 0..100 und Tonhöhe in Halbtönen zufällig je GFX-Durchlauf, Ort aus den Keypoints; Zeiten wie die Lichter
+pub const SO_LOOP: u32 = 1 << 20; // IsLoop: Datei wiederholen, bis das Element endet
+pub const SO_2D: u32 = 1 << 21; // Force2D: ohne Raumklang
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sound {
+    pub flags: u32, // EL_ENDLESS, EL_ZERO_SPAN, SO_LOOP, SO_2D
+    pub start: f32,
+    pub total: f32,
+    pub repeat: f32,
+    pub delay: f32,
+    pub vol_min: f32,
+    pub vol_max: f32,
+    pub pitch_min: f32,
+    pub pitch_max: f32,
+    pub min_dist: f32,
+    pub max_dist: f32,
+    pub paths: Vec<String>,
+    pub keypoints: Vec<KeyPoint>,
+}
+
+impl Sound {
+    pub fn has(&self, bit: u32) -> bool {
+        self.flags & bit != 0
+    }
+    pub fn end_ms(&self) -> f32 {
+        el_end_ms(self.flags, self.start, self.total, self.repeat, self.delay)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Program {
     pub global_loop: f32,
@@ -421,6 +476,8 @@ pub struct Program {
     pub containers: Vec<Container>, // Container 200: Kind-Instanzen (ohne Material)
     pub ribbons: Vec<Ribbon>,       // Bänder 110: Elemente nach den Ringen (Materialien)
     pub grids: Vec<Grid>,           // Gitter 210: Elemente nach den Bändern (Materialien)
+    pub sounds: Vec<Sound>,         // Klang 170 (S3a): ohne Material
+    pub head: HeadExtra,            // Werte zu HEAD_FADE / HEAD_SHAKE
 }
 
 impl Program {
@@ -443,6 +500,9 @@ impl Program {
             end = end.max(d.end_ms());
         }
         for d in &self.lights {
+            end = end.max(d.end_ms());
+        }
+        for d in &self.sounds {
             end = end.max(d.end_ms());
         }
         for d in self.containers.iter().filter(|c| c.cflags & CO_DUMMY == 0) {
@@ -484,6 +544,11 @@ impl Program {
             }
         }
         for d in &self.lights {
+            if !d.has(EL_ENDLESS) {
+                end = end.max(d.total);
+            }
+        }
+        for d in &self.sounds {
             if !d.has(EL_ENDLESS) {
                 end = end.max(d.total);
             }
