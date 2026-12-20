@@ -3762,37 +3762,27 @@ func _mage_fireball(w) -> void:
 	await _frames(3)
 	var sk: Skeleton3D = mage.get_node("Skeleton3D")
 	var bound = sk.get_children().filter(func(c): return c is BoneAttachment3D and c.bone_name.to_lower() == "hh_shour" and c.get_child_count() > 0)
+	# nativ (Performance-Fahrplan 4 S3a: das Hand-Feuer hat einen Klang): ein Griff des Effekt-Managers am Haken
+	var hook_pos: Vector3 = w.attack_fx._pos_of(holder, mage, {"hook": "HH_shouR", "bottom": true})
+	var natives = []
+	for x in w.attack_fx._event_nodes.get(holder.get_instance_id(), []):
+		if typeof(x) == TYPE_INT and w.attack_fx.fx.alive(x) and (w.attack_fx.fx.placement(x) as Transform3D).origin.distance_to(hook_pos) < 0.3:
+			natives.append(x)
 	var hit_at = [0]
 	var t0 = Time.get_ticks_msec()
 	w.attack_fx.play(holder, mage, act, target, func(): hit_at[0] = Time.get_ticks_msec(), 750)
 	var flew = await _until_ok(func(): return not w.attack_fx._flying.is_empty(), 1.0)
 	var fly_ms = Time.get_ticks_msec() - t0
 	await _until(func(): return hit_at[0] > 0, 3.0)
-	_check("Feuer in der Hand (%d am Haken), Feuerball fliegt nach %d ms ab (Treffer 750 ms nach Beginn), Einschlag nach %d ms" % [bound.size(),
-		fly_ms, hit_at[0] - t0], bound.size() == 1 and flew and fly_ms < 300 and hit_at[0] > t0)
+	_check("Feuer in der Hand (%d Knoten / %d nativ am Haken), Feuerball fliegt nach %d ms ab (Treffer 750 ms nach Beginn), Einschlag nach %d ms" % [
+		bound.size(), natives.size(), fly_ms, hit_at[0] - t0], bound.size() + natives.size() == 1 and flew and fly_ms < 300 and hit_at[0] > t0)
 	await _shot("20_fireball")
 	# Ausblenden am Ende wie QueueFadeOutGfx (Video 7, Stich der Qual): das Hand-GFX läuft nach der Aktion weiter und wird über
 	# FadeOut ms (Ereignis der .ecm) linear durchsichtig, dann ist es weg
-	var ba = bound[0] if bound.size() == 1 else null
-	var gfx = ba.get_meta("fade_gfx", null) if ba != null else null
-	var a0 = float(gfx.Alpha) if gfx != null else 0.0
-	var fms = int(ba.get_meta("fade_ms", 0)) if ba != null else 0
-	var ba_ref = weakref(ba) # ein Lambda darf das freigegebene GFX nicht festhalten
-	var gfx_ref = weakref(gfx)
-	var done = [false] # einmal abgespielt (play_once): darf mitten im Ausblenden enden wie im Original
-	if gfx != null and gfx.has_signal("gfx_finished"):
-		gfx.gfx_finished.connect(func(): done[0] = true)
-	# beim Ausblenden löst fade_out die GFX vom Haken (bleibt in der Welt, unter attack_fx), der Halter am Haken ist dann weg
-	var faded = await _until_ok(func(): return gfx_ref.get_ref() != null and gfx_ref.get_ref().has_meta("fading"),
-		anim.get_animation(act).length + 1.0)
-	var in_world = gfx_ref.get_ref() != null and gfx_ref.get_ref().get_parent() == w.attack_fx
-	await create_timer(fms / 2000.0).timeout
-	var mid = float(gfx_ref.get_ref().Alpha) if gfx_ref.get_ref() != null else -1.0
-	await _until(func(): return ba_ref.get_ref() == null and gfx_ref.get_ref() == null, 2.0)
-	_check("Hand-GFX blendet nach der Aktion aus: FadeOut %d ms, in der Welt stehen gelassen %s, Alpha %.2f -> zur Hälfte %.2f (vorher fertig %s), danach weg %s" % [
-		fms, str(in_world), a0, mid, str(done[0]), str(ba_ref.get_ref() == null and gfx_ref.get_ref() == null)], faded and in_world
-		and fms >= 500 and a0 > 0.0 and ((mid > a0 * 0.2 and mid < a0 * 0.8) or done[0]) and ba_ref.get_ref() == null
-		and gfx_ref.get_ref() == null)
+	if natives.size() == 1 and bound.is_empty():
+		await _native_hand_fade(w, natives[0], hand[0], anim.get_animation(act).length)
+	else:
+		await _node_hand_fade(w, bound, anim.get_animation(act).length)
 	await _play_once(w)
 	await _gfx_colors(w)
 	await _gfx_hide(w)
@@ -3817,6 +3807,43 @@ func _mage_fireball(w) -> void:
 		str(started), fly2, str(waiting), str(bound2 and impact_at[0] > 0)], started and flew2 and fly2 >= 600 and fly2 < 1000
 		and waiting and bound2 and impact_at[0] > 0)
 	holder.queue_free()
+
+# Dasselbe für ein natives Hand-GFX (Griff h): set_life läuft nach der Aktion ab, dann blendet der Manager über FadeOut ms
+# aus (löst die Bindung) und beendet es; einmal abgespielt darf es mitten im Ausblenden enden wie im Original
+func _native_hand_fade(w, h: int, ev: Dictionary, act_len: float) -> void:
+	var fxm = w.attack_fx.fx
+	var fms = w.attack_fx.fade_ms(ev)
+	var a0 = float(fxm.gfx_alpha(h))
+	var faded = await _until_ok(func(): return not fxm.alive(h) or fxm.is_fading(h), act_len + 1.0)
+	var fading = fxm.alive(h) and fxm.is_fading(h)
+	await create_timer(fms / 2000.0).timeout
+	var mid = float(fxm.gfx_alpha(h)) if fxm.alive(h) else -1.0
+	await _until(func(): return not fxm.alive(h), 2.0)
+	_check("Hand-GFX (nativ) blendet nach der Aktion aus: FadeOut %d ms, blendet %s, Alpha %.2f -> zur Hälfte %.2f, danach weg %s" % [
+		fms, str(fading), a0, mid, str(not fxm.alive(h))], faded and fms >= 500 and a0 > 0.0
+		and ((fading and mid > a0 * 0.2 and mid < a0 * 0.8) or not fading) and not fxm.alive(h))
+
+func _node_hand_fade(w, bound: Array, act_len: float) -> void:
+	var ba = bound[0] if bound.size() == 1 else null
+	var gfx = ba.get_meta("fade_gfx", null) if ba != null else null
+	var a0 = float(gfx.Alpha) if gfx != null else 0.0
+	var fms = int(ba.get_meta("fade_ms", 0)) if ba != null else 0
+	var ba_ref = weakref(ba) # ein Lambda darf das freigegebene GFX nicht festhalten
+	var gfx_ref = weakref(gfx)
+	var done = [false] # einmal abgespielt (play_once): darf mitten im Ausblenden enden wie im Original
+	if gfx != null and gfx.has_signal("gfx_finished"):
+		gfx.gfx_finished.connect(func(): done[0] = true)
+	# beim Ausblenden löst fade_out die GFX vom Haken (bleibt in der Welt, unter attack_fx), der Halter am Haken ist dann weg
+	var faded = await _until_ok(func(): return gfx_ref.get_ref() != null and gfx_ref.get_ref().has_meta("fading"),
+		act_len + 1.0)
+	var in_world = gfx_ref.get_ref() != null and gfx_ref.get_ref().get_parent() == w.attack_fx
+	await create_timer(fms / 2000.0).timeout
+	var mid = float(gfx_ref.get_ref().Alpha) if gfx_ref.get_ref() != null else -1.0
+	await _until(func(): return ba_ref.get_ref() == null and gfx_ref.get_ref() == null, 2.0)
+	_check("Hand-GFX blendet nach der Aktion aus: FadeOut %d ms, in der Welt stehen gelassen %s, Alpha %.2f -> zur Hälfte %.2f (vorher fertig %s), danach weg %s" % [
+		fms, str(in_world), a0, mid, str(done[0]), str(ba_ref.get_ref() == null and gfx_ref.get_ref() == null)], faded and in_world
+		and fms >= 500 and a0 > 0.0 and ((mid > a0 * 0.2 and mid < a0 * 0.8) or done[0]) and ba_ref.get_ref() == null
+		and gfx_ref.get_ref() == null)
 
 # B30: Frost des Eispfeils (寒冰.gfx: Dummy-Container, je Partikel eine Kopie des Unter-GFX mit Modellen) an der Figur wie ein
 # Statuseffekt (attack_fx.attach): die Kopien entstehen erst mit ihren Partikeln, nach dem Ende kommen sie in den Vorrat und das

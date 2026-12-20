@@ -126,7 +126,9 @@ Aufbau
                           Zeit und Alpha jeder Unter-GFX (Kind-Instanz) zu 120 Zeiten wie der Knoten-Container, 4 GFX bis
                           4 Ebenen tief, ohne Unter-GFX nicht im Paket; DummyEle: jede Kopie an den Partikeln wie die
                           Rechnung des Knoten-Treibers (gfx_dummy_particles.gd), 4 GFX zu 60 Zeiten; Band 110: Klingen-
-                          Spur an einem bewegten Knoten bleibt zurück, Warp-Band bleibt Knoten; ohne Server
+                          Spur an einem bewegten Knoten bleibt zurück, Warp-Band bleibt Knoten; S3a: FaceToViewer /
+                          NoChangeDir / FadeByDist wie der Knoten-Kopf, Kamerawackeln nur in seiner Zeit und genau zurück,
+                          Klang 170 wie der Knoten-Treiber (Wiederholung, Ort, Ende, Spieler-Vorrat), Loop-Kopie; ohne Server
   tests/native_compare.gd Bildvergleich Knoten-GFX <-> native Laufzeit (Performance-Fahrplan-3 N2), mit Fenster: 14 Decal-GFX
                           (dazu ein Zielring mit MatchSurface), 7 Partikel-GFX (C2a), 3 Warp-GFX vor einem Schachbrett und
                           2 Ring-GFX (G8a), 7 Band-GFX (110), 6 Gitter-GFX (210) je 6 Zeitpunkte, Rauschen mit Amplitude 0, dazu Effekt-Manager (Partikel dort

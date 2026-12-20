@@ -43,6 +43,11 @@ extends SceneTree
 # nicht; Warp-Bänder bleiben Knoten (Grund im Übersetzer).
 # G3 (Partikel im Shader): das Lagerfeuer 20 Mal über den Manager - ein GPU-Bündel je Partikel-Material, Plätze = Summe der
 # Pools der aktiven Emitter, jedes Programm einmal in der Programm-Textur; mit gpu_particles aus wieder auf dem Prozessor.
+# S3a (Performance-Fahrplan 4): Kopf-Schalter und Klänge nativ - FaceToViewer und NoChangeDir an einem gedrehten Knoten
+# ergeben dieselbe Lage wie der Knoten-Kopf (gfx_data_node.gd tick) bei wandernder Kamera, FadeByDist dasselbe Alpha nach
+# Abstand; ShakeCam wackelt die Kamera nur in seiner Zeit und gibt sie danach genau zurück; der Klang 170 startet wie der
+# Knoten-Treiber (gfx_sound_170.gd, Wiederholung je Zeit), mit der Datei am Ort der GFX, endet mit dem Element und gibt
+# seinen Spieler in den Vorrat zurück; Loop-Kopie einer Datei.
 # Aufrufe über ClassDB: fehlt die Erweiterung, meldet der Test das, statt am Klassennamen zu scheitern.
 # Ende: "NATIV-TEST OK" (Exit 0) oder "NATIV-TEST FEHLER" (Exit 1).
 # ====================================================
@@ -57,7 +62,7 @@ const GfxPacks = preload("res://addons/PWE-Manager/Export/client_gfx.gd")
 const PACK_TEST_DIR = "user://native_test/gfx_pakete"
 const MISSING_GFX = "gibt/es/nicht.gfx"
 const SKILL_GFX = "res://addons/PWE-Manager/Data/skill_gfx.json"
-const NOT_NATIVE = "人物/击中/战士击中_斩击.gfx" # Partikel: noch nicht nativ
+const NOT_NATIVE = "人物/击中/狼人_刺客_追踪击中.gfx" # Kurven-Partikel 125: noch nicht nativ
 const FIRST_SUFFIX = ["Vec", "TexSpeed", "NoScale", "OrgPt", "GridVector"] # gfx_parser.gd: schon das erste Vorkommen mit _1
 const BENCH_COUNT = 2000
 const BENCH_STEPS = 300
@@ -74,6 +79,11 @@ const DUMMY_GFX = ["怪物/怪物身上效果/npc牧琳风舞蝴蝶.gfx", "怪�
 	"人物/技能/牧师/冰封世界吟唱手上效果.gfx", "怪物/通用/睡觉z.gfx"]
 const DummyDriver = preload("res://addons/PWE-Manager/GFX/gfx_dummy_particles.gd")
 const RIBBON_GFX = "怪物/怪物身上效果/npc威尼斯卫兵刀光1.gfx" # Band 110: Klingen-Spur (Bind 0, SegLife 500, ohne eigene Bewegung)
+# S3a: FaceToViewer + Klang, NoChangeDir + Klang, FadeByDist (0 .. 250 m), ShakeCam (Rauschen, 0 - 0,2 s) + Klang
+const FACE_GFX = "人物/击中/巨人_重击.gfx"
+const NODIR_GFX = "人物/击中/圣光护甲击中.gfx"
+const FADE_GFX = "人物/技能/巨人/岩灵疾走.gfx"
+const SHAKE_ON_GFX = "人物/击中/神族血魔_魔击_击中.gfx"
 
 var checks = 0
 var failures = 0
@@ -111,6 +121,7 @@ func _run() -> void:
 		_check_containers()
 		_check_dummies()
 		_check_ribbons()
+		_check_s3a()
 	Sources.release()
 	Parser.release_decoder()
 	FwGfx.release()
@@ -635,6 +646,174 @@ func _check_containers() -> void:
 	var why = PackedStringArray(r["skipped"].get(top, PackedStringArray()))
 	_check("Container ohne Unter-GFX im Paket: %d GFX, Grund %s" % [r["count"], " | ".join(why)],
 		int(r["count"]) == 0 and " ".join(why).contains("Container: Unter-GFX"))
+
+# S3a: Kopf-Schalter und Klänge im Manager gegen die Knoten
+func _check_s3a() -> void:
+	var paths = [FACE_GFX, NODIR_GFX, FADE_GFX, SHAKE_ON_GFX]
+	var texts = _texts_with_subs(paths)
+	var problems = []
+	for p in paths:
+		if not texts.has(p.to_lower()):
+			_check("S3a: %s in den Spieldaten" % p, false)
+			return
+		var c: Dictionary = ClassDB.class_call_static(CLASS, "compile_gfx", texts[p.to_lower()])
+		if not c["ok"]:
+			problems.append("%s: %s" % [p, " | ".join(PackedStringArray(c["problems"]))])
+	_check("S3a: FaceToViewer, NoChangeDir, FadeByDist, ShakeCam und Klang übersetzt %s" % str(problems), problems.is_empty())
+	if not problems.is_empty():
+		return
+	var built: Dictionary = ClassDB.class_call_static(CLASS, "build_pack", texts)
+	var m: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
+	m.add_pack(FwGfx.open_pack(built["data"]))
+	root.add_child(m)
+	m.set_process(false)
+	var cam = Camera3D.new()
+	root.add_child(cam)
+	cam.current = true
+	m.camera = cam
+	var parent = Node3D.new()
+	root.add_child(parent)
+	parent.transform = Transform3D(Basis.from_euler(Vector3(0.3, 1.1, -0.2)), Vector3(2, 1, -3))
+
+	# FaceToViewer / NoChangeDir: Drehung der Wurzel wie der Knoten-Kopf bei wandernder Kamera
+	for p in [FACE_GFX, NODIR_GFX]:
+		var key = p.to_lower()
+		var prepared = FwGfx.prepare(m, key)
+		var node = _s3a_node(p, parent)
+		var ds = float(m.default_scale(key))
+		var h = m.play_on_node(key, parent, Transform3D(Basis.from_scale(Vector3.ONE * ds), Vector3.ZERO))
+		var worst = 0.0
+		for k in 30:
+			cam.global_position = Vector3(10.0 * cos(k * 0.4), 3.0 + k * 0.2, 10.0 * sin(k * 0.4))
+			cam.look_at(Vector3.ZERO)
+			node.tick(33.0)
+			m.advance(0.033)
+			var a: Basis = node.global_basis.orthonormalized()
+			var b: Basis = m.placement(h).basis.orthonormalized()
+			worst = maxf(worst, maxf((a.x - b.x).length(), maxf((a.y - b.y).length(), (a.z - b.z).length())))
+		var turned = not node.global_basis.orthonormalized().is_equal_approx(parent.global_basis.orthonormalized())
+		m.stop(h)
+		node.free()
+		_check("S3a: %s an gedrehtem Knoten wie der Knoten-Kopf: vorbereitet %s, Drehung bis %.6f, eigene Richtung %s" % [p, prepared,
+			worst, turned], prepared and worst <= 1e-4 and turned)
+
+	# FadeByDist: Alpha nach dem Abstand der Kamera
+	var fkey = FADE_GFX.to_lower()
+	var fprep = FwGfx.prepare(m, fkey)
+	var fnode = _s3a_node(FADE_GFX, root)
+	var fh = m.play(fkey, Transform3D.IDENTITY)
+	var fworst = 0.0
+	var seen = []
+	for d in [5.0, 60.0, 125.0, 200.0, 260.0]:
+		cam.global_position = Vector3(0, 0, d)
+		fnode.tick(16.0)
+		m.advance(0.016)
+		var na = float(fnode.actual_alpha(cam))
+		seen.append(snappedf(float(m.gfx_alpha(fh)), 0.001))
+		fworst = maxf(fworst, absf(na - float(m.gfx_alpha(fh))))
+	m.stop(fh)
+	fnode.free()
+	_check("S3a: FadeByDist %s: vorbereitet %s, Alpha %s, bis %.6f vom Knoten-Kopf" % [FADE_GFX, fprep, str(seen), fworst],
+		fprep and fworst <= 1e-5 and seen[0] > seen[3] and seen[4] == 0.0)
+
+	# ShakeCam: wackelt nur bis EndTime und gibt die Kamera genau zurück
+	var skey = SHAKE_ON_GFX.to_lower()
+	var sprep = FwGfx.prepare(m, skey)
+	cam.global_position = Vector3(0, 2, 6)
+	cam.look_at(Vector3.ZERO)
+	cam.h_offset = 0.0
+	cam.v_offset = 0.0
+	var sh = m.play(skey, Transform3D.IDENTITY)
+	m.set_once(sh, true)
+	var moved = 0
+	var late = 0
+	for k in 40:
+		m.advance(0.016)
+		var off = Vector2(cam.h_offset, cam.v_offset)
+		if off.length() > 0.0:
+			moved += 1
+			if m.get_time(sh) > 260.0:
+				late += 1
+		if (off - m.shake_offset(sh)).length() > 1e-6:
+			late += 100
+	var mid = Vector2(cam.h_offset, cam.v_offset)
+	m.stop(sh)
+	var back = Vector2(cam.h_offset, cam.v_offset)
+	# dasselbe beim Abbruch mitten im Wackeln
+	var sh2 = m.play(skey, Transform3D.IDENTITY)
+	m.advance(0.016) # erster Takt: Ausschlag (der zweite nimmt ihn zurück)
+	var during = Vector2(cam.h_offset, cam.v_offset)
+	m.stop(sh2)
+	var after_stop = Vector2(cam.h_offset, cam.v_offset)
+	_check("S3a: ShakeCam %s: vorbereitet %s, %d Bilder verschoben, danach %d, Versatz am Ende %s / nach stop %s, mitten %s -> %s" % [
+		SHAKE_ON_GFX, sprep, moved, late, str(mid), str(back), str(during), str(after_stop)],
+		sprep and moved > 0 and late == 0 and back == Vector2.ZERO and during != Vector2.ZERO and after_stop == Vector2.ZERO)
+
+	# Klang 170: Zustand wie der Knoten-Treiber, Datei am Ort, Ende gibt den Spieler zurück
+	var key = FACE_GFX.to_lower()
+	var snode = _s3a_node(FACE_GFX, root)
+	var driver: Node3D = null
+	for c in snode.find_children("*", "Node3D", true, false):
+		if c.get_script() != null and str(c.get_script().resource_path).ends_with("gfx_sound_170.gd"):
+			driver = c
+	var at = Transform3D(Basis(), Vector3(4, 0, 1))
+	var made0 = int(m.sound_stats()[1])
+	var hs = m.play(key, at)
+	m.set_once(hs, true)
+	var diff = 0
+	var started = {}
+	var file = ""
+	var pos_ok = true
+	for k in 70:
+		m.advance(0.033)
+		var t = float(m.get_time(hs))
+		if not m.alive(hs):
+			break
+		var st: Dictionary = driver.play_state(t) if driver != null else {}
+		var info: Dictionary = m.sound_info(hs, 0)
+		if int(info.get("wiederholung", -2)) != (int(st.get("repeat", -1)) if not st.get("finished", false) else int(info.get("wiederholung", -2))):
+			diff += 1
+		if bool(info.get("aktiv", false)):
+			started[int(info["wiederholung"])] = true
+			file = str(info.get("datei", ""))
+			var want: Vector3 = m.placement(hs) * driver.evaluate(maxf(0.0, t - driver.LocalStartTime))["pos"]
+			pos_ok = pos_ok and (info["ort"] as Vector3).distance_to(want) < 1e-4
+	var stats: PackedInt64Array = m.sound_stats()
+	var hs2 = m.play(key, at)
+	m.advance(0.033)
+	var reused = int(m.sound_stats()[1]) == int(stats[1])
+	m.stop(hs2)
+	var have_driver = driver != null
+	snode.free()
+	_check("S3a: Klang %s: Treiber %s, Wiederholung verschieden %d, gestartet %s, Datei %s, Ort %s, nach dem Ende [spielend, Spieler, Starts] %s (davon vor diesem Teil %d Spieler), wiederverwendet %s" % [
+		FACE_GFX, have_driver, diff, str(started.keys()), file.get_file(), pos_ok, str(stats), made0, reused],
+		have_driver and diff == 0 and started.has(0) and pos_ok and int(stats[0]) == 0 and int(stats[1]) >= 1
+		and int(stats[2]) >= 1 and reused)
+
+	# Loop-Kopie: dieselbe Datei mit IsLoop als Schleife, ohne als einmal
+	var wav = AudioStreamWAV.new()
+	wav.mix_rate = 22050
+	wav.data = PackedByteArray([0, 0, 0, 0, 0, 0, 0, 0])
+	var looped: AudioStreamWAV = FwGfx.loop_stream(wav, true)
+	_check("S3a: Loop-Kopie %s, ohne Loop dieselbe Datei %s, zweimal dieselbe Kopie %s" % [looped.loop_mode == AudioStreamWAV.LOOP_FORWARD,
+		FwGfx.loop_stream(wav, false) == wav, FwGfx.loop_stream(wav, true) == looped],
+		looped != wav and looped.loop_mode == AudioStreamWAV.LOOP_FORWARD and FwGfx.loop_stream(wav, false) == wav
+		and FwGfx.loop_stream(wav, true) == looped)
+	m.release()
+	m.free()
+	parent.free()
+	cam.free()
+
+# Knoten-GFX wie der Importer (oberste GFX), unter parent, Kopf eingerichtet
+func _s3a_node(path: String, parent: Node) -> Node3D:
+	var skipped = []
+	var node: Node3D = Parser.new().build_file_node(Sources.gfx_file(path), "GFX", skipped)
+	var b = Builder.new()
+	b.build_elements(node)
+	b.free()
+	parent.add_child(node)
+	node._read_cfg()
+	return node
 
 # DummyEle: Kopien an den Partikeln gegen die Rechnung des Knoten-Treibers (CPU-Weg von gfx_dummy_particles.gd tick)
 func _check_dummies() -> void:
