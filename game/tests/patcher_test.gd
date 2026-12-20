@@ -89,6 +89,35 @@ func _run() -> void:
 		Patcher.nearest(Patcher.SIGHT_STEPS, 3) == 1 and Patcher.nearest(Patcher.SIGHT_STEPS, 10) == 3
 		and Patcher.nearest(Patcher.SIGHT_STEPS, 4) == 1 and Patcher.nearest(Patcher.SHADOW_STEPS, 4) == 2)
 
+	# Grafik-Vorbereitung (S15): wann nötig, Befehlszeile
+	var want = {"renderer": "opengl", "version": "2026-12-20", "adapter": "GeForce 820M/PCIe/SSE2", "api": "4.6.0 NVIDIA 390.157",
+		"schatten": false}
+	var done = {"renderer": "opengl", "version": "2026-12-20", "adapter": "GeForce 820M/PCIe/SSE2", "api": "4.6.0 NVIDIA 390.157",
+		"fertig": true, "komplett": true, "schatten_zuerst": false}
+	var half = done.duplicate()
+	half["komplett"] = false
+	var other_shadow = want.duplicate()
+	other_shadow["schatten"] = true
+	var new_version = want.duplicate()
+	new_version["version"] = "2026-12-24"
+	var new_driver = want.duplicate()
+	new_driver["api"] = "4.6.0 NVIDIA 390.160"
+	var vulkan = want.duplicate()
+	vulkan["renderer"] = "vulkan"
+	var cases = [[{}, want, "ganz"], [done, want, ""], [half, want, "rest"], [half, other_shadow, "ganz"], [done, other_shadow, ""],
+		[done, new_version, "ganz"], [done, new_driver, "ganz"], [{}, vulkan, ""]]
+	var bad = cases.filter(func(c): return Patcher.prep_needed(c[0], c[1]) != c[2])
+	_check("Grafik-Vorbereitung nötig: ohne Stempel / fertig / nur Phase 1 / andere Schatten-Lage / neue Version / neuer Treiber / Vulkan (falsch: %d)" % bad.size(),
+		bad.is_empty())
+	var pa = Patcher.prep_args("", "/tmp/x", "2026-12-20", Vector2i(100, 200))
+	var cut = pa.find("--")
+	_check("Befehl der Vorbereitung: %s" % " ".join(pa), cut > 0 and "gl_compatibility" in pa.slice(0, cut) and "--windowed" in pa
+		and pa.slice(0, cut).has("100,200") and "--vorbereiten=/tmp/x/grafik_vorbereitung_stand.json" in pa
+		and "--vorbereiten_ordner=/tmp/x" in pa and "--vorbereiten_version=2026-12-20" in pa and not "--path" in pa)
+	var pd = Patcher.prep_args("/home/p", "/tmp/x", "v", Vector2i.ZERO)
+	_check("Befehl der Vorbereitung in der Entwicklung: Projekt vor \"--\"", pd.find("--path") >= 0 and pd.find("--path") < pd.find("--")
+		and pd[pd.find("--path") + 1] == "/home/p")
+
 	var md = "# T\n\n## Patch Notes\n\n<details>\n<summary><b>2026-12-16</b> – faster [loading]</summary>\n\n**Loading**\n- One `x` and\n  more **bold** [link](http://a)\n\n</details>\n\n## Next\nnot this"
 	var bb = PatchNotes.to_bbcode(md)
 	_check("Patch Notes: Datum, Titel, Zwischenüberschrift, Punkt mit Fortsetzung, ohne folgenden Abschnitt",

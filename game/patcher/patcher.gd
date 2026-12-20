@@ -16,6 +16,13 @@ extends Control
 #                 Auflösung (resolution), Entfernung (sight, Stufen SIGHT_STEPS), Schatten (shadow, SHADOW_STEPS), dazu
 #                 das Häkchen "OpenGL" (renderer) in der freien sechsten Zeile des Original-Rasters. Die übrigen Regler
 #                 und Häkchen ausgegraut, bis ihre Technik da ist.
+#   Grafik-Vorbereitung (Performance-Fahrplan 4 S15): mit OpenGL startet der Patcher den Client im Modus -- --vorbereiten
+#                 (client/shader_prep.gd, kleines Fenster hinter dem Patcher), der alle Shader-Varianten einmal zeichnet und
+#                 so Godots Shader-Cache füllt - der erste Spielstart läuft dann gleich mit voller Leistung. Fortschritt in
+#                 den Balken des Originals (oben die Phase, unten alles), START erst nach Phase 1 (Schatten-Lage der
+#                 Einstellungen); Phase 2 (die andere Schatten-Lage) läuft weiter, START oder Schließen hält sie an
+#                 (Halt-Datei, nach PREP_HALT_WAIT_MS beendet). Nur nötig, wenn der Stempel (grafik_vorbereitung.json)
+#                 nicht zu Version, Grafikkarte und Treiber passt (prep_needed).
 # Entwicklung: Testprojekt mit patcher_projekt.cfg als project.godot (Spieldaten über die Einstellung data_root), Spielstart
 # dann mit -- --spiel_projekt=<Projektordner>. Prüflauf: -- --patcher_probe=<Ordner> (Bilder, Bericht, ohne Spielstart).
 # ====================================================
@@ -39,6 +46,12 @@ const GL_BOX_COLOR = "0,0,175" # dort liegen in video-map.png ein Häkchen- und 
 const GL_TEXT_COLOR = "175,175,0"
 const CUSTOM = "Anpassen" # Auswahl "Auflösung": Fenstergröße nicht vorgeben
 const DIM = 0.45 # Helligkeit ausgegrauter Texte (das Original nimmt Schwarz, auf dem dunklen Grund unsichtbar)
+const PREP_STAMP = "grafik_vorbereitung.json" # Dateien der Vorbereitung (shader_prep.gd) im Ordner user:// (Spiel = Patcher)
+const PREP_STAND = "grafik_vorbereitung_stand.json"
+const PREP_HALT = "grafik_vorbereitung_halt"
+const PREP_WINDOW = Vector2i(160, 90) # Fenster der Vorbereitung, mitten hinter dem Patcher
+const PREP_POLL = 0.25 # s
+const PREP_HALT_WAIT_MS = 10000 # so lange darf die Vorbereitung nach START / Schließen noch zu Ende zeichnen (Ryzen 2,5 s)
 
 var skin: PatcherSkin
 var main_win: Control
@@ -51,6 +64,13 @@ var _modal: Control
 var _click: AudioStreamPlayer
 var _drag = false
 var _probe = ""
+var prep = {} # Prüflauf: {noetig, befehl} der Grafik-Vorbereitung
+var _prep_pid = 0
+var _prep_dir = ""
+var _prep_poll = 0.0
+var _prep_phase1 = false # Phase 1 fertig: START frei
+var _prep_after = "" # nach dem Anhalten: "start" / "quit"
+var _prep_halt_at = 0
 
 
 func _ready() -> void:
@@ -76,8 +96,11 @@ func _ready() -> void:
 	_setup_main()
 	_load_video()
 	print("Patcher: Skin %s, Hauptfenster %d Elemente in %d ms" % [root, ctl.size(), Time.get_ticks_msec() - t0])
+	get_tree().auto_accept_quit = false # Schließen hält erst eine laufende Grafik-Vorbereitung an (_quit)
 	if _probe != "":
 		_run_probe.call_deferred()
+	else:
+		_check_prep.call_deferred()
 
 # Ohne Skin: schlichtes Fenster mit der Meldung und einem Start-Knopf
 func _fail(text: String) -> void:
@@ -346,7 +369,7 @@ func _on_click(win_name: String, e: Dictionary) -> void:
 			"PlaySound":
 				_play_click()
 			"Update":
-				_start_game()
+				_on_play()
 			"ShowWindow":
 				if str(c.get("Window", "")) == "SystemSetting":
 					_open_video()
@@ -354,7 +377,7 @@ func _on_click(win_name: String, e: Dictionary) -> void:
 				DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_MINIMIZED)
 			"CloseWindow":
 				if win_name == "MainWindow":
-					get_tree().quit()
+					_quit()
 				else:
 					_close_video()
 			"SaveVideoSetting":
@@ -538,6 +561,7 @@ func _save_video() -> void:
 	s.save()
 	if _probe == "":
 		Renderer.remember(renderer)
+		_check_prep.call_deferred() # jetzt OpenGL oder andere Schatten-Lage: Vorbereitung nötig?
 
 # Optimieren: Vorschlag nach dem Rechner (Laptop-Stufe W6: wenige Threads / wenig Speicher / Grafik ohne gutes Vulkan ->
 # OpenGL, kurze Sicht, keine Schatten); erst OK speichert
@@ -570,20 +594,11 @@ static func nearest(steps: Array, v: int) -> int:
 # Wie patcher.exe -> game.exe: das Spiel daneben als eigenes Programm, dann endet der Patcher. Den Renderer nimmt das Spiel
 # aus den Einstellungen (renderer.gd remember / switch_at_start).
 func _start_game() -> void:
-	var exe: String
-	var args = PackedStringArray()
-	if OS.has_feature("template"):
-		exe = OS.get_executable_path().get_base_dir().path_join(CLIENT_BINARY)
-		if not FileAccess.file_exists(exe):
-			_set_text("MainWindow/UpdateState", "%s fehlt neben dem Patcher" % CLIENT_BINARY)
-			return
-	else:
-		var proj = str(Settings.user_args().get("spiel_projekt", ""))
-		if proj == "":
-			_set_text("MainWindow/UpdateState", "Entwicklung: -- --spiel_projekt=<Projektordner> fehlt")
-			return
-		exe = OS.get_executable_path()
-		args = PackedStringArray(["--path", proj, "res://game/main.tscn"])
+	var c = _client()
+	if c.is_empty():
+		return
+	var exe: String = c[0]
+	var args = PackedStringArray(["--path", c[1], "res://game/main.tscn"]) if c[1] != "" else PackedStringArray()
 	started_with = PackedStringArray([exe]) + args
 	if _probe != "":
 		return
@@ -591,6 +606,199 @@ func _start_game() -> void:
 		_set_text("MainWindow/UpdateState", "Spiel ließ sich nicht starten")
 		return
 	get_tree().quit()
+
+
+# Programm des Spiels -> [Pfad, Projektordner ("" im Export)] oder [] (mit Meldung)
+func _client() -> Array:
+	if OS.has_feature("template"):
+		var exe = OS.get_executable_path().get_base_dir().path_join(CLIENT_BINARY)
+		if not FileAccess.file_exists(exe):
+			_set_text("MainWindow/UpdateState", "%s fehlt neben dem Patcher" % CLIENT_BINARY)
+			return []
+		return [exe, ""]
+	var proj = str(Settings.user_args().get("spiel_projekt", ""))
+	if proj == "":
+		_set_text("MainWindow/UpdateState", "Entwicklung: -- --spiel_projekt=<Projektordner> fehlt")
+		return []
+	return [OS.get_executable_path(), proj]
+
+# START: während Phase 2 der Vorbereitung erst anhalten
+func _on_play() -> void:
+	if _prep_pid > 0:
+		if _prep_phase1 and _prep_after == "":
+			_halt_prep("start")
+		return
+	_start_game()
+
+func _quit() -> void:
+	if _prep_pid > 0:
+		if _prep_after == "":
+			_halt_prep("quit")
+		return
+	get_tree().quit()
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_quit()
+
+func _exit_tree() -> void:
+	if _prep_pid > 0 and OS.is_process_running(_prep_pid):
+		OS.kill(_prep_pid)
+
+
+# ====================================================
+# GRAFIK-VORBEREITUNG (client/shader_prep.gd)
+# ====================================================
+# Braucht das Spiel noch eine Vorbereitung? -> "" nein, "ganz" (START wartet auf Phase 1), "rest" (nur Phase 2 fehlt)
+# stamp: grafik_vorbereitung.json; want: {renderer, version, adapter, api, schatten (Einstellung > 0)}
+static func prep_needed(stamp: Dictionary, want: Dictionary) -> String:
+	if str(want.get("renderer", "")) != "opengl":
+		return "" # Vulkan übersetzt im Hintergrund
+	if stamp.is_empty() or not bool(stamp.get("fertig", false)) or str(stamp.get("renderer", "")) != "opengl":
+		return "ganz"
+	for k in ["version", "adapter", "api"]:
+		if str(stamp.get(k, "")) != str(want.get(k, "")):
+			return "ganz"
+	if bool(stamp.get("komplett", false)):
+		return ""
+	return "rest" if bool(stamp.get("schatten_zuerst", false)) == bool(want.get("schatten", false)) else "ganz"
+
+# Befehlszeile der Vorbereitung (nach dem Programm): OpenGL, kleines Fenster an at, Dateien in dir
+static func prep_args(project: String, dir: String, version: String, at: Vector2i) -> PackedStringArray:
+	var a = PackedStringArray(["--rendering-method", "gl_compatibility", "--rendering-driver", "opengl3", "--windowed",
+		"--resolution", "%dx%d" % [PREP_WINDOW.x, PREP_WINDOW.y], "--position", "%d,%d" % [at.x, at.y]])
+	if project != "":
+		a.append_array(["--path", project, "res://game/main.tscn"])
+	a.append_array(["--", "--vorbereiten=" + dir.path_join(PREP_STAND), "--vorbereiten_ordner=" + dir,
+		"--vorbereiten_version=" + version, "--vorbereiten_ort=%d,%d" % [at.x, at.y],
+		"--vorbereiten_groesse=%dx%d" % [PREP_WINDOW.x, PREP_WINDOW.y]])
+	return a
+
+func _prep_want() -> Dictionary:
+	var s = Settings.new("client")
+	return {"renderer": str(s.value("renderer")), "version": _version(), "adapter": RenderingServer.get_video_adapter_name(),
+		"api": RenderingServer.get_video_adapter_api_version(), "schatten": int(s.value("shadow")) > 0}
+
+func _check_prep() -> void:
+	if _prep_pid > 0:
+		return
+	_prep_dir = OS.get_user_data_dir() if _probe == "" else _probe
+	var need = prep_needed(_read_json(_prep_dir.path_join(PREP_STAMP)), _prep_want())
+	if need == "":
+		return
+	var c = _client() if _probe == "" or OS.has_feature("template") else [OS.get_executable_path(), "<Projekt>"]
+	if c.is_empty():
+		return
+	var at = DisplayServer.window_get_position() + Vector2i(main_win.size / 2.0) - PREP_WINDOW / 2
+	var args = prep_args(c[1], _prep_dir, _version(), at)
+	prep = {"noetig": need, "befehl": PackedStringArray([c[0]]) + args}
+	if _probe != "":
+		return
+	DirAccess.remove_absolute(_prep_dir.path_join(PREP_HALT))
+	DirAccess.remove_absolute(_prep_dir.path_join(PREP_STAND))
+	_prep_pid = OS.create_process(c[0], args)
+	if _prep_pid <= 0:
+		_prep_pid = 0
+		_set_text("MainWindow/UpdateState", "Grafik-Vorbereitung ließ sich nicht starten")
+		return
+	_prep_phase1 = need == "rest"
+	_prep_after = ""
+	_set_play(_prep_phase1)
+	_set_bars(0.0, 0.0)
+	_set_text("MainWindow/UpdateState", "Bereit zum Spielen" if _prep_phase1 else "Grafik wird vorbereitet ...")
+	_set_text("MainWindow/UpdateInfo", "Grafik-Vorbereitung startet")
+	print("Patcher: Grafik-Vorbereitung (%s), PID %d" % [need, _prep_pid])
+	for d in [0.5, 1.5, 3.0]: # Patcher wieder nach vorn: das kleine Fenster der Vorbereitung liegt dahinter
+		get_tree().create_timer(d).timeout.connect(_to_front)
+
+func _to_front() -> void:
+	if _prep_pid > 0 and DisplayServer.get_name() != "headless":
+		DisplayServer.window_move_to_foreground()
+
+func _process(delta: float) -> void:
+	if _prep_pid <= 0:
+		return
+	_prep_poll -= delta
+	if _prep_poll > 0.0:
+		return
+	_prep_poll = PREP_POLL
+	var running = OS.is_process_running(_prep_pid)
+	if not _prep_phase1 and bool(_read_json(_prep_dir.path_join(PREP_STAMP)).get("fertig", false)):
+		_prep_phase1 = true
+		_set_play(_prep_after == "")
+	if _prep_after != "":
+		if running and Time.get_ticks_msec() - _prep_halt_at < PREP_HALT_WAIT_MS:
+			return
+		if running:
+			OS.kill(_prep_pid)
+		_prep_pid = 0
+		var after = _prep_after
+		_prep_after = ""
+		if after == "start":
+			_start_game()
+		else:
+			get_tree().quit()
+		return
+	if not running:
+		_prep_pid = 0
+		_prep_done()
+		return
+	_show_prep(_read_json(_prep_dir.path_join(PREP_STAND)))
+
+# Stand der Vorbereitung in Balken und Texten des Originals: oben (FileProgress) die laufende Phase, unten (TotalProgress) alles
+func _show_prep(st: Dictionary) -> void:
+	if st.is_empty():
+		return
+	var total = int(st.get("gesamt", 0))
+	var ph = int(st.get("phase", 1))
+	_set_bars(float(st.get("phase_prozent", 0.0)), float(st.get("prozent", 0.0)))
+	if total == 0:
+		_set_text("MainWindow/UpdateInfo", "Effekte werden gesichtet: " + str(st.get("teil", "")).trim_prefix("GFX gesichtet "))
+	elif ph == 1 and not _prep_phase1:
+		_set_text("MainWindow/UpdateState", "Grafik wird vorbereitet ... %d %%" % int(float(st.get("phase_prozent", 0.0))))
+		_set_text("MainWindow/UpdateInfo", "Shader werden übersetzt (einmalig)")
+	else:
+		_set_text("MainWindow/UpdateState", "Bereit zum Spielen")
+		_set_text("MainWindow/UpdateInfo", "Weitere Schatten-Varianten ... %d %%" % int(float(st.get("phase_prozent", 0.0))))
+
+func _prep_done() -> void:
+	var stamp = _read_json(_prep_dir.path_join(PREP_STAMP))
+	_set_play(true)
+	if bool(stamp.get("fertig", false)):
+		_set_bars(100.0, 100.0)
+		_set_text("MainWindow/UpdateState", "Bereit zum Spielen")
+		_set_text("MainWindow/UpdateInfo", "Grafik vorbereitet" if bool(stamp.get("komplett", false)) else "")
+	else:
+		_set_text("MainWindow/UpdateState", "Bereit zum Spielen")
+		_set_text("MainWindow/UpdateInfo", "Grafik-Vorbereitung abgebrochen")
+	print("Patcher: Grafik-Vorbereitung beendet ", JSON.stringify(stamp))
+
+func _halt_prep(after: String) -> void:
+	var f = FileAccess.open(_prep_dir.path_join(PREP_HALT), FileAccess.WRITE)
+	if f != null:
+		f.store_string("halt")
+		f.close()
+	_prep_after = after
+	_prep_halt_at = Time.get_ticks_msec()
+	_set_play(false)
+	_set_text("MainWindow/UpdateInfo", "Grafik-Vorbereitung wird angehalten ...")
+
+func _set_play(on: bool) -> void:
+	var b = ctl.get("MainWindow/Play")
+	if b is BaseButton:
+		b.disabled = not on
+
+func _set_bars(file_pct: float, total_pct: float) -> void:
+	for e in [["MainWindow/FileProgress", file_pct], ["MainWindow/TotalProgress", total_pct]]:
+		var p = ctl.get(e[0])
+		if p is Range:
+			p.value = clampf(float(e[1]), 0.0, 100.0)
+
+static func _read_json(path: String) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		return {}
+	var d = JSON.parse_string(FileAccess.get_file_as_string(path))
+	return d if d is Dictionary else {}
 
 
 # ====================================================
@@ -633,6 +841,8 @@ func _run_probe() -> void:
 		saved[k] = cfg.get_value("client", k, null)
 	rep["gespeichert"] = saved
 	rep["fenster_zu"] = not _modal.visible
+	_check_prep() # nach OK (OpenGL?): nur Befehl, kein Start
+	rep["vorbereitung"] = prep.duplicate()
 	_on_click("MainWindow", _element("MainWindow", "Play"))
 	rep["start"] = started_with
 	rep["notizen"] = (ctl.get("MainWindow/UpdateBrowser") as RichTextLabel).get_parsed_text().length() if ctl.get("MainWindow/UpdateBrowser") is RichTextLabel else 0
