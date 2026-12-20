@@ -158,6 +158,7 @@ const GL_SHADOW_OFF_ATLAS = 1024
 # Kalaires im dichtesten Blick 12,0 -> 5,7 ms je Bild (Performance-Fahrplan P6 E)
 const OCCLUSION_FROM = 5
 const CAMERA_FAR = 1000.0 # Kamera-Weite aller Spiel-Sichtstufen (SetProjectionParam)
+const DUMMY_PARTICLES = "res://addons/PWE-Manager/GFX/gfx_dummy_particles.gd"
 const GFX_CACHES = {"res://addons/PWE-Manager/GFX/gfx_dummy_particles.gd": "release_pool",
 	"res://addons/PWE-Manager/GFX/gfx_model_160.gd": "release_kept_materials",
 	"res://addons/PWE-Manager/GFX/gfx_data_node.gd": "release_material_owners"}
@@ -2060,6 +2061,12 @@ func _release_world_caches() -> void:
 	for path in GFX_CACHES:
 		if ResourceLoader.exists(path):
 			load(path).call(GFX_CACHES[path])
+	# Halter des Kopien-Vorrats der Dummy-Partikel schon jetzt anlegen: er wird verzögert eingehängt, und die Kopien der
+	# ersten GFX, die ihre Kopien zurückgibt, gingen sonst verloren statt in den Vorrat (vorher legte ihn meist eine frühere
+	# Knoten-GFX an; seit Performance-Fahrplan 4 S3a laufen viele davon nativ). Nicht in gfx_dummy_particles.gd selbst: jede
+	# Änderung dort macht über den Stempel (gfx_refresh.gd) alle importierten GFX-Szenen veraltet.
+	if ResourceLoader.exists(DUMMY_PARTICLES):
+		load(DUMMY_PARTICLES).call("_pool_holder")
 
 func _share_shaders(scene: PackedScene) -> void:
 	if _gfx_parser != null and scene != null:
