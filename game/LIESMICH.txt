@@ -103,8 +103,9 @@ Aufbau
   tests/login_test.gd     Test des Logins im Spielstil (18 Prüfungen), braucht einen Server
   tests/char_test.gd      Test von Figurenauswahl und -erstellung, braucht einen Server
   tests/renderer_test.gd  Test der Renderer-Wahl beim Start (Vulkan-Wächter, gemerkte Wahl, Effekt-Vorrat und RAM), ohne Server
-  tests/patcher_test.gd   Test des Patchers ohne Fenster (15 Prüfungen): Skin des Original-Patchers, Felder der
-                          Farbkarten, freie Zeile für "OpenGL", Optimieren (Laptop / Ryzen), Patch Notes, Bau des Pakets
+  tests/patcher_test.gd   Test des Patchers ohne Fenster (18 Prüfungen): Skin des Original-Patchers, Felder der
+                          Farbkarten, freie Zeile für "OpenGL", Optimieren (Laptop / Ryzen), wann die Grafik-Vorbereitung
+                          nötig ist und ihre Befehlszeile, Patch Notes, Bau des Pakets
   tests/anim_test.gd      Test der Figuren-Animationen wie im Original (Stehen, Leerlauf, Durchläufe der .ecm, Sicht-Schalter,
                           ruhender Takt, Schatten unter 30 m), mit AnimationPlayer und auf der GPU (übernommen, Haken-Lagen,
                           Uhr, Vorbacken im Hintergrund, mit Fenster Bildvergleich gegen das Skelett), ohne Server
@@ -738,6 +739,17 @@ Export über die Leiste EXPORT (Plugin, Performance-Fahrplan P2f / P4-C): "Clien
   stehen die Patch Notes. Eigenes Paket, weil das durchsichtige Fenster eine Projekt-Einstellung braucht, die unter Vulkan
   auch das Spielfenster durchsichtig machen würde. Prüflauf: PWE-Patcher.x86_64 -- --patcher_probe=<Ordner> (Bilder,
   Bericht, schreibt nur <Ordner>/settings.cfg).
+  Grafik-Vorbereitung (Performance-Fahrplan 4 S15, 2026-12-20, client/shader_prep.gd): OpenGL übersetzt jeden Shader
+  erst beim ersten Zeichnen, mitten im Spiel (erster Start auf dem Laptop: Bilder von 1 - 24 s, ~18 statt 25 - 30 FPS);
+  Godot legt jedes übersetzte Programm in user://shader_cache. Mit OpenGL startet der Patcher deshalb den Client im Modus
+  -- --vorbereiten (kleines Fenster ohne Rahmen hinter dem Patcher): er zeichnet jeden Shader von Welt, Figuren und
+  Effekten einmal in jeder Lage (Sonne mit / ohne Schatten, mit / ohne Punktlicht; Knoten-GFX werden dafür erst unsichtbar
+  aufgebaut und ihre Materialien eingesammelt) und füllt so den Cache. Die Balken des Originals zeigen den Fortschritt,
+  START geht nach Phase 1 (Schatten-Lage der Einstellungen), Phase 2 (die andere) läuft bis START. Einmal je Version und
+  Treiber (Stempel user://grafik_vorbereitung.json); Ryzen mit leerem Cache 5 + 3 min, ~1.500 Programme. Von Hand:
+  PWE-Client.x86_64 --rendering-method gl_compatibility --rendering-driver opengl3 -- --vorbereiten
+  [--vorbereiten_bericht=<Datei>] [--vorbereiten_karten=s1,s31] [--vorbereiten_ohne_gfx]. Das Hänger-Protokoll meldet
+  danach "Shader übersetzt" je Hänger und beim Verlassen die Zahl neu übersetzter Programme (Ziel 0).
   Schatten unter OpenGL (Performance-Fahrplan 4 S14, 2026-12-20): GL baut die Schatten-Art (an / aus, Zahl der Zonen) fest
   in jedes übersetzte Material ein - ein Wechsel am Regler übersetzte alle Materialien der Welt neu (kalter Cache auf dem
   Ryzen 6 s, auf dem Laptop über eine Minute eingefroren). Unter GL jetzt immer 2 Zonen mit stärker geglätteten Kanten,

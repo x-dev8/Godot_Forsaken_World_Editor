@@ -11,7 +11,7 @@ an editor plugin that reads the original game data, plus a playable client/serve
 *Click a date to expand.*
 
 <details>
-<summary><b>2026-12-16</b> – faster loading with OpenGL, slow PCs keep their connection while loading, a patcher like the original with graphics settings before the game starts, no more freeze at the shadow slider with OpenGL, stutter log</summary>
+<summary><b>2026-12-16</b> – faster loading with OpenGL, slow PCs keep their connection while loading, a patcher like the original with graphics settings before the game starts, no more freeze at the shadow slider with OpenGL, the patcher prepares the graphics so the first start runs at full speed, stutter log</summary>
 
 **Patcher**
 - The export now puts a patcher next to the game (`PWE-Patcher.x86_64`), built like the original Forsaken World
@@ -24,6 +24,17 @@ an editor plugin that reads the original game data, plus a playable client/serve
   the original are greyed out for now, and the web and update buttons are disabled until patching follows.
 - The middle of the patcher, a web page in the original, shows these patch notes.
 - The game now takes its window size and fullscreen mode from these settings.
+- With OpenGL the patcher now prepares the graphics before the first start, so the game runs at full speed right away
+  instead of only from the second start on. OpenGL compiles every shader the first time it is drawn, in the middle of
+  the game (frames of 1 to 24 s and about 18 instead of 25–30 FPS on the old test laptop's first start); every compiled
+  shader is kept in Godot's shader cache for the next start. The patcher starts the game in a small window hidden
+  behind it, which draws every shader of the world, the characters and the effects once in every light and shadow
+  situation the game knows (sun with and without shadows, with and without a point light nearby) and so fills the cache.
+  The original's progress bars show how far it is; START becomes available once the shadow setting you chose is done,
+  the other shadow setting continues until you press START. This happens once per version and graphics driver (on a
+  fast PC with empty caches about 5 minutes until START and 8 minutes in total, about 1,500 shaders). Afterwards a test
+  session in Port Kalaires and Ritterlager compiled not a single shader any more. Vulkan compiles in the background and
+  does not need this.
 
 **Shadows with OpenGL**
 - Moving the shadow slider with OpenGL no longer freezes the game. OpenGL builds the kind of shadow into every compiled
@@ -37,6 +48,9 @@ an editor plugin that reads the original game data, plus a playable client/serve
 - Every frame longer than 250 ms in the world is now written to the log with what happened in it (drawing, scripts,
   physics, new map tiles, new character types, new effects, settings changes, position). The laptop diagnosis script
   sums them up, so stutters can be traced instead of guessed.
+- With OpenGL, the stutter log also says when a shader was compiled in that frame, and leaving the world reports how many
+  shaders were compiled during the session (0 after the patcher's preparation). The laptop diagnosis shows the
+  preparation's stamp and the size of the shader caches.
 
 **Loading**
 - With OpenGL, effects are now pre-drawn behind the loading screen in small portions spread over many frames (about
