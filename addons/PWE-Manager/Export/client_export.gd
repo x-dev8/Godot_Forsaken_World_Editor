@@ -25,6 +25,8 @@ extends Node
 #   3b. Daten-Paket (P4-C): export_job.gd --job=paket packt res://ECM_Import mit PCKPacker nach PWE-Client.daten.pck. Godots
 #      Export braucht ~10 ms CPU je Datei auf einem Kern (131.000 Dateien: 22 min), PCKPacker für dieselben 9,5 GB 20 s.
 #      Das exportierte Spiel lädt die Zusatz-Pakete beim Start (game/main.gd load_data_packs).
+#   3c. Patcher (Performance-Fahrplan 4, 2026-12-20): export_job.gd --job=patcher nach dem Export - PWE-Patcher.pck (eigene
+#      Projekt-Einstellungen, Skin des Original-Patchers) und PWE-Patcher.x86_64 neben dem Spiel (client_patcher.gd).
 # Gleichzeitig (P4-C): Phasen - 1. alle Umwandlungen nebeneinander (die Teile von Ausrüstung / Effekten erst nach den
 # Figuren), 2. Aufräumen allein, 3. Export und Daten-Paket nebeneinander. Wie viele zugleich:
 #   - Kerne: options.processes, 0 = automatisch Kerne - 1 (cpu_info: /proc/cpuinfo, sonst Godots Prozessorzahl)
@@ -68,6 +70,7 @@ const STAMP_FILES = ["Server/spawn_builder.gd", "Server/npcgen.gd", "Server/brus
 	"Export/client_tables.gd", "Export/client_ui.gd", "Export/client_sounds.gd", "Export/client_gfx.gd"]
 const WEIGHT_SOUNDS = 1.0
 const GfxPacks = preload("client_gfx.gd")
+const Patcher = preload("client_patcher.gd")
 const WEIGHT_GFX_PACKS = 0.5
 const UIConv = preload("client_ui.gd")
 const WEIGHT_UI = 1.5
@@ -82,16 +85,17 @@ const WEIGHT_MAP = 1.0
 const WEIGHT_CLEANUP = 0.5
 const WEIGHT_EXPORT = 1.0
 const WEIGHT_PACK = 1.0
+const WEIGHT_PATCHER = 0.2
 const DATA_PACK = "PWE-Client.daten.pck" # neben BINARY, lädt game/main.gd
 const POLL = 0.25 # s zwischen zwei Blicken auf die Prozesse
 const GB = 1073741824.0
 const MB = 1048576
 # Speicher-Schätzung ohne Messung aus einem früheren Lauf (MB, je Art; gemessen 2026-11: Maps 0,3 - 1,9 GB, Teile < 1 GB)
 const DEFAULT_PEAK_MB = {"map": 2048, "figuren": 2048, "ausruestung": 1536, "effekte": 1536, "tabellen": 2048, "oberflaeche": 1536,
-	"klaenge": 1024, "gfx_pakete": 768, "cleanup": 512, "export": 2048, "paket": 1024}
+	"klaenge": 1024, "gfx_pakete": 768, "cleanup": 512, "export": 2048, "paket": 1024, "patcher": 256}
 # Dauer ohne Messung (ms, für Reihenfolge und Restzeit)
 const DEFAULT_MS = {"map": 60000, "figuren": 120000, "ausruestung": 40000, "effekte": 40000, "tabellen": 120000, "oberflaeche": 60000,
-	"klaenge": 60000, "gfx_pakete": 15000, "cleanup": 10000, "export": 120000, "paket": 60000}
+	"klaenge": 60000, "gfx_pakete": 15000, "cleanup": 10000, "export": 120000, "paket": 60000, "patcher": 3000}
 const PEAK_MARGIN = 1.25
 const PEAK_EXTRA_MB = 256
 const KILL_PAUSE_MS = 3000 # nach dem Beenden eines Prozesses wegen Speichers so lange nichts Neues starten
@@ -209,6 +213,8 @@ func start(opts: Dictionary = {}) -> String:
 		_add({"kind": "export", "name": "export", "weight": WEIGHT_EXPORT, "label": "Godot-Export Linux", "phase": 2})
 		_add({"kind": "paket", "name": "daten_paket", "weight": WEIGHT_PACK, "label": "Daten-Paket", "phase": 2,
 			"args": ["--job=paket", "--out=" + ProjectSettings.globalize_path(BUILD_DIR.path_join(DATA_PACK))]})
+		_add({"kind": "patcher", "name": "patcher", "weight": WEIGHT_PATCHER, "label": "Patcher", "phase": 3,
+			"args": ["--job=patcher", "--out=" + ProjectSettings.globalize_path(BUILD_DIR), "--root=" + str(options["root"])]})
 	DirAccess.make_dir_recursive_absolute(LOG_DIR)
 	_write_gdignore()
 	_total_weight = 0.0
@@ -339,7 +345,7 @@ func _pick():
 	for j in _jobs:
 		if j["status"] != "wait" or int(j["phase"]) != phase:
 			continue
-		if j["kind"] in ["export", "paket"] and not _failed.is_empty():
+		if j["kind"] in ["export", "paket", "patcher"] and not _failed.is_empty():
 			if j["kind"] == "export":
 				line.emit("Godot-Export und Daten-Paket übersprungen: erst die fehlgeschlagenen Schritte beheben (%s)." % ", ".join(_failed))
 			_job_finished(j, false, "übersprungen", 0, 0, true)
@@ -474,8 +480,8 @@ func _finish_run() -> void:
 	var secs = (Time.get_ticks_msec() - _run_t0) / 1000.0
 	var summary = ("fertig in %s" % _fmt_time(secs)) if ok else ("%d Schritte fehlgeschlagen: %s" % [_failed.size(), ", ".join(_failed)])
 	if ok and bool(options["export"]):
-		summary += " - " + ProjectSettings.globalize_path(BUILD_DIR.path_join(BINARY)) + " (dazu %s und %s)" % [
-			BINARY.get_basename() + ".pck", DATA_PACK]
+		summary += " - " + ProjectSettings.globalize_path(BUILD_DIR.path_join(BINARY)) + " (dazu %s und %s; Patcher %s)" % [
+			BINARY.get_basename() + ".pck", DATA_PACK, Patcher.BINARY]
 	if _most_active > 1:
 		line.emit("Gleichzeitig höchstens %d Prozesse, zusammen höchstens %.1f GB." % [_most_active, _peak_sum / GB])
 	_finish(ok, summary)

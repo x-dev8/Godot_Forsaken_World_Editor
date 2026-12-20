@@ -23,6 +23,10 @@ extends SceneTree
 #       .import wie Godots Export: die .import und die importierten Dateien ("keep": die Datei selbst, "skip": nichts). Erst in
 #       <Datei>.tmp, dann umbenennen. Godots Export brauchte für dieselben Dateien ~10 ms CPU je Datei (131.000: 22 min),
 #       PCKPacker 20 s. Das exportierte Spiel lädt das Paket beim Start (game/main.gd load_data_packs).
+#   --job=patcher --out=<Ordner> --root=...
+#       Patcher wie das Original (client_patcher.gd): PWE-Patcher.pck mit eigenen Projekt-Einstellungen, Skin des Original-
+#       Patchers aus den Spieldaten, Patch Notes; PWE-Patcher.x86_64 = PWE-Client.x86_64 (Verweis bzw. Kopie). Nach dem Export.
+#       --name=<Projektname> nur für Tests (eigenes user://).
 #   --job=cleanup
 #       Verwaiste Dateien unter res://ECM_Import: alte Text-Szenen (.tscn) neben ihrer binären Szene (.scn, P2c; Maps seit
 #       P4-C) in den Papierkorb, Shader-Dateien (P1), die keine Szene mehr braucht, gelöscht (nach Text benannt, jede
@@ -40,6 +44,7 @@ const UIConv = preload("client_ui.gd")
 const Sounds = preload("client_sounds.gd")
 const GfxPacks = preload("client_gfx.gd")
 const SafeWrite = preload("../ECM/safe_write.gd")
+const Patcher = preload("client_patcher.gd")
 const ECM_CACHE_DIR = "user://cache/ecm" # angelica_player.gd
 const IMPORT_ROOT = "res://ECM_Import"
 const SHADER_DIR = Importer.SHADER_DIR
@@ -60,6 +65,7 @@ func _initialize() -> void:
 		"gfx_pakete": out = _gfx_packs(args)
 		"cleanup": out = _cleanup()
 		"paket": out = _pack(args)
+		"patcher": out = Patcher.build(str(args.get("out", "")), str(args.get("root", "res://Stock-PWE-Client")), str(args.get("name", "")))
 		_: out = {"error": "unbekannter Schritt '%s' (--job=map oder --job=cleanup)" % args.get("job", "")}
 	if out.has("error"):
 		print("EXPORT-JOB FEHLER ", out["error"])
