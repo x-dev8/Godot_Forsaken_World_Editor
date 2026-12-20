@@ -103,6 +103,8 @@ Aufbau
   tests/login_test.gd     Test des Logins im Spielstil (18 Prüfungen), braucht einen Server
   tests/char_test.gd      Test von Figurenauswahl und -erstellung, braucht einen Server
   tests/renderer_test.gd  Test der Renderer-Wahl beim Start (Vulkan-Wächter, gemerkte Wahl, Effekt-Vorrat und RAM), ohne Server
+  tests/patcher_test.gd   Test des Patchers ohne Fenster (15 Prüfungen): Skin des Original-Patchers, Felder der
+                          Farbkarten, freie Zeile für "OpenGL", Optimieren (Laptop / Ryzen), Patch Notes, Bau des Pakets
   tests/anim_test.gd      Test der Figuren-Animationen wie im Original (Stehen, Leerlauf, Durchläufe der .ecm, Sicht-Schalter,
                           ruhender Takt, Schatten unter 30 m), mit AnimationPlayer und auf der GPU (übernommen, Haken-Lagen,
                           Uhr, Vorbacken im Hintergrund, mit Fenster Bildvergleich gegen das Skelett), ohne Server
@@ -724,6 +726,18 @@ Export über die Leiste EXPORT (Plugin, Performance-Fahrplan P2f / P4-C): "Clien
     Export/Client-Linux/PWE-Client.x86_64 --headless -- --smoke --port=29000   (Server muss laufen)
   Getestet (s9 + s31, ohne Stock-PWE-Client neben dem Programm): Rauchtest 6 / 6, Welt s9 in 2,1 s, keine Datei aus den
   Original-Daten gelesen; Welt-Test ohne Original-Daten im Projekt 183 / 183.
+  Patcher (2026-12-20, game/patcher/, Plugin Export/client_patcher.gd): nach dem Godot-Export legt der Schritt "Patcher"
+  PWE-Patcher.x86_64 + PWE-Patcher.pck daneben - wie patcher.exe des Originals ein eigenes Programm mit dem Skin des
+  Original-Patchers (aus den Spieldaten, skin/mainuni.xml: Fenster ohne Rahmen in freier Form, Farbkarten für die
+  Bedienelemente). START startet PWE-Client.x86_64 und schließt den Patcher; OPTIONEN öffnet das Grafikfenster "System"
+  des Originals: Im Fenster, Reflexionen, V-sync, Auflösung, Entfernung (Sicht 1 / 3 / 6 / 10), Schatten (0 / 2 / 4) und
+  das zusätzliche Häkchen OpenGL (freie Zeile im Raster des Originals); Optimieren schlägt Werte nach dem Rechner vor
+  (wenige Threads / wenig Speicher / gescheitertes Vulkan -> OpenGL, kurze Sicht, keine Schatten). OK schreibt die
+  Einstellungen des Spiels (user://settings.cfg; neu: windowed, resolution). Die übrigen Regler des Originals sind
+  ausgegraut, die Menüpunkte Registrieren / Webseite / Update / Prüfen ... deaktiviert (Patchen kommt später); in der Mitte
+  stehen die Patch Notes. Eigenes Paket, weil das durchsichtige Fenster eine Projekt-Einstellung braucht, die unter Vulkan
+  auch das Spielfenster durchsichtig machen würde. Prüflauf: PWE-Patcher.x86_64 -- --patcher_probe=<Ordner> (Bilder,
+  Bericht, schreibt nur <Ordner>/settings.cfg).
 Export von Hand (Projekt -> Exportieren), einmal einrichten:
   1. Projekteinstellungen (Erweitert): Eintrag "application/run/main_scene.fw_game" hinzufügen,
      Wert res://game/main.tscn. Die normale Hauptszene des Projekts bleibt, wie sie ist.

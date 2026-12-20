@@ -11,7 +11,19 @@ an editor plugin that reads the original game data, plus a playable client/serve
 *Click a date to expand.*
 
 <details>
-<summary><b>2026-12-16</b> – faster loading with OpenGL, slow PCs keep their connection while loading</summary>
+<summary><b>2026-12-16</b> – faster loading with OpenGL, slow PCs keep their connection while loading, a patcher like the original with graphics settings before the game starts</summary>
+
+**Patcher**
+- The export now puts a patcher next to the game (`PWE-Patcher.x86_64`), built like the original Forsaken World
+  patcher: a borderless window in the original's free form with its original images, read from your game files. START
+  launches the game and closes the patcher.
+- OPTIONS opens the original "System" window: windowed mode, reflections, V-sync, resolution, view distance, shadows and
+  an extra OpenGL box placed in a free row of the original layout. "Optimize" suggests settings for your PC (few cores,
+  little memory or a failed Vulkan start: OpenGL, short view distance, no shadows). The graphics choice is made before the
+  game starts, so it no longer has to recompile every shader of the world in the middle of the game. The other sliders of
+  the original are greyed out for now, and the web and update buttons are disabled until patching follows.
+- The middle of the patcher, a web page in the original, shows these patch notes.
+- The game now takes its window size and fullscreen mode from these settings.
 
 **Loading**
 - With OpenGL, effects are now pre-drawn behind the loading screen in small portions spread over many frames (about
