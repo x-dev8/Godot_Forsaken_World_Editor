@@ -164,6 +164,7 @@ pub struct FwGfxPackBuilder {
     base: Base<RefCounted>,
     progs: Vec<(String, program::Program)>,
     seen: std::collections::HashSet<u64>,
+    known: std::collections::HashSet<u64>, // alle übergebenen GFX, auch nicht native (S3e: fehlende Unter-GFX erkennen)
 }
 
 // Container-Verweise aller Bauer schließen (compile.rs close_programs) und die herausgefallenen GFX entfernen -> {Pfad: Grund}
@@ -171,6 +172,10 @@ pub fn close_builders(builders: &mut [Gd<FwGfxPackBuilder>]) -> VarDictionary {
     let mut owner: Vec<(usize, usize)> = Vec::new(); // je GFX (Bauer, Index)
     let removed = {
         let guards: Vec<_> = builders.iter().map(|b| b.bind()).collect();
+        let mut known: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        for g in &guards {
+            known.extend(g.known.iter().copied());
+        }
         let mut refs: Vec<(&str, &program::Program)> = Vec::new();
         for (k, g) in guards.iter().enumerate() {
             for (i, (p, prog)) in g.progs.iter().enumerate() {
@@ -179,7 +184,7 @@ pub fn close_builders(builders: &mut [Gd<FwGfxPackBuilder>]) -> VarDictionary {
             }
         }
         let mut keep = vec![true; refs.len()];
-        compile::close_programs(&refs, &mut keep)
+        compile::close_programs(&refs, &mut keep, Some(&known))
             .into_iter().map(|(i, why)| (owner[i], refs[i].0.to_string(), why)).collect::<Vec<_>>()
     };
     let mut out = VarDictionary::new();
@@ -208,6 +213,7 @@ impl FwGfxPackBuilder {
     #[func]
     fn add(&mut self, path: GString, text: GString) -> PackedStringArray {
         let path = path.to_string();
+        self.known.insert(pack::path_hash(&path));
         if self.seen.contains(&pack::path_hash(&path)) {
             let mut d = PackedStringArray::new();
             d.push(&GString::from("doppelt"));
@@ -348,8 +354,10 @@ impl FwGfxRuntime {
     fn build_pack(texts: VarDictionary) -> VarDictionary {
         let mut progs: Vec<(String, program::Program)> = Vec::new();
         let mut skipped = VarDictionary::new();
+        let mut known: std::collections::HashSet<u64> = std::collections::HashSet::new();
         for (k, v) in texts.iter_shared() {
             let path = k.to_string();
+            known.insert(pack::path_hash(&path));
             let c = compile::compile(&v.to_string());
             if c.problems.is_empty() {
                 progs.push((path, c.program));
@@ -361,7 +369,7 @@ impl FwGfxRuntime {
         let mut keep = vec![true; progs.len()];
         {
             let refs: Vec<(&str, &program::Program)> = progs.iter().map(|(p, g)| (p.as_str(), g)).collect();
-            for (i, why) in compile::close_programs(&refs, &mut keep) {
+            for (i, why) in compile::close_programs(&refs, &mut keep, Some(&known)) {
                 let mut l = PackedStringArray::new();
                 l.push(&GString::from(&why));
                 player::put(&mut skipped, refs[i].0, l);

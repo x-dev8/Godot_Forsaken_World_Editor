@@ -115,9 +115,7 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
         ..Default::default()
     };
     compile_head(h, &mut p, &mut notes);
-    if gfx.elements.is_empty() {
-        problems.push("keine Elemente".to_string());
-    }
+    // ohne Elemente (nur Kopf, S3e): zeichnet nichts und endet nicht von selbst - wie die Knoten-Szene (end_ms unendlich)
 
     // GlobalLoopTime: längstes nicht endloses Element aller Elemente der Datei
     let mut loop_ms = 0.0f32;
@@ -935,8 +933,11 @@ fn compile_dummy_container(e: &Element) -> Option<Container> {
 
 // Container-Verweise schließen (Paketbau über alle Gruppen): eine GFX bleibt nur, wenn jede Unter-GFX ihrer Container (über
 // alle Ebenen) auch bleibt - sonst spielte der Manager sie ohne Teile. Wiederholt, bis sich nichts mehr ändert (Ketten, Kreise
-// fallen ganz heraus). keep: je GFX (an = im Paket) -> je entfernter GFX (Index, Grund)
-pub fn close_programs(progs: &[(&str, &Program)], keep: &mut [bool]) -> Vec<(usize, String)> {
+// fallen ganz heraus). keep: je GFX (an = im Paket) -> je entfernter GFX (Index, Grund). known (S3e): Pfade aller GFX der
+// Spieldaten (auch nicht native) - eine Unter-GFX, die es gar nicht gibt, zeigt wie bei den Knoten nichts und hält den
+// Container nicht auf (der Manager legt für sie keine Kind-Instanz an); None = jede Unter-GFX muss im Paket stehen
+pub fn close_programs(progs: &[(&str, &Program)], keep: &mut [bool], known: Option<&std::collections::HashSet<u64>>)
+    -> Vec<(usize, String)> {
     let mut removed: Vec<(usize, String)> = Vec::new();
     loop {
         let here: std::collections::HashSet<u64> = progs.iter().zip(keep.iter()).filter(|(_, k)| **k)
@@ -946,7 +947,11 @@ pub fn close_programs(progs: &[(&str, &Program)], keep: &mut [bool]) -> Vec<(usi
             if !keep[i] {
                 continue;
             }
-            if let Some(c) = prog.containers.iter().find(|c| !here.contains(&crate::pack::path_hash(&c.path))) {
+            let missing = |path: &str| known.map(|k| !k.contains(&crate::pack::path_hash(path))).unwrap_or(false);
+            if let Some(c) = prog.containers.iter().find(|c| {
+                let h = crate::pack::path_hash(&c.path);
+                !here.contains(&h) && !missing(&c.path)
+            }) {
                 keep[i] = false;
                 removed.push((i, format!("Container: Unter-GFX {} nicht nativ", c.path)));
                 changed = true;

@@ -945,9 +945,13 @@ static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures:
 	if not manager.is_prepared(gfx_path):
 		if not manager.has(gfx_path):
 			return false
-		# Container 200: erst die Unter-GFX (Kind-Instanzen im Manager); geht eine nicht, bleibt die ganze GFX Knoten-Szene
+		# Container 200: erst die Unter-GFX (Kind-Instanzen im Manager); geht eine nicht, bleibt die ganze GFX Knoten-Szene.
+		# Eine Unter-GFX in keinem Paket gibt es in den Spieldaten nicht (der Paketbau behält einen Container nur dann, S3e):
+		# sie zeigt wie bei den Knoten nichts, der Manager legt für sie keine Kind-Instanz an
 		_busy[key] = true
 		for sub in manager.sub_paths(gfx_path):
+			if not manager.has(sub):
+				continue
 			if not prepare(manager, sub, count, textures, sounds, models, _busy):
 				_busy.erase(key)
 				return false

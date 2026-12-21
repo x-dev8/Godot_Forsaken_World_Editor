@@ -351,7 +351,7 @@ fn dump_all() {
         .into_owned()).unwrap_or_else(|_| p.clone())).collect();
     let refs: Vec<(&str, &Program)> = rel.iter().zip(native.iter()).map(|(r, (_, g))| (r.as_str(), g)).collect();
     let mut keep = vec![true; refs.len()];
-    let gone = crate::compile::close_programs(&refs, &mut keep);
+    let gone = crate::compile::close_programs(&refs, &mut keep, None);
     let with_c = refs.iter().zip(keep.iter()).filter(|((_, g), k)| **k && !g.containers.is_empty()).count();
     println!("Container: {} ohne native Unter-GFX heraus, {} ganz nativ bleiben (davon {} mit Containern)", gone.len(),
         keep.iter().filter(|k| **k).count(), with_c);
@@ -709,10 +709,10 @@ fn containers() {
     let leaf = compile(SAMPLE).program;
     let list = [("top.gfx", p), ("场景/水/b.GFX", &sub), ("场景\\C.gfx", &leaf)];
     let mut keep = vec![true; 3];
-    assert!(crate::compile::close_programs(&list, &mut keep).is_empty());
+    assert!(crate::compile::close_programs(&list, &mut keep, None).is_empty());
     // B braucht sich selbst (Kreis, bleibt - der Manager bricht ihn wie der Knoten-Weg ab); ohne C fällt top heraus
     let mut keep = vec![true, true, false];
-    let gone = crate::compile::close_programs(&list, &mut keep);
+    let gone = crate::compile::close_programs(&list, &mut keep, None);
     assert_eq!(gone.len(), 1);
     assert_eq!(gone[0].0, 0);
     assert!(gone[0].1.contains("C.gfx"));
@@ -720,7 +720,7 @@ fn containers() {
     let mid = compile(&CONTAINER.replace("GfxPath: 场景\\水\\B.gfx", "GfxPath: 场景\\C.gfx").replace("GfxPath: 场景\\C.gfx\nLoopFlag: 0", "GfxPath: \nLoopFlag: 0")).program;
     let chain = [("top.gfx", &sub), ("场景\\水\\B.gfx", &mid)];
     let mut keep = vec![true, true];
-    assert_eq!(crate::compile::close_programs(&chain, &mut keep).len(), 2);
+    assert_eq!(crate::compile::close_programs(&chain, &mut keep, None).len(), 2);
 }
 
 // DummyEle: Partikel mit Dummy-Container (Kopien der Unter-GFX an den Partikeln); Dummy mit Decal bleibt Knoten
@@ -761,7 +761,15 @@ CtrlMethodCount: 0
     assert!(decal.problems.iter().any(|x| x.contains("DummyEle mit Element-Art 100")), "{:?}", decal.problems);
     // Schließen: ohne die Unter-GFX fällt die GFX heraus
     let mut keep = vec![true];
-    assert_eq!(crate::compile::close_programs(&[("a.gfx", p)], &mut keep).len(), 1);
+    assert_eq!(crate::compile::close_programs(&[("a.gfx", p)], &mut keep, None).len(), 1);
+    // S3e: gibt es die Unter-GFX in den Spieldaten gar nicht, bleibt die GFX (zeigt dort nichts wie die Knoten); gibt es sie,
+    // nur eben nicht nativ, fällt sie heraus
+    let mut keep = vec![true];
+    let known: std::collections::HashSet<u64> = [crate::pack::path_hash("a.gfx")].into_iter().collect();
+    assert!(crate::compile::close_programs(&[("a.gfx", p)], &mut keep, Some(&known)).is_empty() && keep[0]);
+    let mut keep = vec![true];
+    let known: std::collections::HashSet<u64> = [crate::pack::path_hash("a.gfx"), crate::pack::path_hash("场景/k.GFX")].into_iter().collect();
+    assert_eq!(crate::compile::close_programs(&[("a.gfx", p)], &mut keep, Some(&known)).len(), 1);
 }
 
 // Band 110: bewegt sich mit 100 (2 m/s entlang +Z), SegLife 500 ms; Pfad 110 im zweiten Keypoint
@@ -1468,4 +1476,31 @@ fn models() {
     // Pixel-Shader / FacingDir / Pfad bleiben Knoten
     assert!(!compile(&MODEL.replace("WriteZ: 1", "WriteZ: 1\nShaderFile: 溶解.sdr")).problems.is_empty());
     assert!(!compile(&MODEL.replace("WriteZ: 1", "WriteZ: 1\nFacingDir: 1")).problems.is_empty());
+}
+
+// S3e: GFX ohne Elemente (nur Kopf, z.B. 人物/技能/巨人/绝对反制子效果2.gfx) läuft nativ - zeichnet nichts, endet nicht von
+// selbst wie die Knoten-Szene
+#[test]
+fn leere_gfx() {
+    let src = "MOXTVersion: 93
+IsAngelica3: 0
+DedaultScale: 1.500000
+PlaySpeed: 1.000000
+DefaultAlpha: 1.000000
+Raytrace: 0
+FaceToViewer: 0
+FadeByDist: 0
+FadeStart: 0.000000
+FadeEnd: 0.000000
+Vec: 999999.000000, 999999.000000, 999999.000000
+Vec: -999999.000000, -999999.000000, -999999.000000
+GFXELEMENTCOUNT: 0
+";
+    let c = compile(src);
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    let p = &c.program;
+    assert!(p.decals.is_empty() && p.particles.is_empty() && p.containers.is_empty());
+    assert_eq!(p.end_ms(), f32::INFINITY);
+    assert_eq!(p.default_scale, 1.5);
+    assert_eq!(&pack::read_single(&pack::single(p)).expect("lesbar"), p);
 }
