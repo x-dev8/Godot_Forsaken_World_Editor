@@ -242,6 +242,7 @@ pub const BL_RIBBON: u32 = 3;
 pub const BL_GRID: u32 = 4;
 pub const BL_LIGHT: u32 = 5;
 pub const BL_CONTAINER: u32 = 6;
+pub const BL_LIGHTNING: u32 = 7;
 
 // BindEle (S3b, A3DGFXElement::GetCurKeyPoint): ein gebundenes Element nimmt Ort und Richtung vom aktuellen Keypoint seines
 // Ziels (Farbe, Scale, Rad_2D bleiben seine eigenen) und ist aus, solange das Ziel nicht aktiv ist. Die Bahn des Ziels: seine
@@ -466,6 +467,74 @@ impl Light {
     }
 }
 
+// Blitz 150 / 152 (S3c, A3DGFXLightning / A3DGFXLightningEx wie create_id_150.gd / create_id_152.gd auf dem Rahmen der
+// Ringe): ein zur Kamera gedrehtes Band aus Punktpaaren entlang eines zitternden Pfads - gebogen (CurveMove 110 in Keypoint 0,
+// Punkte der Kurve hier vorberechnet) oder gerade von StartPos nach EndPos (LightNum Blitze im Zickzack); alle Interval ms
+// ein neuer Pfad (Rauschen wie der Knoten-Shader). 152 gebogen: Punkte wachsen nach (isappend), der Schweif verschwindet
+// (istaildisappear, vertslife) bzw. blendet aus (tailfadeout), Band oben / mittig / unten (renderside).
+pub const LT_CURVED: u32 = 1;
+pub const LT_USE_NORMAL: u32 = 2;
+pub const LT_EXT_POS: u32 = 4; // Pos1Enable / Pos2Enable: StartPos / EndPos ohne Keypoint-Lage (wie die Knoten)
+pub const LT_RESET_LOOP: u32 = 8; // ResetLoopEnd
+pub const LT_APPEND: u32 = 16; // isappend (152)
+pub const LT_TAIL_GONE: u32 = 32; // istaildisappear (152)
+pub const LT_TAIL_FADE: u32 = 64; // tailfadeout (152)
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lightning {
+    pub kind: u32, // 150 / 152
+    pub priority: i32,
+    pub tex: i32,
+    pub flags: u32,  // EL_* (Mischen, SrcBlend ONE, endlos, Kacheln, Spiegeln, Tausch, CanDoFadeOut, ohne Dauer, Tiefentest)
+    pub lflags: u32, // LT_*
+    pub start: f32,
+    pub total: f32,
+    pub repeat: f32,
+    pub delay: f32,
+    pub tex_row: f32,
+    pub tex_col: f32,
+    pub tex_interval: f32,
+    pub speed1: f32,
+    pub speed2: f32,
+    pub seed: u32,
+    // Rauschen (APerlinNoise1D wie der Knoten-Shader angenähert): BufLen, Amplitude, WaveLen, Persistence, OctaveNum
+    pub buf_len: f32,
+    pub noise_amp: f32,
+    pub noise_wave: f32,
+    pub persistence: f32,
+    pub octaves: f32,
+    pub start_pos: [f32; 3],
+    pub end_pos: [f32; 3],
+    pub segs: u32,
+    pub light_num: u32, // gebogen: 1
+    pub wave_len: f32,  // zweites WaveLen (Wellen über die Länge)
+    pub interval: f32,  // ms, mindestens 50
+    pub width: [f32; 3], // Anfang, Ende, Mitte
+    pub alpha: [f32; 3],
+    pub amplitude: f32, // zweites Amplitude (Ausschlag)
+    pub normal: [f32; 3],
+    pub filter: u32, // 0 Dreieck, 1 Rechteck, 2 Sinus, 3 Trapez
+    pub render_side: u32,
+    pub verts_life: f32,
+    pub kp0_span: f32, // TimeSpan von Keypoint 0 (152 isappend)
+    pub curve_len: f32,
+    pub curve: Vec<[f32; 3]>, // gebogen: je Punkt 0..=Segs Ort, Richtung, Up (InitBuf)
+    pub keypoints: Vec<KeyPoint>,
+    pub bind: Option<Box<BindTrack>>, // BindEle (S3b)
+}
+
+impl Lightning {
+    pub fn has(&self, bit: u32) -> bool {
+        self.flags & bit != 0
+    }
+    pub fn lt(&self, bit: u32) -> bool {
+        self.lflags & bit != 0
+    }
+    pub fn end_ms(&self) -> f32 {
+        el_end_ms(self.flags, self.start, self.total, self.repeat, self.delay)
+    }
+}
+
 // Werte der Kopf-Schalter FadeByDist / ShakeCam (gfx_data_node.gd _read_cfg; Zeiten in s wie im Kopf)
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HeadExtra {
@@ -530,6 +599,7 @@ pub struct Program {
     pub containers: Vec<Container>, // Container 200: Kind-Instanzen (ohne Material)
     pub ribbons: Vec<Ribbon>,       // Bänder 110: Elemente nach den Ringen (Materialien)
     pub grids: Vec<Grid>,           // Gitter 210: Elemente nach den Bändern (Materialien)
+    pub lightnings: Vec<Lightning>, // Blitze 150 / 152 (S3c): Elemente nach den Gittern (Materialien)
     pub sounds: Vec<Sound>,         // Klang 170 (S3a): ohne Material
     pub head: HeadExtra,            // Werte zu HEAD_FADE / HEAD_SHAKE
 }
@@ -551,6 +621,9 @@ impl Program {
             end = end.max(d.end_ms());
         }
         for d in &self.grids {
+            end = end.max(d.end_ms());
+        }
+        for d in &self.lightnings {
             end = end.max(d.end_ms());
         }
         for d in &self.lights {
@@ -593,6 +666,11 @@ impl Program {
             }
         }
         for d in &self.grids {
+            if !d.has(EL_ENDLESS) {
+                end = end.max(d.total);
+            }
+        }
+        for d in &self.lightnings {
             if !d.has(EL_ENDLESS) {
                 end = end.max(d.total);
             }

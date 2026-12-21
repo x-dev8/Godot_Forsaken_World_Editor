@@ -27,7 +27,8 @@
 //                      125 (Format 10, S3b): im Partikel-Block Radius, AvgGenSeg, Schritte und Anzahl der Kurven-Einträge
 //                      (P_BODY), die Einträge (je 4 Wörter) hinter den Affectors. BindEle (Format 11, S3b): je gebundenem
 //                      Element ein Block der Art 2 hinter allen Elementen (zählt mit): Liste (BL_*), Platz in der Liste,
-//                      Anzahl Glieder, je Glied Bits, Zeiten 4 und die Keypoints (wie bei den Lichtern).
+//                      Anzahl Glieder, je Glied Bits, Zeiten 4 und die Keypoints (wie bei den Lichtern). Blitze 150 / 152
+//                      (Format 12, S3c): Kopf LT_HEAD, Kurvenpunkte (je 3 Wörter: Ort, Richtung, Up), dann die Keypoints.
 // Die Laufzeit liest die Datei einmal ein; open() prüft nur Kopf und Verzeichnisse (keine GFX), eine GFX wird erst beim
 // ersten Abspielen aus ihrem festen Block gelesen (program(), kein Text, keine Suche). Eine andere Formatversion lehnt
 // open() mit klarer Meldung ab (kein Umbau zur Laufzeit); eine andere Prüfsumme des Übersetzers lädt, meldet aber, dass
@@ -38,9 +39,9 @@ use std::collections::HashMap;
 use crate::program::*;
 
 pub const MAGIC: &[u8; 4] = b"FWGX";
-pub const FORMAT: u32 = 11; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
+pub const FORMAT: u32 = 12; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
                             // (G8a), 5 = Container, 6 = DummyEle, 7 = Bänder, 8 = Gitter, 9 = Klänge / Kopf-Werte (S3a),
-                            // 10 = Kurven-Partikel (S3b); nicht mehr gelesen
+                            // 10 = Kurven-Partikel (S3b), 11 = BindEle; nicht mehr gelesen
 
 pub const TEXT_PATH: u32 = 0; // Pfad eines Eintrags
 pub const TEXT_TEXTURE: u32 = 1;
@@ -72,6 +73,10 @@ const G_HEAD: usize = 18; // Gitter: Art 210, Länge, Bits, Zeichenrang, Textur,
 const C_HEAD: usize = 11; // Container: Art 200, Länge, Bits, Container-Bits, GfxPath (Text), Zeiten 4, PlaySpeed, Keypoints
 const S_HEAD: usize = 15; // Klang (S3a): Art 170, Länge, Bits, Anzahl Pfade, Zeiten 4, Lautstärke 2, Tonhöhe 2, Abstand 2,
                           // Keypoints; danach die Pfade (je ein Text), dann die Keypoints
+const LT_HEAD: usize = 47; // Blitz (S3c): Art, Länge, Bits, Zeichenrang, Textur, Blitz-Bits, Zeiten 4, Bildfolge 3, TexSpeed 2,
+                           // Zufall, Segs, LightNum, Filter, renderside, Rauschen 5, StartPos 3, EndPos 3, WaveLen, Interval,
+                           // Breite 3, Alpha 3, Amplitude, Normal 3, vertslife, TimeSpan Keypoint 0, Kurvenlänge, Anzahl
+                           // Kurven-Einträge
 const HX_WORDS: usize = 15; // Kopf-Werte: Art 1, Länge, Fade 2, Wackeln (Richtung, Zeiten 2, Amplitude, WaveLen, Persistence,
                             // Oktaven, Periode, nach Abstand, Abschwächung, Dämpfung)
 
@@ -382,6 +387,43 @@ fn write_grid(w: &mut W, p: &Program, d: &Grid, strings: &mut Strings) {
     w.set_u(start + 4, words as u32);
 }
 
+fn write_lightning(w: &mut W, p: &Program, d: &Lightning, strings: &mut Strings) {
+    let start = w.0.len();
+    let tex = if d.tex >= 0 {
+        p.textures.get(d.tex as usize).map(|t| strings.add(t, TEXT_TEXTURE) as i32).unwrap_or(-1)
+    } else {
+        -1
+    };
+    w.u(d.kind);
+    w.u(0); // Länge, unten gesetzt
+    w.u(d.flags);
+    w.i(d.priority);
+    w.i(tex);
+    w.u(d.lflags);
+    w.fs(&[d.start, d.total, d.repeat, d.delay, d.tex_row, d.tex_col, d.tex_interval, d.speed1, d.speed2]);
+    w.u(d.seed);
+    w.u(d.segs);
+    w.u(d.light_num);
+    w.u(d.filter);
+    w.u(d.render_side);
+    w.fs(&[d.buf_len, d.noise_amp, d.noise_wave, d.persistence, d.octaves]);
+    w.fs(&d.start_pos);
+    w.fs(&d.end_pos);
+    w.fs(&[d.wave_len, d.interval]);
+    w.fs(&d.width);
+    w.fs(&d.alpha);
+    w.f(d.amplitude);
+    w.fs(&d.normal);
+    w.fs(&[d.verts_life, d.kp0_span, d.curve_len]);
+    w.u(d.curve.len() as u32);
+    for v in &d.curve {
+        w.fs(v);
+    }
+    write_keypoints(w, &d.keypoints);
+    let words = (w.0.len() - start) / 4;
+    w.set_u(start + 4, words as u32);
+}
+
 // Gebundene Elemente (Liste, Platz, Bahn) in der Reihenfolge der Listen
 fn binds_of(p: &Program) -> Vec<(u32, usize, &BindTrack)> {
     fn add<'a>(v: &mut Vec<(u32, usize, &'a BindTrack)>, list: u32, b: Vec<Option<&'a BindTrack>>) {
@@ -399,6 +441,7 @@ fn binds_of(p: &Program) -> Vec<(u32, usize, &BindTrack)> {
     add(&mut v, BL_GRID, p.grids.iter().map(|d| d.bind.as_deref()).collect());
     add(&mut v, BL_LIGHT, p.lights.iter().map(|d| d.bind.as_deref()).collect());
     add(&mut v, BL_CONTAINER, p.containers.iter().map(|d| d.bind.as_deref()).collect());
+    add(&mut v, BL_LIGHTNING, p.lightnings.iter().map(|d| d.bind.as_deref()).collect());
     v
 }
 
@@ -423,7 +466,7 @@ fn write_bind(w: &mut W, list: u32, index: usize, t: &BindTrack) {
 fn write_gfx(w: &mut W, p: &Program, strings: &mut Strings) {
     let binds = binds_of(p);
     w.u((p.decals.len() + p.particles.len() + p.rings.len() + p.lights.len() + p.containers.len() + p.ribbons.len()
-        + p.grids.len() + p.sounds.len() + needs_head_block(p) as usize + binds.len()) as u32);
+        + p.grids.len() + p.lightnings.len() + p.sounds.len() + needs_head_block(p) as usize + binds.len()) as u32);
     w.u(p.head_flags);
     w.fs(&[p.global_loop, p.play_speed, p.default_alpha, p.default_scale, p.length_ms(), 0.0]);
     if needs_head_block(p) {
@@ -471,6 +514,9 @@ fn write_gfx(w: &mut W, p: &Program, strings: &mut Strings) {
     }
     for d in &p.grids {
         write_grid(w, p, d, strings);
+    }
+    for d in &p.lightnings {
+        write_lightning(w, p, d, strings);
     }
     for d in &p.lights {
         write_light(w, d);
@@ -749,6 +795,11 @@ impl Pack {
                 p.ribbons.push(d);
                 continue;
             }
+            if kind == 150 || kind == 152 {
+                let d = self.read_lightning(&mut r, kind, words, &mut p, &mut local)?;
+                p.lightnings.push(d);
+                continue;
+            }
             if kind == 210 {
                 let d = self.read_grid(&mut r, words, &mut p, &mut local)?;
                 p.grids.push(d);
@@ -815,6 +866,7 @@ impl Pack {
                 BL_GRID => p.grids.get_mut(i).map(|d| &mut d.bind),
                 BL_LIGHT => p.lights.get_mut(i).map(|d| &mut d.bind),
                 BL_CONTAINER => p.containers.get_mut(i).map(|d| &mut d.bind),
+                BL_LIGHTNING => p.lightnings.get_mut(i).map(|d| &mut d.bind),
                 _ => None,
             };
             match slot {
@@ -1048,6 +1100,64 @@ impl Pack {
         }
         for _ in 0..nk * n {
             d.keys.push(r.fa()?);
+        }
+        d.keypoints = read_keypoints(r, words, head)?;
+        Ok(d)
+    }
+
+    fn read_lightning(&self, r: &mut R, kind: u32, words: usize, p: &mut Program, local: &mut HashMap<i32, i32>)
+        -> Result<Lightning, String> {
+        if words < LT_HEAD + 1 {
+            return Err("Blitz-Block zu kurz".to_string());
+        }
+        let mut d = Lightning { kind, flags: r.u()?, priority: r.i()?, ..Default::default() };
+        let tex = r.i()?;
+        d.tex = self.texture_of(tex, p, local)?;
+        d.lflags = r.u()?;
+        let v: [f32; 9] = r.fa()?;
+        d.start = v[0];
+        d.total = v[1];
+        d.repeat = v[2];
+        d.delay = v[3];
+        d.tex_row = v[4];
+        d.tex_col = v[5];
+        d.tex_interval = v[6];
+        d.speed1 = v[7];
+        d.speed2 = v[8];
+        d.seed = r.u()?;
+        d.segs = r.u()?;
+        d.light_num = r.u()?;
+        d.filter = r.u()?;
+        d.render_side = r.u()?;
+        let nz: [f32; 5] = r.fa()?;
+        d.buf_len = nz[0];
+        d.noise_amp = nz[1];
+        d.noise_wave = nz[2];
+        d.persistence = nz[3];
+        d.octaves = nz[4];
+        d.start_pos = r.fa()?;
+        d.end_pos = r.fa()?;
+        let wi: [f32; 2] = r.fa()?;
+        d.wave_len = wi[0];
+        d.interval = wi[1];
+        d.width = r.fa()?;
+        d.alpha = r.fa()?;
+        d.amplitude = r.f()?;
+        d.normal = r.fa()?;
+        let t: [f32; 3] = r.fa()?;
+        d.verts_life = t[0];
+        d.kp0_span = t[1];
+        d.curve_len = t[2];
+        let nc = r.u()? as usize;
+        if d.segs > 4096 || d.light_num > 4096 || nc > 3 * 4097 {
+            return Err(format!("Blitz mit {} Segmenten / {} Blitzen / {} Kurven-Einträgen", d.segs, d.light_num, nc));
+        }
+        let head = LT_HEAD + nc * 3 + 1;
+        if head > words {
+            return Err("Blitz-Block hat eine falsche Länge".to_string());
+        }
+        for _ in 0..nc {
+            d.curve.push(r.fa()?);
         }
         d.keypoints = read_keypoints(r, words, head)?;
         Ok(d)

@@ -187,6 +187,13 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
             }
             continue;
         }
+        if e.id == 150 || e.id == 152 {
+            if let Some(l) = compile_lightning(e, idx, &mut p, &label, &mut problems, &mut notes, &gfx.header) {
+                p.lightnings.push(l);
+                owners.push((idx, BL_LIGHTNING, p.lightnings.len() - 1));
+            }
+            continue;
+        }
         if e.id == 110 {
             if let Some(r) = compile_ribbon(e, idx, &mut p, &label, &mut problems, &mut notes, &gfx.header) {
                 p.ribbons.push(r);
@@ -244,6 +251,7 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
             BL_RIBBON => p.ribbons[li].bind = b,
             BL_GRID => p.grids[li].bind = b,
             BL_LIGHT => p.lights[li].bind = b,
+            BL_LIGHTNING => p.lightnings[li].bind = b,
             _ => p.containers[li].bind = b,
         }
     }
@@ -286,6 +294,9 @@ fn canonical_textures(p: &mut Program) {
         take(&mut d.tex, &mut out);
     }
     for d in p.grids.iter_mut() {
+        take(&mut d.tex, &mut out);
+    }
+    for d in p.lightnings.iter_mut() {
         take(&mut d.tex, &mut out);
     }
     p.textures = out;
@@ -1117,6 +1128,194 @@ fn compile_ring(e: &Element, idx: usize, p: &mut Program, label: &str, problems:
     })
 }
 
+// ---------------------------------------------------------------------------------------------------------------- Blitze
+
+// Blitz 150 / 152 (S3c) wie create_id_150.gd / create_id_152.gd auf dem Rahmen der Ringe (compile_ring): Parameter in der
+// Reihenfolge der Datei (Width / Alpha je dreimal: Anfang, Ende, Mitte; Amplitude / WaveLen je zweimal: Rauschen, Blitz),
+// Kurve aus der CurveMove 110 in Keypoint 0 wie _curve_points (GetInterpPoint(i / Segs), Richtung, CalcVertVec)
+#[allow(clippy::too_many_arguments)]
+fn compile_lightning(e: &Element, idx: usize, p: &mut Program, label: &str, problems: &mut Vec<String>,
+    notes: &mut Vec<String>, head: &Block) -> Option<Lightning> {
+    let d0 = &e.data;
+    let n_before = problems.len();
+    let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
+    if d0.get("ShaderFile").map(|v| !v.is_empty()).unwrap_or(false) || !e.ps_consts.is_empty() {
+        problems.push(format!("{}: Pixel-Shader (ShaderFile / PSConst) noch nicht nativ", label));
+    }
+    if !e.loose_ctrls.is_empty() || !e.affectors.is_empty() {
+        problems.push(format!("{}: Affektoren / CtrlMethods ohne Keypoint noch nicht nativ", label));
+    }
+    if truthy("Warp") {
+        problems.push(format!("{}: Warp am Blitz noch nicht nativ", label));
+    }
+    if e.keypoints.iter().skip(1).any(|k| k.ctrls.iter().any(|c| c.ctype == 110)) {
+        problems.push(format!("{}: CtrlType 110 (Pfad) außerhalb von Keypoint 0 noch nicht nativ", label));
+    }
+    if truthy("WaveMoving") || d0.has("DestNum") || d0.has("Deviation") {
+        problems.push(format!("{}: WaveMoving / Amplituden-Kurve / Deviation am Blitz noch nicht nativ", label));
+    }
+    if problems.len() > n_before {
+        return None;
+    }
+    if truthy("IsDummy") {
+        notes.push(format!("{}: IsDummy - nicht gezeichnet", label));
+        return None;
+    }
+    if e.keypoints.is_empty() {
+        notes.push(format!("{}: Blitz ohne Keypoints - nicht gezeichnet", label));
+        return None;
+    }
+    let (start, total0, endless) = element_times(e);
+    let total = if total0 <= start && !endless { start + 3000.0 } else { total0 };
+    let dest = d0.get("DestBlend").unwrap_or("");
+    let blend_add = dest == "2" || dest == "4";
+    let src_one = d0.get("SrcBlend").unwrap_or("5").trim() == "2";
+    let layer = d0.get("RenderLayer").map(|v| text::to_int(v) as i32).unwrap_or(0);
+    let rank = LAYER_RANK.iter().find(|(l, _)| *l == layer).map(|(_, r)| *r).unwrap_or(0);
+    let priority = (rank * ORDER_STEP + (idx as i32).clamp(0, ORDER_STEP - 1)).clamp(PRIORITY_MIN + 1, PRIORITY_MAX);
+    let tex = match d0.get("TexFile") {
+        Some(t) if !t.is_empty() => {
+            let t = t.to_string();
+            match p.textures.iter().position(|x| *x == t) {
+                Some(i) => i as i32,
+                None => {
+                    p.textures.push(t);
+                    (p.textures.len() - 1) as i32
+                }
+            }
+        }
+        _ => -1,
+    };
+    let z_on = d0.get("ZEnable").map(text::to_bool).unwrap_or(true) && !head.get("2DRender").map(text::to_bool).unwrap_or(false);
+    let nf = |k: &str, n: usize, def: f32| d0.nth(k, n).map(text::to_float).unwrap_or(def);
+    let segs = d0.get("Segs").map(text::to_int).unwrap_or(0).max(0) as u32;
+    let mut light_num = d0.get("LightNum").map(text::to_int).unwrap_or(0).max(0) as u32;
+    // InitBuf: CurveMove im Keypoint 0 -> gebogen mit genau einem Blitz
+    let curve_ctrl = e.keypoints[0].ctrls.iter().find(|c| c.ctype == 110);
+    if curve_ctrl.is_some() {
+        light_num = 1;
+    }
+    let mut l = Lightning {
+        kind: e.id as u32,
+        priority,
+        tex,
+        flags: bit(blend_add, EL_BLEND_ADD)
+            | bit(src_one, EL_SRC_ONE)
+            | bit(endless, EL_ENDLESS)
+            | bit(truthy("TileMode"), EL_TILE)
+            | bit(truthy("UReverse"), EL_U_REV)
+            | bit(truthy("VReverse"), EL_V_REV)
+            | bit(truthy("UVExchg"), EL_UV_EXCHG)
+            | bit(d0.has("CanDoFadeOut") && !truthy("CanDoFadeOut"), EL_NO_FADE)
+            | bit(total0 <= start && !endless, EL_ZERO_SPAN)
+            | bit(!z_on, EL_NO_ZTEST),
+        lflags: bit(curve_ctrl.is_some(), LT_CURVED)
+            | bit(truthy("UseNormal"), LT_USE_NORMAL)
+            | bit(truthy("Pos1Enable") || truthy("Pos2Enable"), LT_EXT_POS)
+            | bit(truthy("ResetLoopEnd"), LT_RESET_LOOP)
+            | bit(d0.get("isappend").map(text::to_bool).unwrap_or(true), LT_APPEND)
+            | bit(d0.get("istaildisappear").map(text::to_bool).unwrap_or(true), LT_TAIL_GONE)
+            | bit(truthy("tailfadeout"), LT_TAIL_FADE),
+        start,
+        total,
+        repeat: d0.get("RepeatCount").map(|v| text::to_int(v) as f32).unwrap_or(1.0),
+        delay: d0.get("RepeatDelay").map(|v| text::to_int(v) as f32).unwrap_or(0.0),
+        tex_row: d0.get("TexRow").map(|v| text::to_int(v) as f32).unwrap_or(1.0),
+        tex_col: d0.get("TexCol").map(|v| text::to_int(v) as f32).unwrap_or(1.0),
+        tex_interval: d0.get("TexInterval").map(|v| text::to_int(v) as f32).unwrap_or(50.0),
+        speed1: d0.nth("TexSpeed", 0).map(text::to_float).unwrap_or(0.0),
+        speed2: d0.nth("TexSpeed", 1).map(text::to_float).unwrap_or(0.0),
+        seed: godot_hash(&format!("Element_{}_0_ID_{}", idx + 1, e.id)) & 0xFFFF,
+        buf_len: d0.get("BufLen").map(|v| text::to_int(v) as f32).unwrap_or(256.0),
+        noise_amp: nf("Amplitude", 0, 1.0),
+        noise_wave: nf("WaveLen", 0, 1.0),
+        persistence: f(d0, "Persistence", 0.5),
+        octaves: d0.get("OctaveNum").map(|v| text::to_int(v) as f32).unwrap_or(1.0),
+        start_pos: d0.get("StartPos").map(text::to_vec::<3>).unwrap_or([0.0; 3]),
+        end_pos: d0.get("EndPos").map(text::to_vec::<3>).unwrap_or([0.0; 3]),
+        segs,
+        light_num,
+        wave_len: nf("WaveLen", 1, 1.0),
+        interval: d0.get("Interval").map(|v| text::to_int(v) as f32).unwrap_or(100.0),
+        amplitude: nf("Amplitude", 1, 0.0),
+        normal: d0.get("Normal").map(text::to_vec::<3>).unwrap_or([0.0; 3]),
+        filter: d0.get("Filter").map(|v| text::to_int(v).max(0) as u32).unwrap_or(1),
+        render_side: d0.get("renderside").map(|v| text::to_int(v).max(0) as u32).unwrap_or(0),
+        verts_life: d0.get("vertslife").map(|v| text::to_int(v) as f32).unwrap_or(1000.0),
+        kp0_span: e.keypoints[0].data.get("TimeSpan").map(text::to_float).unwrap_or(0.0),
+        keypoints: keypoints_of(e),
+        ..Default::default()
+    };
+    // Breite / Alpha: Anfang, Ende (ohne Zeile = Anfang), Mitte (ohne Zeile = Mittel)
+    let w0 = nf("Width", 0, 0.0);
+    let w1 = nf("Width", 1, w0);
+    let a0 = nf("Alpha", 0, 1.0);
+    let a1 = nf("Alpha", 1, a0);
+    l.width = [w0, w1, nf("Width", 2, (w0 + w1) * 0.5)];
+    l.alpha = [a0, a1, nf("Alpha", 2, (a0 + a1) * 0.5)];
+    if !(segs >= 2 && light_num >= 1) {
+        notes.push(format!("{}: Blitz mit Segs {} / LightNum {} - InitBuf schlägt fehl, nicht gezeichnet", label, segs, light_num));
+        return None;
+    }
+    if let Some(c) = curve_ctrl {
+        let count = c.data.get("Count").map(|v| text::to_int(v).max(0) as usize).unwrap_or(0);
+        let verts: Vec<[f32; 3]> = (0..count).map(|j| c.data.nth("Pos", j).map(text::to_vec::<3>).unwrap_or([0.0; 3])).collect();
+        let path = gen_path_len(&verts);
+        if path.is_none() {
+            notes.push(format!("{}: Blitz-Kurve mit weniger als 3 Punkten - alle Punkte am Ursprung", label));
+        }
+        let n = segs as usize;
+        let mut pos: Vec<[f32; 3]> = Vec::with_capacity(n + 1);
+        for i in 0..=n {
+            pos.push(match &path {
+                None => [0.0; 3],
+                Some((pts, ratios, _, _)) => interp_point(pts, ratios, i as f64 / n as f64),
+            });
+        }
+        let norm = |v: [f32; 3]| {
+            let l2 = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+            if l2 == 0.0 {
+                [0.0; 3]
+            } else {
+                let len = l2.sqrt();
+                [v[0] / len, v[1] / len, v[2] / len]
+            }
+        };
+        let mut dirs: Vec<[f32; 3]> = Vec::with_capacity(n + 1);
+        for i in 1..=n {
+            dirs.push(norm([pos[i][0] - pos[i - 1][0], pos[i][1] - pos[i - 1][1], pos[i][2] - pos[i - 1][2]]));
+        }
+        dirs.push(dirs[n - 1]);
+        for i in 0..=n {
+            let d = dirs[i];
+            let v = if d[1].abs() > 0.999 { [0.0, d[2], -d[1]] } else { [d[2], 0.0, -d[0]] }; // d x RIGHT / UP x d
+            l.curve.push(pos[i]);
+            l.curve.push(d);
+            l.curve.push(norm(v));
+        }
+        l.curve_len = path.map(|x| x.3).unwrap_or(0.0);
+    }
+    Some(l)
+}
+
+// CurvePath.interp_point: Abschnitt zum Anteil ratio (f64 wie GDScript), Ort linear (Vector3.lerp in f32)
+fn interp_point(points: &[[f32; 3]], ratios: &[f32], ratio: f64) -> [f32; 3] {
+    let n = points.len();
+    let mut cur = 0;
+    while cur + 1 < n {
+        if ratio <= ratios[cur + 1] as f64 {
+            break;
+        }
+        cur += 1;
+    }
+    if cur + 1 >= n {
+        return points[n - 1];
+    }
+    let f = ((ratio - ratios[cur] as f64) / (ratios[cur + 1] as f64 - ratios[cur] as f64).max(0.000001)) as f32;
+    let (a, b) = (points[cur], points[cur + 1]);
+    [a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1]), a[2] + f * (b[2] - a[2])]
+}
+
 // ---------------------------------------------------------------------------------------------------------------- Gitter
 
 const GRID_MAX_POINTS: usize = 4096;
@@ -1664,6 +1863,11 @@ fn compile_curve_emitter(e: &Element, d: &mut Particle, label: &str, notes: &mut
 // A3DGFXCtrlCurveMove::GenPath wie gfx_curve_path.gd gen_path (Vector3 in f32): Bezier-Kontrollpunkte mit Tangente
 // (P[i+1] - P[i-1]) / 6, je Abschnitt CURVE_DIV Zwischenpunkte, Anteil der Bogenlänge, normierte Abschnitts-Richtung
 pub fn gen_path(verts: &[[f32; 3]]) -> Option<(Vec<[f32; 3]>, Vec<f32>, Vec<[f32; 3]>)> {
+    gen_path_len(verts).map(|(p, r, d, _)| (p, r, d))
+}
+
+// dasselbe samt Gesamtlänge (total_len)
+pub fn gen_path_len(verts: &[[f32; 3]]) -> Option<(Vec<[f32; 3]>, Vec<f32>, Vec<[f32; 3]>, f32)> {
     let n = verts.len();
     if n < 3 {
         return None;
@@ -1717,7 +1921,7 @@ pub fn gen_path(verts: &[[f32; 3]]) -> Option<(Vec<[f32; 3]>, Vec<f32>, Vec<[f32
             *r /= total;
         }
     }
-    Some((points, ratios, dirs))
+    Some((points, ratios, dirs, total))
 }
 
 // IsAvgGenSeq: wie viele Schritte 0, 1/S, 2/S ... (f32) bis über 1 -> Zykluslänge (create_id_125.gd _avg_step_count)
