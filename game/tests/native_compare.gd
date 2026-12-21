@@ -21,6 +21,7 @@ extends SceneTree
 # Warp (G8a): WARP_GFX vor einem Schachbrett, verglichen wird je Bild |Bild - Hintergrund allein|.
 # Container 200 und DummyEle (CONTAINER_LIST): Knoten-GFX wie der Importer gegen den Manager mit allen Unter-GFX im Paket
 # (Grenzen wie Knoten <-> Abspieler); die Kamera umfasst die Kind-Instanzen mit der gelernten Reichweite ihrer Vorlagen.
+# BindEle (BIND_LIST, S3b): Abspieler gegen Manager; die Knoten ohne BindEle nur zur Auskunft.
 # Ende: "NATIV-BILDVERGLEICH OK" (Exit 0) oder "NATIV-BILDVERGLEICH FEHLER".
 # ====================================================
 
@@ -102,6 +103,18 @@ const CONTAINER_LIST = [
 	"怪物/怪物身上效果/npc精灵新手村祭祀师.gfx", # NPC in Port Kalaires
 	"怪物/通用/睡觉z.gfx", # Schlaf-Zs
 ]
+# BindEle (S3b): nativ wie das Original (Ort und Richtung vom Ziel), die Knoten kennen es nicht - verglichen wird nur der
+# Abspieler (Prozessor) mit dem Effekt-Manager (Partikel auf der Grafikkarte, ungebundene aus der Tabelle bind.rs emit_table);
+# gegen die Knoten nur zur Auskunft. Nummern nach GFX_LIST und CONTAINER_LIST.
+const BIND_LIST = [
+	"人物/技能/法师/落雷术吟唱手上火球效果.gfx", # Bänder an Bändern, ungebundene Partikel und Licht an einem Band
+	"人物/技能/法师/法师_神罚手上.gfx", # Bänder an einem Zylinder-Emitter (124)
+	"人物/技能/战士/闪电剑剑身效果.gfx", # Decals an einem Decal
+	"人物/技能/狼人/狼人神迹_子效果_神.gfx", # ungebundene Punkt-Partikel (120) an einem Band
+	"人物/飞行/极限狙击飞弹.gfx", # Decal und gebundene / ungebundene Partikel an einem Ellipsoid-Emitter
+	"策划联入/眩晕.gfx", # Betäubung: Bänder an Decals und an einem Emitter, ungebundene Partikel an einem Decal
+	"人物/击中/德古拉之触_击中_魔版.gfx", # ungebundene Zylinder-Partikel an Zylinder-Emittern
+]
 const FRACTIONS = [0.02, 0.15, 0.3, 0.5, 0.7, 0.9]
 const FLOOR = 3 # 0-255: dunkler gilt als Hintergrund
 const BIG = 24 # 0-255: "große" Abweichung
@@ -166,6 +179,11 @@ func _run() -> void:
 		if only >= 0 and GFX_LIST.size() + j != only:
 			continue
 		await _compare_container(GFX_LIST.size() + j, CONTAINER_LIST[j])
+	for j in BIND_LIST.size():
+		var n = GFX_LIST.size() + CONTAINER_LIST.size() + j
+		if only >= 0 and n != only:
+			continue
+		await _compare(n, BIND_LIST[j], true)
 	if bench:
 		await _bench(GFX_LIST[BENCH_GFX])
 	await _finish()
@@ -240,7 +258,7 @@ func _frame_camera(native: Node3D, length: float) -> void:
 	cam.position = c + Vector3(0.0, 0.35, 1.0).normalized() * dist
 	cam.look_at(c)
 
-func _compare(idx: int, path: String) -> void:
+func _compare(idx: int, path: String, bound := false) -> void:
 	var src = _source(path)
 	var c = FwGfx.compile_text(src[0])
 	if not c["ok"]:
@@ -286,6 +304,7 @@ func _compare(idx: int, path: String) -> void:
 	var worst_mean = 0.0
 	var worst_share = 0.0
 	var pixels = 0
+	var native_pixels = 0
 	var mgr_mean = 0.0 if h >= 0 else INF
 	var direct = path in CPU_UNSTABLE and h >= 0 and bool(mgr.gpu_particles) # Knoten gegen Manager statt gegen den Abspieler
 	for f in FRACTIONS:
@@ -325,18 +344,23 @@ func _compare(idx: int, path: String) -> void:
 		worst_mean = maxf(worst_mean, d[0])
 		worst_share = maxf(worst_share, d[1])
 		pixels += int(d[3])
+		native_pixels += int(ClassDB.class_call_static("FwGfxRuntime", "image_diff", b.get_data(), b.get_data(), FLOOR, BIG)[3])
 		if shots != "":
 			var stem = shots.path_join("%s_%02d_%03d" % [tag, idx, int(f * 100)])
 			a.save_png(stem + "_knoten.png")
 			b.save_png(stem + "_nativ.png")
 			if m_shot != null:
 				m_shot.save_png(stem + "_manager.png")
-		if d[0] > MAX_MEAN or d[1] > MAX_SHARE:
+		if (d[0] > MAX_MEAN or d[1] > MAX_SHARE) and not bound:
 			print("    t = %.0f ms: Mittel %.2f, große Abweichung %.1f %%, größte %d, Effekt-Pixel %d" % [t, d[0], d[1] * 100.0, int(d[2]), int(d[3])])
-	_check("%d %s (%d Elemente, %.0f ms%s%s): Abweichung Mittel bis %.2f, groß bis %.2f %%, Effekt-Pixel %d" % [idx, path,
-		native.element_count(), length, ", ohne Rauschen" if src[1] else "", ", gegen den Manager" if direct else "", worst_mean,
-		worst_share * 100.0, pixels],
-		worst_mean <= MAX_MEAN and worst_share <= MAX_SHARE and pixels > 0)
+	if bound:
+		_check("%d %s (%d Elemente, %.0f ms, BindEle wie das Original): nativ sichtbar (%d Effekt-Pixel), zu den Knoten ohne BindEle Mittel %.2f" % [
+			idx, path, native.element_count(), length, native_pixels, worst_mean], native_pixels > 0)
+	else:
+		_check("%d %s (%d Elemente, %.0f ms%s%s): Abweichung Mittel bis %.2f, groß bis %.2f %%, Effekt-Pixel %d" % [idx, path,
+			native.element_count(), length, ", ohne Rauschen" if src[1] else "", ", gegen den Manager" if direct else "", worst_mean,
+			worst_share * 100.0, pixels],
+			worst_mean <= MAX_MEAN and worst_share <= MAX_SHARE and pixels > 0)
 	var gpu_parts = false
 	for e in native.element_count():
 		gpu_parts = gpu_parts or int(native.element_info(e).get("kind", 0)) in [120, 121, 122, 123, 124, 125]

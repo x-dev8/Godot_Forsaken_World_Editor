@@ -137,7 +137,8 @@ Aufbau
                           Knoten gegen Manager: CPU_UNSTABLE) je 6 Zeitpunkte, Rauschen mit Amplitude 0, dazu Effekt-Manager (Partikel dort
                           auf der GPU, G3: Grenze GPU_MAX_MEAN gegen den Abspieler auf dem Prozessor); 4 Container-GFX
                           (200) und 3 DummyEle-GFX nur über den Manager gegen die Knoten-GFX (Unter-GFX als Kind-Instanzen)
-                          = Abspieler; --bench: 300 Kopien (gebündelt gezeichnet = 300 Abspieler, C3)
+                          = Abspieler; 7 BindEle-GFX (S3b, nativ wie das Original) nur Abspieler gegen Manager, die Knoten
+                          ohne BindEle zur Auskunft; --bench: 300 Kopien (gebündelt gezeichnet = 300 Abspieler, C3)
                           (Knoten, Abspieler, Manager), Bildzeit und Anlegen; in run_all
                           als "nativbild" (nur mit Fenster: --full oder --variant=)
   tests/fx_bench.gd       Effekt-Prüfstand (Performance-Fahrplan-2 P8, kein Teil von run_all): Magier Stufe 80 bei den Wildschweinen
