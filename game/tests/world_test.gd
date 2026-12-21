@@ -2895,10 +2895,11 @@ func _start_skills(w) -> void:
 	var loop = p.anim.has_animation(act) and p.anim.get_animation(act).loop_mode != Animation.LOOP_NONE
 	var events = p.model.get_meta("action_events", {}).get(act, []).map(func(e): return str(e["files"][0]).get_file())
 	await create_timer(5.0).timeout
-	var fx_mid = w.attack_fx._event_nodes.get(p.get_instance_id(), []).filter(func(n): return is_instance_valid(n)).size()
+	# Knoten oder Griffe des Effekt-Managers (回城循环.gfx läuft seit S3c nativ: Blitze)
+	var fx_mid = w.attack_fx._event_nodes.get(p.get_instance_id(), []).filter(func(n): return _event_live(w, n, false)).size()
 	await _until(func(): return w.casting.is_empty(), 13.0)
 	await _physics(5)
-	var fx_after = w.attack_fx._event_nodes.get(p.get_instance_id(), []).filter(func(n): return is_instance_valid(n) and not n.is_queued_for_deletion()).size()
+	var fx_after = w.attack_fx._event_nodes.get(p.get_instance_id(), []).filter(func(n): return _event_live(w, n, true)).size()
 	var town = Vector3(-151.0, 102.0, 42.0)
 	var dist = Vector2(p.global_position.x - town.x, p.global_position.z - town.z).length()
 	_corrections = corrections # das Portal versetzt per pos_correct (erwartet)
@@ -2907,6 +2908,14 @@ func _start_skills(w) -> void:
 	_check("Stadtportal-GFX: %s, nach 5 s noch %d laufend, am Ende %d" % [str(events), fx_mid, fx_after],
 		events.has("回城循环.gfx") and fx_mid > 0 and fx_after == 0)
 	await _shot("22_portal")
+
+# Aktions-Ereignis läuft noch: Knoten (gültig, ohne ending: nicht zum Löschen vorgemerkt) oder Griff des Effekt-Managers
+# (ohne ending: blendet nicht aus)
+func _event_live(w, n, ending: bool) -> bool:
+	if typeof(n) == TYPE_INT:
+		var fx = w.attack_fx.fx
+		return fx != null and fx.alive(n) and not (ending and fx.is_fading(n))
+	return is_instance_valid(n) and not (ending and n.is_queued_for_deletion())
 
 # Treffer sichtbar: Leben im Ziel-Fenster gesunken (bzw. verfehlt); zählt nebenbei die meisten schwebenden Zahlen
 func _hit_shown(w, seen: Array, bar, first_hit: Dictionary) -> bool:

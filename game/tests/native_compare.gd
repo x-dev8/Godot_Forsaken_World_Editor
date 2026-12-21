@@ -82,11 +82,24 @@ const GFX_LIST = [
 	"怪物/技能/毁灭战神_技能攻击4_刀光02.gfx", # Radius, zufällige Stufen (IsAvgGen ohne Seq)
 	"怪物/技能/npc露西技能攻击1_刀光.gfx", # Radius auf der Oberfläche (IsSurface)
 	"人物/技能/刺客/刺客_终结技_二段刀光火.gfx", # ungebunden (IsBind 0)
+	# Blitze 150 / 152 (S3c), ohne Ausschlag (Rauschen ist Zufall)
+	"人物/技能/战士/斩击_攻击子效果01_魔版.gfx", # 152 gebogen, Band nach oben (renderside 1), Normal
+	"人物/技能/战士/战士_拦截_地面.gfx", # 4 x 152 nachwachsend, Schweif blendet aus, Normal, Tausch
+	"人物/技能/法师/落雷术呤唱手上雷电子效果.gfx", # 150 gebogen, Bildfolge, V spiegeln, Tausch
+	"怪物/怪物身上效果/宠物_漂浮鬼身体连接闪电.gfx", # 150 gerade, Pos1Enable, 5 Blitze im Zickzack, Bildfolge (LTN_END_POS)
+	"怪物/技能/npc兽人卫兵2刀光.gfx", # 4 x 152 nachwachsend, Band nach unten (renderside 2), Kacheln, Bildfolge
+	"人物/技能/战士/雷霆一击_电弧.gfx", # 3 x 150 gerade in der Keypoint-Lage, Kacheln
+	"人物/技能/战士/战士_乱舞武器gfx.gfx", # 8 x 150 gerade in der Keypoint-Lage, Bildfolge / Kacheln
+	"人物/武器效果/重甲战士_拦截刀光.gfx", # 152 nachwachsend, Kacheln, U spiegeln, Bildfolge, Schweif
+	"人物/技能/血袭者/聚影斩_闪电.gfx", # 4 x 152 nachwachsend mit ResetLoopEnd
 ]
 # Prozessor-Weg (Abspieler) nicht vergleichbar: 3D-Streifen entlang der Flugrichtung (Facing) mit Tempo 0 - die Richtung kommt aus
 # einem winzigen Ortsunterschied in 20 ms und kippt mit Rundungsunterschieden zwischen Prozessor und Grafikkarte. Hier vergleicht
 # der Test die Knoten direkt mit dem Effekt-Manager (beide rechnen die Partikel auf der Grafikkarte gleich).
 const CPU_UNSTABLE = ["怪物/技能/毁灭战神_技能攻击4_刀光02.gfx"]
+# Gerade Blitze mit Pos1Enable / Pos2Enable: Anfang und Ende setzt das Spiel (in der Datei beide 0 - nichts zu sehen); für
+# den Vergleich ein Ende 2 m darüber in den Text
+const LTN_END_POS = ["怪物/怪物身上效果/宠物_漂浮鬼身体连接闪电.gfx"]
 # Waffen-Spuren ohne eigene Bewegung (z.B. 狼人刺客_轨迹) zeigen erst mit bewegter Waffe etwas (Lage-Geschichte) - hier nicht
 const WARP_GFX = ["场景/神魔场景特效/苏科莱斯海港路灯.gfx", "场景/火/篝火.gfx", "场景/烟雾/烟.gfx",
 	"怪物/怪物身上效果/黑灵翅膀流光.gfx", "人物/击中/神版断罪者_贪婪折磨_击中花子效果.gfx"]
@@ -230,9 +243,13 @@ func _source(path: String) -> Array:
 	if file == "":
 		return ["", false]
 	var text = "\n".join(Parser._decoder().read_lines(file))
-	var noise = text.contains("CtrlType: 107") or text.contains("CtrlType: 109")
+	var noise = text.contains("CtrlType: 107") or text.contains("CtrlType: 109") or text.contains("GFXELEMENTID: 150") \
+		or text.contains("GFXELEMENTID: 152")
 	if noise:
 		text = RegEx.create_from_string("(?m)^(\\s*Amplitude:).*$").sub(text, "$1 0.000000", true)
+	if path in LTN_END_POS:
+		text = text.replace("EndPos: 0.000000, 0.000000, 0.000000", "EndPos: 0.000000, 2.000000, 0.000000")
+		noise = true # geänderter Text: über eine Datei in user:// bauen
 	return [text, noise]
 
 # Kamera so, dass alle Ecken der GFX über ihre Laufzeit ins Bild passen
@@ -307,8 +324,11 @@ func _compare(idx: int, path: String, bound := false) -> void:
 	var native_pixels = 0
 	var mgr_mean = 0.0 if h >= 0 else INF
 	var direct = path in CPU_UNSTABLE and h >= 0 and bool(mgr.gpu_particles) # Knoten gegen Manager statt gegen den Abspieler
+	# 152: nicht genau auf einem Vielfachen der Zeit je Punkt (ganze ms) - dort rechnet die Grafikkarte der Knoten x / y knapp
+	# darunter und zeigt einen Punkt weniger als das Original (und die native Laufzeit)
+	var t_shift = 0.37 if src[0].contains("GFXELEMENTID: 152") else 0.0
 	for f in FRACTIONS:
-		var t = length * f
+		var t = length * f + t_shift
 		node.Time_Ms = t
 		node.tick(0.0)
 		native.time_ms = t
