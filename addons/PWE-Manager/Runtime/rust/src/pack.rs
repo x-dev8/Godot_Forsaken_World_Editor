@@ -817,7 +817,8 @@ impl Pack {
             let el_start = r.at;
             let kind = r.u()?;
             let words = r.u()? as usize;
-            if words < P_HEAD.min(EL_HEAD) || el_start + words * 4 > end {
+            let min_words = if kind == KIND_PS { PS_HEAD } else { P_HEAD.min(EL_HEAD) }; // Pixel-Shader ohne PSConst: 7 Wörter
+            if words < min_words || el_start + words * 4 > end {
                 return Err(format!("Element-Block mit {} Wörtern passt nicht", words));
             }
             if (120..=125).contains(&kind) {
