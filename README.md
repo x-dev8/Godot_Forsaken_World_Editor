@@ -59,7 +59,9 @@ an editor plugin that reads the original game data, plus a playable client/serve
   lack a model that can be read now are rebuilt by the next EXPORT.
 - Saving the settings in the patcher no longer drops the separate render thread for the next game start (that start ran
   at about half the frame rate).
-- Effects with a very small scale no longer stop the effect update of a whole frame. The runtime plays their sounds like the original (a random file from the effect's list, its volume
+- Effects with a very small scale no longer stop the effect update of a whole frame.
+- 103 more effects run natively: empty effect files, and container effects whose sub-effect is missing in the game data
+  (they show nothing there, like before). Among them are the hand effects while casting the mage's blizzard. The runtime plays their sounds like the original (a random file from the effect's list, its volume
   and pitch range, repeats, the position taken from the effect, silent beyond the maximum distance) and returns the
   camera exactly to its place when a shake ends or the effect is stopped.
 - Effect parts bound to another part of the same effect now follow it as in the original, e.g. the sparks around a
