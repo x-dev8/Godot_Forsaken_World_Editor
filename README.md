@@ -61,7 +61,10 @@ an editor plugin that reads the original game data, plus a playable client/serve
   at about half the frame rate).
 - Effects with a very small scale no longer stop the effect update of a whole frame.
 - 103 more effects run natively: empty effect files, and container effects whose sub-effect is missing in the game data
-  (they show nothing there, like before). Among them are the hand effects while casting the mage's blizzard. The runtime plays their sounds like the original (a random file from the effect's list, its volume
+  (they show nothing there, like before). Among them are the hand effects while casting the mage's blizzard.
+- The pixel shaders of the effects (dissolve, dissolve with edge colour, burn, flow) now run natively on decals, particles,
+  rings, ribbons, grids and lightning: 923 more effects. Lightning and grids now dissolve over their element time like
+  the original; the old node effects kept them at their first moment. The runtime plays their sounds like the original (a random file from the effect's list, its volume
   and pitch range, repeats, the position taken from the effect, silent beyond the maximum distance) and returns the
   camera exactly to its place when a shake ends or the effect is stopped.
 - Effect parts bound to another part of the same effect now follow it as in the original, e.g. the sparks around a
