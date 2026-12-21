@@ -135,6 +135,7 @@ func _run() -> void:
 		_check_s3d()
 		_check_s3e()
 		_check_s3f()
+		await _check_s3f_models()
 	Sources.release()
 	Parser.release_decoder()
 	FwGfx.release()
@@ -1076,6 +1077,83 @@ func _check_s3f() -> void:
 	_check("S3f: Pixel-Shader im Paket (Infos %s), Decal-Material Modus %d mit Muster %s, Zeit je Ecke %s; GPU-Partikel mit Zeit des Emitters %s" % [
 		str(info_ok), mode, str(tex_ok), str(code_ok), str(gpu_ok)], info_ok and mode == 2 and tex_ok and code_ok and gpu_ok)
 	grp.free()
+
+# S3f Teil 2: Pixel-Shader an Modellen 160 - Lykan-Schatten 暗伤模型4.gfx (7 Modelle: 高光, Auflösen, streamlight) zu drei
+# Zeiten: Dis_Time, Eps_C (c0..c4), Lage, Aktion und Farbe jedes Modell-Treibers unter den Haltern des Managers wie in der
+# Knoten-GFX
+func _check_s3f_models() -> void:
+	var path = "人物/技能/狼人/暗伤模型4.gfx"
+	var file = Sources.gfx_file(path)
+	if file == "":
+		_check("S3f Modelle: " + path + " fehlt in den Spieldaten", false)
+		return
+	var node: Node3D = Parser.new().build_file_node(file, "Sub_GFX")
+	var b = Builder.new()
+	b.build_elements(node)
+	b.free()
+	var built: Dictionary = ClassDB.class_call_static(CLASS, "build_pack", {path.to_lower(): "\n".join(Parser._decoder().read_lines(file))})
+	var mgr: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
+	mgr.add_pack(FwGfx.open_pack(built["data"]))
+	root.add_child(mgr)
+	mgr.set_process(false)
+	var prepared = FwGfx.prepare(mgr, path.to_lower())
+	node.Time_Manual = true
+	root.add_child(node)
+	_rebuild_drivers(node)
+	var h = mgr.play(path.to_lower(), node.transform) if prepared else -1
+	var worst = 0.0
+	var compared = 0
+	var with_ps = 0
+	for t in [400.0, 1312.5, 2100.0]:
+		node.Time_Ms = t
+		node.tick(0.0)
+		mgr.set_time(h, t)
+		mgr.advance(0.0)
+		await process_frame
+		await process_frame
+		var nd = []
+		_collect_drivers(node, nd)
+		var nat = []
+		for hn in mgr.model_nodes(h) if h >= 0 else []:
+			if hn != null and hn.driver != null:
+				nat.append(hn.driver)
+		if nd.size() != nat.size():
+			worst = INF
+			break
+		for k in nd.size():
+			var a = nd[k]
+			var c = nat[k]
+			if a.visible != (c.visible and c.get_parent().get_parent().visible) or a._dis_mats.size() != c._dis_mats.size() \
+					or a._eps_mats.size() != c._eps_mats.size():
+				worst = INF
+				continue
+			compared += 1
+			with_ps += 1 if not a._dis_mats.is_empty() or not a._eps_mats.is_empty() else 0
+			for j in a._dis_mats.size():
+				worst = maxf(worst, absf(float(a._dis_mats[j].get_shader_parameter("Dis_Time")) - float(c._dis_mats[j].get_shader_parameter("Dis_Time"))))
+			for j in a._eps_mats.size():
+				var ea: PackedVector4Array = a._eps_mats[j][0].get_shader_parameter("Eps_C")
+				var ec: PackedVector4Array = c._eps_mats[j][0].get_shader_parameter("Eps_C")
+				for q in ea.size():
+					worst = maxf(worst, (ea[q] - ec[q]).length() if q < ec.size() else INF)
+			worst = maxf(worst, a.global_transform.origin.distance_to(c.global_transform.origin))
+	_check("S3f Modelle: Lykan-Schatten vorbereitet %s, %d Modell-Zeitpunkte verglichen (%d mit Pixel-Shader), größte Abweichung Zeit / c0..c4 / Lage %.5f" % [
+		str(prepared), compared, with_ps, worst], prepared and compared == 21 and with_ps >= 12 and worst < 0.001)
+	node.queue_free()
+	mgr.release()
+	mgr.queue_free()
+
+func _rebuild_drivers(n: Node) -> void:
+	if n.has_method("rebuild_model") and n.get("Model_Resource") != null:
+		n.rebuild_model()
+	for c in n.get_children():
+		_rebuild_drivers(c)
+
+func _collect_drivers(n: Node, out: Array) -> void:
+	if n.get_script() != null and str(n.get_script().resource_path).ends_with("gfx_model_160.gd"):
+		out.append(n)
+	for c in n.get_children():
+		_collect_drivers(c, out)
 
 func _find_script(n: Node, file: String) -> Node:
 	if n.get_script() != null and str(n.get_script().resource_path).ends_with(file):

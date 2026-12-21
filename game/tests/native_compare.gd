@@ -150,6 +150,16 @@ const DISSOLVE_LIST = [
 	"怪物/技能/boss_烈焰风暴（旋风版）子效果.gfx", # Partikel 124, Auflösen
 	"人物/技能/刺客/暗影漩涡_旋转氛围.gfx", # Ringe 140, Auflösen
 ]
+# S3f Teil 2: Modelle 160 mit .sdr (Modell-Treiber der Knoten unter dem Halter, Elementzeit vom Manager) - wie MODEL_LIST mit
+# Licht; Nummern nach DISSOLVE_LIST
+const MODEL_SHADER_LIST = [
+	"怪物/技能/闪电之魂吉尔斯死亡.gfx", # Modell, Auflösen
+	"人物/技能/断罪者/断罪_恶魔低语_模型.gfx", # Modell, Fließen
+	"人物/技能/血袭者/镰鼬突袭_镰刀旋转_子效果.gfx", # Modell, 高光 (Modus 7, feste Stufen)
+	"人物/通用翅膀/通用翅膀03_4级_男_通用_翅膀变大效果.gfx", # Modelle, 高光 und fur (Modus 8)
+]
+# (Der Lykan-Schatten 暗伤模型4.gfx - 高光, Auflösen, streamlight - hat 7 halbdurchsichtige Kopien desselben Modells an einem Ort:
+# ihre Mischreihenfolge ist bei gleicher Tiefe in beiden Wegen beliebig; native_test.gd vergleicht dort die Werte je Modell.)
 const FRACTIONS = [0.02, 0.15, 0.3, 0.5, 0.7, 0.9]
 const FLOOR = 3 # 0-255: dunkler gilt als Hintergrund
 const BIG = 24 # 0-255: "große" Abweichung
@@ -229,6 +239,11 @@ func _run() -> void:
 		if only >= 0 and n != only:
 			continue
 		await _compare_container(n, DISSOLVE_LIST[j], "Pixel-Shader")
+	for j in MODEL_SHADER_LIST.size():
+		var n = GFX_LIST.size() + CONTAINER_LIST.size() + BIND_LIST.size() + MODEL_LIST.size() + DISSOLVE_LIST.size() + j
+		if only >= 0 and n != only:
+			continue
+		await _compare_container(n, MODEL_SHADER_LIST[j], "Modell")
 	if bench:
 		await _bench(GFX_LIST[BENCH_GFX])
 	await _finish()
