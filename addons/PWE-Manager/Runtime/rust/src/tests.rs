@@ -265,8 +265,8 @@ fn refuses_unsupported() {
     let warp = compile(&SAMPLE.replace("Warp: 0", "Warp: 1"));
     assert!(warp.problems.is_empty(), "{:?}", warp.problems);
     assert!(warp.program.decals.iter().any(|d| d.has(EL_WARP) && !d.has(EL_BLEND_ADD) && d.priority == -128));
-    let other = SAMPLE.replace("GFXELEMENTID: 101", "GFXELEMENTID: 150");
-    assert!(compile(&other).problems.iter().any(|p| p.contains("150")));
+    let other = SAMPLE.replace("GFXELEMENTID: 101", "GFXELEMENTID: 160");
+    assert!(compile(&other).problems.iter().any(|p| p.contains("160")));
 }
 
 #[test]
@@ -1232,4 +1232,176 @@ fn bind_ele() {
     assert!((ys.0 - 1.0).abs() < 1e-3 && (ys.1 - 1.0).abs() < 1e-3, "{:?}", ys);
     let (_n, xs, _ys) = ribbon(500.0); // Stück 0 - 500 ms, davon 0 - 200 ms ohne Ziel (zusammengefallen)
     assert!((xs.0 + 0.5).abs() < 0.03 && (xs.1 - 1.1).abs() < 0.03, "{:?}", xs);
+}
+
+// Blitze (S3c): 152 gebogen (Kurve in Keypoint 0, nachwachsend mit Schweif), 150 gerade mit zwei Blitzen im Zickzack
+const LIGHTNING: &str = "MOXTVersion: 60
+DedaultScale: 1.000000
+PlaySpeed: 1.000000
+DefaultAlpha: 1.000000
+GFXELEMENTCOUNT: 2
+GFXELEMENTID: 152
+Name: Bogen
+SrcBlend: 5
+DestBlend: 2
+RepeatCount: 1
+RepeatDelay: 0
+TexFile: 闪电\\Lightning1.dds
+ZEnable: 1
+TexRow: 1
+TexCol: 1
+TexInterval: 50
+Warp: 0
+TileMode: 0
+TexSpeed: 0.000000
+TexSpeed: 0.000000
+UReverse: 0
+VReverse: 0
+UVExchg: 1
+ResetLoopEnd: 1
+ShaderFile: 
+CanDoFadeOut: 1
+BufLen: 256
+Amplitude: 2.000000
+WaveLen: 1
+Persistence: 0.250000
+OctaveNum: 5
+StartPos: 0.000000, 0.000000, 0.000000
+EndPos: 0.000000, 0.000000, 0.000000
+Segs: 10
+LightNum: 1
+WaveLen: 1.000000
+Interval: 100
+Width: 0.200000
+Width: 0.000000
+Alpha: 1.000000
+Alpha: 0.000000
+Width: 0.700000
+Alpha: 1.000000
+Amplitude: 0.000000
+Pos1Enable: 0
+Pos2Enable: 0
+UseNormal: 1
+Normal: 0.000000, 1.000000, 0.000000
+Filter: 1
+isappend: 1
+renderside: 0
+istaildisappear: 1
+vertslife: 300
+tailfadeout: 1
+StartTime: 0
+KEYPOINTCOUNT: 1
+InterpolateMode: 0
+TimeSpan: 1100
+Position: 0.000000, 0.000000, 0.000000
+Color: -1
+Scale: 1.000000
+Direction: 0.000000, 0.000000, 0.000000, 1.000000
+Rad_2D: 0.000000
+CtrlMethodCount: 1
+CtrlType: 110
+StartTime: 0.000000
+EndTime: -1.000000
+CalcDir: 0
+Count: 3
+Pos: 0.000000, 0.000000, 0.000000
+Pos: 2.000000, 0.000000, 0.000000
+Pos: 4.000000, 0.000000, 0.000000
+GFXELEMENTID: 150
+Name: Gerade
+SrcBlend: 5
+DestBlend: 2
+RepeatCount: 1
+RepeatDelay: 0
+TexFile: 闪电\\Lightning1.dds
+TexRow: 1
+TexCol: 1
+TexInterval: 50
+BufLen: 256
+Amplitude: 2.000000
+WaveLen: 1
+Persistence: 0.250000
+OctaveNum: 5
+StartPos: 0.000000, 0.000000, 0.000000
+EndPos: 0.000000, 3.000000, 0.000000
+Segs: 4
+LightNum: 2
+WaveLen: 1.000000
+Interval: 100
+Width: 0.100000
+Width: 0.100000
+Alpha: 1.000000
+Alpha: 1.000000
+Width: 0.100000
+Alpha: 1.000000
+Amplitude: 0.500000
+Pos1Enable: 0
+Pos2Enable: 0
+UseNormal: 0
+Normal: 0.000000, 0.000000, 0.000000
+Filter: 1
+StartTime: 0
+KEYPOINTCOUNT: 1
+InterpolateMode: 0
+TimeSpan: 2000
+Position: 1.000000, 0.000000, 0.000000
+Color: -1
+Scale: 1.000000
+Direction: 0.000000, 0.000000, 0.000000, 1.000000
+Rad_2D: 0.000000
+CtrlMethodCount: 0
+";
+
+#[test]
+fn lightnings() {
+    let c = compile(LIGHTNING);
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    let p = &c.program;
+    assert_eq!(p.lightnings.len(), 2);
+    let (b, g) = (&p.lightnings[0], &p.lightnings[1]);
+    assert!(b.lt(LT_CURVED) && b.lt(LT_APPEND) && b.lt(LT_TAIL_GONE) && b.lt(LT_TAIL_FADE) && b.lt(LT_USE_NORMAL));
+    assert_eq!((b.segs, b.light_num, b.curve.len()), (10, 1, 11 * 3));
+    assert_eq!((b.width, b.alpha, b.amplitude, b.noise_amp), ([0.2, 0.0, 0.7], [1.0, 0.0, 1.0], 0.0, 2.0));
+    assert!((b.curve_len - 4.0).abs() < 1e-4, "{}", b.curve_len);
+    assert!((b.curve[5 * 3][0] - 2.0).abs() < 1e-4, "Mitte der Kurve bei x = 2: {:?}", b.curve[5 * 3]);
+    assert!(!g.lt(LT_CURVED) && g.light_num == 2 && g.curve.is_empty());
+    assert_eq!(&pack::read_single(&pack::single(p)).expect("lesbar"), p);
+    let gl = p.global_loop;
+    let quads = |l: &Lightning, t: f32| {
+        let mut q = Quad::default();
+        let mut v: Vec<([[f32; 3]; 4], [[f32; 4]; 4])> = Vec::new();
+        crate::ltn::lightning_quads(l, t, gl, [0.0, 5.0, 0.0], 1.0, 1.0, &mut q, &mut |qd: &Quad| {
+            v.push(([qd.pos[0], qd.pos[1], qd.pos[2], qd.pos[3]], qd.ccol))
+        });
+        v
+    };
+    // 152: je 100 ms ein neuer Punkt (1100 / 11 Paare), jeder lebt 300 ms -> bei 650 ms 6 entstanden, 3 schon weg: 3 Paare
+    // ab Kurvenpunkt 3 (Mitte = Punkt 5 wie A3DGFXLightningEx, Ende = Punkt 5) = 2 Vierecke
+    assert!(quads(b, 50.0).is_empty(), "noch kein Punkt");
+    let v = quads(b, 650.0);
+    assert_eq!(v.len(), 2, "{}", v.len());
+    for qd in &v {
+        for k in 0..4 {
+            assert!(qd.0[k][1].abs() < 1e-4, "Ausschlag 0, Normal nach oben: Band liegt in y = 0 {:?}", qd.0);
+            assert!(qd.0[k][0] > 1.19 && qd.0[k][0] < 2.01, "Kurvenpunkte 3 - 5 (x 1,2 - 2,0) {:?}", qd.0);
+        }
+    }
+    // Schweif blendet aus (tailfadeout): Paar 0 (Punkt 3, 250 ms alt) Alpha 1 * (1 - 250 / 300), Paar 1 Mitte 1 * (1 - 150 / 300)
+    assert!((v[0].1[1][3] - 1.0 / 6.0).abs() < 1e-4 && (v[0].1[3][3] - 0.5).abs() < 1e-4, "{:?} {:?}", v[0].1, v[1].1);
+    assert!(v.len() <= crate::ltn::max_quads(b));
+    // 150 gerade: 2 Blitze zu 4 Segmenten = 8 Vierecke, von (1, 0, 0) nach (1, 3, 0) und zurück, Ausschlag bis 0,5 m
+    let w = quads(g, 500.0);
+    assert_eq!(w.len(), 8);
+    for qd in &w {
+        for k in 0..4 {
+            let pos = qd.0[k];
+            assert!(pos[1] > -0.01 && pos[1] < 3.01 && ((pos[0] - 1.0).powi(2) + pos[2] * pos[2]).sqrt() < 2.0 * 0.5 * 5.0 + 0.2,
+                "{:?}", pos);
+        }
+    }
+    assert!((w[3].0[2][1] - 3.0).abs() < 1e-4 && (w[7].0[2][1]).abs() < 1e-4, "Zickzack: S -> E -> S");
+    // nach dem Ende (einmal abgespielt) nichts
+    let mut late = 0;
+    crate::ltn::lightning_quads(g, 2500.0, NO_LOOP_MS, [0.0, 5.0, 0.0], 1.0, 1.0, &mut Quad::default(), &mut |_q: &Quad| late += 1);
+    assert_eq!(late, 0);
 }

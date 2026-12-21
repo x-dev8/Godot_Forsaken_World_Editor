@@ -30,6 +30,7 @@ pub mod gpu;
 pub mod grid;
 pub mod head;
 pub mod kpeval;
+pub mod ltn;
 pub mod manager;
 pub mod model;
 pub mod peval;
