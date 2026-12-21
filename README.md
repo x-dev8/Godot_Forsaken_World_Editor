@@ -66,7 +66,9 @@ an editor plugin that reads the original game data, plus a playable client/serve
   rings, ribbons, grids and lightning: 923 more effects. Lightning and grids now dissolve over their element time like
   the original; the old node effects kept them at their first moment.
 - Effect models with pixel shaders (dissolve, flow, highlight, fur, stream light) now run natively too: 362 more effects.
-  No effect stays a node effect because of a pixel shader anymore. The runtime plays their sounds like the original (a random file from the effect's list, its volume
+  No effect stays a node effect because of a pixel shader anymore.
+- Effects that follow a path (CurveMove) on their keypoints now run natively: containers, models, lights, rings, grids and
+  bound elements, 322 more effects. They move on the smooth curve like the original. The runtime plays their sounds like the original (a random file from the effect's list, its volume
   and pitch range, repeats, the position taken from the effect, silent beyond the maximum distance) and returns the
   camera exactly to its place when a shake ends or the effect is stopped.
 - Effect parts bound to another part of the same effect now follow it as in the original, e.g. the sparks around a
