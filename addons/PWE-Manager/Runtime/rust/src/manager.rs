@@ -2176,7 +2176,7 @@ fn relative_trail(hist: &[(f64, Transform3D)], now: f64, world: &Transform3D, ou
             continue;
         }
         let d = inv * *xf;
-        let q = d.basis.orthonormalized().get_quaternion();
+        let q = head::ortho(&d.basis).map(|o| o.get_quaternion()).unwrap_or(Quaternion::IDENTITY);
         if !out.push(age, [q.x, q.y, q.z, q.w], [d.origin.x, d.origin.y, d.origin.z]) {
             break;
         }

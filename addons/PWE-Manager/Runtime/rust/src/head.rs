@@ -18,8 +18,33 @@ const SHAKE_DIR_CAMERA: u32 = 3;
 const SHAKE_DAMP_LINEAR: u32 = 1;
 const SHAKE_DAMP_QUADRATIC: u32 = 2;
 
+// Gram-Schmidt wie Godots Basis::orthonormalized - ohne die Prüfung von gdext (orthonormalized / get_quaternion brechen ab,
+// sobald die Determinante fast 0 ist, also schon bei Scale 0,02 einer GFX oder eines Modells). None = eine Achse ist 0.
+pub fn ortho(b: &Basis) -> Option<Basis> {
+    let x = b.col_a();
+    let lx = x.length();
+    if lx < 1.0e-12 {
+        return None;
+    }
+    let x = x / lx;
+    let y = b.col_b() - x * x.dot(b.col_b());
+    let ly = y.length();
+    if ly < 1.0e-12 {
+        return None;
+    }
+    let y = y / ly;
+    let z = b.col_c() - x * x.dot(b.col_c()) - y * y.dot(b.col_c());
+    let lz = z.length();
+    if lz < 1.0e-12 {
+        return None;
+    }
+    Some(Basis::from_cols(x, y, z / lz))
+}
+
 fn ortho_identity(b: &Basis) -> bool {
-    let o = b.orthonormalized();
+    let Some(o) = ortho(b) else {
+        return false; // Scale 0: Drehung unbestimmt, no_dir setzt nur den Scale
+    };
     let id = Basis::IDENTITY;
     [o.col_a() - id.col_a(), o.col_b() - id.col_b(), o.col_c() - id.col_c()]
         .iter().all(|d| d.x.abs() < 1.0e-5 && d.y.abs() < 1.0e-5 && d.z.abs() < 1.0e-5)
@@ -260,5 +285,21 @@ mod tests {
         let g = HeadExtra { fade_start: 30.0, fade_end: 30.0, ..Default::default() };
         assert_eq!(fade_alpha(&g, 29.0), 1.0);
         assert_eq!(fade_alpha(&g, 31.0), 0.0);
+    }
+
+    // Kleiner Scale (Determinante unter 1e-5) und Scale 0: kein Abbruch wie in gdext orthonormalized (Spieler-Log 2026-12-21)
+    #[test]
+    fn no_dir_kleiner_scale() {
+        let rot = Basis::from_axis_angle(Vector3::UP, 0.7);
+        let mut xf = Transform3D::new(rot * Basis::from_scale(Vector3::new(0.01, 0.01, 0.01)), Vector3::new(1.0, 2.0, 3.0));
+        no_dir(&mut xf);
+        assert!((xf.basis.col_a() - Vector3::new(0.01, 0.0, 0.0)).length() < 1.0e-6);
+        assert!((xf.basis.col_c() - Vector3::new(0.0, 0.0, 0.01)).length() < 1.0e-6);
+        assert_eq!(xf.origin, Vector3::new(1.0, 2.0, 3.0));
+        let o = ortho(&(rot * Basis::from_scale(Vector3::new(0.01, 0.02, 0.01)))).unwrap();
+        assert!((o.get_quaternion().dot(rot.get_quaternion()).abs() - 1.0).abs() < 1.0e-5);
+        let mut zero = Transform3D::new(Basis::from_scale(Vector3::ZERO), Vector3::ZERO);
+        no_dir(&mut zero);
+        assert!(ortho(&zero.basis).is_none());
     }
 }
