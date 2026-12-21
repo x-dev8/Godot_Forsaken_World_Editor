@@ -187,6 +187,13 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
             }
             continue;
         }
+        if e.id == 160 {
+            if let Some(m) = compile_model(e, idx, &label, &mut problems, &mut notes, &gfx.header) {
+                p.models.push(m);
+                owners.push((idx, BL_MODEL, p.models.len() - 1));
+            }
+            continue;
+        }
         if e.id == 150 || e.id == 152 {
             if let Some(l) = compile_lightning(e, idx, &mut p, &label, &mut problems, &mut notes, &gfx.header) {
                 p.lightnings.push(l);
@@ -252,6 +259,7 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
             BL_GRID => p.grids[li].bind = b,
             BL_LIGHT => p.lights[li].bind = b,
             BL_LIGHTNING => p.lightnings[li].bind = b,
+            BL_MODEL => p.models[li].bind = b,
             _ => p.containers[li].bind = b,
         }
     }
@@ -1124,6 +1132,84 @@ fn compile_ring(e: &Element, idx: usize, p: &mut Program, label: &str, problems:
         speed1: d0.nth("TexSpeed", 0).map(text::to_float).unwrap_or(0.0),
         speed2: d0.nth("TexSpeed", 1).map(text::to_float).unwrap_or(0.0),
         keypoints: keypoints_of(e),
+        bind: None,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------------------------- Modelle
+
+// Modell 160 (S3d) wie create_id_160.gd build_model_node: Pfad, Aktion, Loops, Mischen, AlphaCmp, WriteZ, Tiefentest, Zeiten
+// wie _apply_time_settings, Keypoints wie bei Ringen / Lichtern (kpeval.rs = gfx_keypoint_eval.gd). Pixel-Shader der .sdr,
+// FacingDir und Pfad 110 bleiben Knoten.
+fn compile_model(e: &Element, idx: usize, label: &str, problems: &mut Vec<String>, notes: &mut Vec<String>, head: &Block)
+    -> Option<Model> {
+    let d0 = &e.data;
+    let n_before = problems.len();
+    let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
+    if d0.get("ShaderFile").map(|v| !v.is_empty()).unwrap_or(false) || !e.ps_consts.is_empty() {
+        problems.push(format!("{}: Pixel-Shader (ShaderFile / PSConst) noch nicht nativ", label));
+    }
+    if !e.loose_ctrls.is_empty() || !e.affectors.is_empty() {
+        problems.push(format!("{}: Affektoren / CtrlMethods ohne Keypoint noch nicht nativ", label));
+    }
+    if e.all_ctrls().iter().any(|c| c.ctype == 110) {
+        problems.push(format!("{}: CtrlType 110 (Pfad) noch nicht nativ", label));
+    }
+    if truthy("FacingDir") {
+        problems.push(format!("{}: FacingDir am Modell noch nicht nativ", label));
+    }
+    if problems.len() > n_before {
+        return None;
+    }
+    if truthy("IsDummy") {
+        notes.push(format!("{}: IsDummy - nicht gezeichnet", label));
+        return None;
+    }
+    if e.keypoints.is_empty() {
+        notes.push(format!("{}: Modell ohne Keypoints - nicht gezeichnet", label));
+        return None;
+    }
+    let path = d0.get("ModelPath").map(|v| v.trim().to_string()).unwrap_or_default();
+    if path.is_empty() {
+        notes.push(format!("{}: Modell ohne ModelPath - nicht gezeichnet", label));
+        return None;
+    }
+    let (start, total0, endless) = element_times(e);
+    let total = if total0 <= start && !endless { start + 3000.0 } else { total0 };
+    let dest = d0.get("DestBlend").unwrap_or("6").trim();
+    let z_on = d0.get("ZEnable").map(text::to_bool).unwrap_or(true) && !head.get("2DRender").map(text::to_bool).unwrap_or(false);
+    let keypoints = keypoints_of(e);
+    // gfx_model_160.gd _can_fade: Keypoint-Farbe unter 1, 105 mit fallendem Alpha, 107, 108 mit Stufen unter 1
+    let fade = keypoints.iter().any(|k| {
+        k.color[3] < 0.999
+            || k.ctrls.iter().any(|c| match c.ty {
+                105 => c.a[3] < 0.0,
+                107 => true,
+                108 => {
+                    let n = (c.b[1] as i32).clamp(0, 5) as usize;
+                    c.stages.iter().take(n + 1).any(|s| s[3] < 0.999)
+                }
+                _ => false,
+            })
+    });
+    Some(Model {
+        flags: bit(dest == "2" || dest == "4", EL_BLEND_ADD)
+            | bit(d0.get("SrcBlend").unwrap_or("5").trim() == "2", EL_SRC_ONE)
+            | bit(endless, EL_ENDLESS)
+            | bit(d0.has("CanDoFadeOut") && !truthy("CanDoFadeOut"), EL_NO_FADE)
+            | bit(total0 <= start && !endless, EL_ZERO_SPAN)
+            | bit(!z_on, EL_NO_ZTEST),
+        mflags: bit(truthy("AlphaCmp"), MO_ALPHA_CMP) | bit(truthy("WriteZ"), MO_WRITE_Z) | bit(fade, MO_FADE),
+        index: idx as u32,
+        layer: d0.get("RenderLayer").map(|v| text::to_int(v) as i32).unwrap_or(0),
+        start,
+        total,
+        repeat: d0.get("RepeatCount").map(|v| text::to_int(v) as f32).unwrap_or(1.0),
+        delay: d0.get("RepeatDelay").map(|v| text::to_float(v)).unwrap_or(0.0),
+        loops: d0.get("Loops").map(|v| text::to_int(v) as i32).unwrap_or(1),
+        path,
+        act: d0.get("ModelActName").map(|v| v.trim().to_string()).unwrap_or_default(),
+        keypoints,
         bind: None,
     })
 }

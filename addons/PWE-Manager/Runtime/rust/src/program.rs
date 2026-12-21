@@ -243,6 +243,7 @@ pub const BL_GRID: u32 = 4;
 pub const BL_LIGHT: u32 = 5;
 pub const BL_CONTAINER: u32 = 6;
 pub const BL_LIGHTNING: u32 = 7;
+pub const BL_MODEL: u32 = 8;
 
 // BindEle (S3b, A3DGFXElement::GetCurKeyPoint): ein gebundenes Element nimmt Ort und Richtung vom aktuellen Keypoint seines
 // Ziels (Farbe, Scale, Rad_2D bleiben seine eigenen) und ist aus, solange das Ziel nicht aktiv ist. Die Bahn des Ziels: seine
@@ -535,6 +536,42 @@ impl Lightning {
     }
 }
 
+// Modell 160 (S3d, A3DGFXModel wie create_id_160.gd / gfx_model_160.gd): ein Skin-Modell (gfx\Models\<path>, .smd) samt
+// Aktion. Gezeichnet vom Modell-Treiber der Knoten (gfx_model_160.gd: Materialien, Licht, Farbe, Aktion) unter einem Halter je
+// Instanz (Runtime/fw_gfx_model.gd); Lage, Farbe, Alpha und Aktionszeit rechnet der Manager je Bild aus den Keypoints.
+pub const MO_ALPHA_CMP: u32 = 1; // AlphaCmp: Alpha-Test 84
+pub const MO_WRITE_Z: u32 = 2; // WriteZ
+pub const MO_FADE: u32 = 4; // Keypoint-Farbe kann unter Alpha 1 fallen (gfx_model_160.gd _can_fade: Material im Alpha-Durchgang)
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Model {
+    pub flags: u32,  // EL_* (additiv, SrcBlend ONE, endlos, ohne Dauer, CanDoFadeOut, ohne Tiefentest)
+    pub mflags: u32, // MO_*
+    pub index: u32,  // Platz in der Datei (Zeichenrang wie gfx_parser.gd element_priority über den Namen des Halters)
+    pub layer: i32,  // RenderLayer
+    pub start: f32,
+    pub total: f32,
+    pub repeat: f32,
+    pub delay: f32,
+    pub loops: i32,   // Loops der Aktion, -1 = endlos
+    pub path: String, // ModelPath wie in der Datei
+    pub act: String,  // ModelActName, leer = keine Aktion
+    pub keypoints: Vec<KeyPoint>,
+    pub bind: Option<Box<BindTrack>>, // BindEle (S3b)
+}
+
+impl Model {
+    pub fn has(&self, bit: u32) -> bool {
+        self.flags & bit != 0
+    }
+    pub fn mo(&self, bit: u32) -> bool {
+        self.mflags & bit != 0
+    }
+    pub fn end_ms(&self) -> f32 {
+        el_end_ms(self.flags, self.start, self.total, self.repeat, self.delay)
+    }
+}
+
 // Werte der Kopf-Schalter FadeByDist / ShakeCam (gfx_data_node.gd _read_cfg; Zeiten in s wie im Kopf)
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct HeadExtra {
@@ -600,6 +637,7 @@ pub struct Program {
     pub ribbons: Vec<Ribbon>,       // Bänder 110: Elemente nach den Ringen (Materialien)
     pub grids: Vec<Grid>,           // Gitter 210: Elemente nach den Bändern (Materialien)
     pub lightnings: Vec<Lightning>, // Blitze 150 / 152 (S3c): Elemente nach den Gittern (Materialien)
+    pub models: Vec<Model>,         // Modelle 160 (S3d): Halter-Knoten je Instanz (ohne Material des Managers)
     pub sounds: Vec<Sound>,         // Klang 170 (S3a): ohne Material
     pub head: HeadExtra,            // Werte zu HEAD_FADE / HEAD_SHAKE
 }
@@ -624,6 +662,9 @@ impl Program {
             end = end.max(d.end_ms());
         }
         for d in &self.lightnings {
+            end = end.max(d.end_ms());
+        }
+        for d in &self.models {
             end = end.max(d.end_ms());
         }
         for d in &self.lights {
@@ -671,6 +712,11 @@ impl Program {
             }
         }
         for d in &self.lightnings {
+            if !d.has(EL_ENDLESS) {
+                end = end.max(d.total);
+            }
+        }
+        for d in &self.models {
             if !d.has(EL_ENDLESS) {
                 end = end.max(d.total);
             }

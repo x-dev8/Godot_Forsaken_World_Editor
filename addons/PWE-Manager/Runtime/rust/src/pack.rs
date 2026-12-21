@@ -29,6 +29,8 @@
 //                      Element ein Block der Art 2 hinter allen Elementen (zählt mit): Liste (BL_*), Platz in der Liste,
 //                      Anzahl Glieder, je Glied Bits, Zeiten 4 und die Keypoints (wie bei den Lichtern). Blitze 150 / 152
 //                      (Format 12, S3c): Kopf LT_HEAD, Kurvenpunkte (je 3 Wörter: Ort, Richtung, Up), dann die Keypoints.
+//                      Modelle 160 (Format 13, S3d): Kopf M_HEAD mit ModelPath (TEXT_MODEL) und ModelActName (TEXT_ACT,
+//                      -1 = keine), dann die Keypoints.
 // Die Laufzeit liest die Datei einmal ein; open() prüft nur Kopf und Verzeichnisse (keine GFX), eine GFX wird erst beim
 // ersten Abspielen aus ihrem festen Block gelesen (program(), kein Text, keine Suche). Eine andere Formatversion lehnt
 // open() mit klarer Meldung ab (kein Umbau zur Laufzeit); eine andere Prüfsumme des Übersetzers lädt, meldet aber, dass
@@ -39,14 +41,16 @@ use std::collections::HashMap;
 use crate::program::*;
 
 pub const MAGIC: &[u8; 4] = b"FWGX";
-pub const FORMAT: u32 = 12; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
+pub const FORMAT: u32 = 13; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
                             // (G8a), 5 = Container, 6 = DummyEle, 7 = Bänder, 8 = Gitter, 9 = Klänge / Kopf-Werte (S3a),
-                            // 10 = Kurven-Partikel (S3b), 11 = BindEle; nicht mehr gelesen
+                            // 10 = Kurven-Partikel (S3b), 11 = BindEle, 12 = Blitze (S3c); nicht mehr gelesen
 
 pub const TEXT_PATH: u32 = 0; // Pfad eines Eintrags
 pub const TEXT_TEXTURE: u32 = 1;
 pub const TEXT_GFX: u32 = 2; // GfxPath eines Containers
 pub const TEXT_SOUND: u32 = 3; // Datei eines Klangs (relativ zu sfx\)
+pub const TEXT_MODEL: u32 = 4; // ModelPath eines Modells (relativ zu gfx\Models\)
+pub const TEXT_ACT: u32 = 5; // ModelActName
 const KIND_HEAD: u32 = 1; // Block mit den Kopf-Werten (HeadExtra)
 const KIND_BIND: u32 = 2; // Block mit der Bahn des Ziels eines gebundenen Elements (BindTrack)
 const BIND_HEAD: usize = 5; // Art 2, Länge, Liste, Platz, Anzahl Glieder
@@ -77,6 +81,8 @@ const LT_HEAD: usize = 47; // Blitz (S3c): Art, Länge, Bits, Zeichenrang, Textu
                            // Zufall, Segs, LightNum, Filter, renderside, Rauschen 5, StartPos 3, EndPos 3, WaveLen, Interval,
                            // Breite 3, Alpha 3, Amplitude, Normal 3, vertslife, TimeSpan Keypoint 0, Kurvenlänge, Anzahl
                            // Kurven-Einträge
+const M_HEAD: usize = 14; // Modell (S3d): Art 160, Länge, Bits, Modell-Bits, Platz, RenderLayer, Zeiten 4, Loops, ModelPath (Text),
+                          // ModelActName (Text oder -1), Keypoints
 const HX_WORDS: usize = 15; // Kopf-Werte: Art 1, Länge, Fade 2, Wackeln (Richtung, Zeiten 2, Amplitude, WaveLen, Persistence,
                             // Oktaven, Periode, nach Abstand, Abschwächung, Dämpfung)
 
@@ -424,6 +430,23 @@ fn write_lightning(w: &mut W, p: &Program, d: &Lightning, strings: &mut Strings)
     w.set_u(start + 4, words as u32);
 }
 
+fn write_model(w: &mut W, d: &Model, strings: &mut Strings) {
+    let start = w.0.len();
+    w.u(160);
+    w.u(0); // Länge, unten gesetzt
+    w.u(d.flags);
+    w.u(d.mflags);
+    w.u(d.index);
+    w.i(d.layer);
+    w.fs(&[d.start, d.total, d.repeat, d.delay]);
+    w.i(d.loops);
+    w.u(strings.add(&d.path, TEXT_MODEL));
+    w.i(if d.act.is_empty() { -1 } else { strings.add(&d.act, TEXT_ACT) as i32 });
+    write_keypoints(w, &d.keypoints);
+    let words = (w.0.len() - start) / 4;
+    w.set_u(start + 4, words as u32);
+}
+
 // Gebundene Elemente (Liste, Platz, Bahn) in der Reihenfolge der Listen
 fn binds_of(p: &Program) -> Vec<(u32, usize, &BindTrack)> {
     fn add<'a>(v: &mut Vec<(u32, usize, &'a BindTrack)>, list: u32, b: Vec<Option<&'a BindTrack>>) {
@@ -442,6 +465,7 @@ fn binds_of(p: &Program) -> Vec<(u32, usize, &BindTrack)> {
     add(&mut v, BL_LIGHT, p.lights.iter().map(|d| d.bind.as_deref()).collect());
     add(&mut v, BL_CONTAINER, p.containers.iter().map(|d| d.bind.as_deref()).collect());
     add(&mut v, BL_LIGHTNING, p.lightnings.iter().map(|d| d.bind.as_deref()).collect());
+    add(&mut v, BL_MODEL, p.models.iter().map(|d| d.bind.as_deref()).collect());
     v
 }
 
@@ -466,7 +490,8 @@ fn write_bind(w: &mut W, list: u32, index: usize, t: &BindTrack) {
 fn write_gfx(w: &mut W, p: &Program, strings: &mut Strings) {
     let binds = binds_of(p);
     w.u((p.decals.len() + p.particles.len() + p.rings.len() + p.lights.len() + p.containers.len() + p.ribbons.len()
-        + p.grids.len() + p.lightnings.len() + p.sounds.len() + needs_head_block(p) as usize + binds.len()) as u32);
+        + p.grids.len() + p.lightnings.len() + p.models.len() + p.sounds.len() + needs_head_block(p) as usize + binds.len())
+        as u32);
     w.u(p.head_flags);
     w.fs(&[p.global_loop, p.play_speed, p.default_alpha, p.default_scale, p.length_ms(), 0.0]);
     if needs_head_block(p) {
@@ -517,6 +542,9 @@ fn write_gfx(w: &mut W, p: &Program, strings: &mut Strings) {
     }
     for d in &p.lightnings {
         write_lightning(w, p, d, strings);
+    }
+    for d in &p.models {
+        write_model(w, d, strings);
     }
     for d in &p.lights {
         write_light(w, d);
@@ -795,6 +823,11 @@ impl Pack {
                 p.ribbons.push(d);
                 continue;
             }
+            if kind == 160 {
+                let d = self.read_model(&mut r, words)?;
+                p.models.push(d);
+                continue;
+            }
             if kind == 150 || kind == 152 {
                 let d = self.read_lightning(&mut r, kind, words, &mut p, &mut local)?;
                 p.lightnings.push(d);
@@ -867,6 +900,7 @@ impl Pack {
                 BL_LIGHT => p.lights.get_mut(i).map(|d| &mut d.bind),
                 BL_CONTAINER => p.containers.get_mut(i).map(|d| &mut d.bind),
                 BL_LIGHTNING => p.lightnings.get_mut(i).map(|d| &mut d.bind),
+                BL_MODEL => p.models.get_mut(i).map(|d| &mut d.bind),
                 _ => None,
             };
             match slot {
@@ -1160,6 +1194,30 @@ impl Pack {
             d.curve.push(r.fa()?);
         }
         d.keypoints = read_keypoints(r, words, head)?;
+        Ok(d)
+    }
+
+    fn read_model(&self, r: &mut R, words: usize) -> Result<Model, String> {
+        if words < M_HEAD {
+            return Err("Modell-Block zu kurz".to_string());
+        }
+        let mut d = Model { flags: r.u()?, mflags: r.u()?, index: r.u()?, layer: r.i()?, ..Default::default() };
+        let t: [f32; 4] = r.fa()?;
+        d.start = t[0];
+        d.total = t[1];
+        d.repeat = t[2];
+        d.delay = t[3];
+        d.loops = r.i()?;
+        let path = r.u()? as usize;
+        let act = r.i()?;
+        if path >= self.text_count || act >= self.text_count as i32 {
+            return Err("Text eines Modells gibt es nicht".to_string());
+        }
+        d.path = self.text(path).0.to_string();
+        if act >= 0 {
+            d.act = self.text(act as usize).0.to_string();
+        }
+        d.keypoints = read_keypoints(r, words, M_HEAD)?;
         Ok(d)
     }
 
