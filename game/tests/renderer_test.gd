@@ -126,6 +126,11 @@ func _remember() -> void:
 	cfg = ConfigFile.new()
 	var th_ok = cfg.load(Renderer.OVERRIDE) == OK and cfg.get_section_keys("rendering") == PackedStringArray([Renderer.THREAD_KEY]) \
 		and int(cfg.get_value("rendering", Renderer.THREAD_KEY)) == 2 and Renderer.remembered() == "vulkan"
+	# Patcher-OK (OpenGL, kann Vulkan nicht prüfen): festgehaltenen Thread behalten, nicht neu anlegen, nicht mit OpenGL
+	var kept = Renderer.kept_thread("vulkan", true) and not Renderer.kept_thread("vulkan", false) \
+		and not Renderer.kept_thread("opengl", true)
+	Renderer.remember("vulkan", Renderer.kept_thread("vulkan", true))
+	th_ok = th_ok and kept and Renderer.thread_remembered()
 	Renderer.remember("opengl", true)
 	cfg = ConfigFile.new()
 	var gl_safe = cfg.load(Renderer.OVERRIDE) == OK and not cfg.has_section_key("rendering", Renderer.THREAD_KEY) \

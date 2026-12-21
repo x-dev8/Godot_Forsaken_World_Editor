@@ -12,6 +12,9 @@ extends RefCounted
 # Die Argumente kommen aus /proc/self/cmdline: Godot nimmt seine eigenen Optionen (--path, --rendering-method, --headless ...)
 # nicht in OS.get_cmdline_args auf (ohne /proc: get_cmdline_args und --path des Projekts).
 #   relaunch(Renderer)              Einstellungsfenster "Jetzt neu starten"
+#   kept_thread(Renderer, Einst.)   Render-Thread für remember aus einem Programm ohne Vulkan (Patcher mit OpenGL): behalten,
+#                                   wenn er schon festgehalten ist - sonst startete das Spiel nach jedem OK im Patcher einmal
+#                                   ohne ihn, mit halber Bildrate (Spieler 2026-12-21)
 #   remember(Renderer, Thread)      Wahl für die nächsten Starts festhalten (Performance-Fahrplan 3, L2): "opengl" schreibt
 #                                   user://renderer_override.cfg (project.godot application/config/project_settings_override),
 #                                   Godot startet dann gleich mit OpenGL, ohne Vulkan-Versuch und ohne Neustart; "vulkan"
@@ -101,6 +104,14 @@ static func thread_wanted(wanted: String, setting: bool) -> bool:
 # Läuft das Zeichnen gerade in einem eigenen Thread? (Hauptthread ist dann nicht der Render-Thread)
 static func render_thread_on() -> bool:
 	return not RenderingServer.is_on_render_thread()
+
+# Render-Thread schon festgehalten (das Spiel lief hier mit Vulkan, H1)?
+static func thread_remembered() -> bool:
+	var cfg = ConfigFile.new()
+	return cfg.load(OVERRIDE) == OK and int(cfg.get_value("rendering", THREAD_KEY, 0)) == THREAD_SEPARATE
+
+static func kept_thread(wanted: String, setting: bool) -> bool:
+	return setting and wanted == "vulkan" and thread_remembered()
 
 static func remembered() -> String:
 	var cfg = ConfigFile.new()

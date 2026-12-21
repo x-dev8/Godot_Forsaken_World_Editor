@@ -560,7 +560,9 @@ func _save_video() -> void:
 	s.set_value("resolution", "" if res == CUSTOM else res)
 	s.save()
 	if _probe == "":
-		Renderer.remember(renderer)
+		# den Render-Thread, den das Spiel schon festgehalten hat, behalten (der Patcher läuft mit OpenGL und kann Vulkan nicht
+		# prüfen); ohne ihn liefe der nächste Start mit halber Bildrate
+		Renderer.remember(renderer, Renderer.kept_thread(renderer, bool(s.value("render_thread"))))
 		_check_prep.call_deferred() # jetzt OpenGL oder andere Schatten-Lage: Vorbereitung nötig?
 
 # Optimieren: Vorschlag nach dem Rechner (Laptop-Stufe W6: wenige Threads / wenig Speicher / Grafik ohne gutes Vulkan ->
