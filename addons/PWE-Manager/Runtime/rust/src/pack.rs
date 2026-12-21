@@ -25,7 +25,9 @@
 //                      Keypoints. Kopf-Werte zu FadeByDist / ShakeCam (Format 9): ein Block der Art 1 (HX_WORDS) vor den
 //                      Elementen, nur wenn der Kopf sie braucht (zählt bei der Anzahl der Elemente mit). Kurven-Partikel
 //                      125 (Format 10, S3b): im Partikel-Block Radius, AvgGenSeg, Schritte und Anzahl der Kurven-Einträge
-//                      (P_BODY), die Einträge (je 4 Wörter) hinter den Affectors.
+//                      (P_BODY), die Einträge (je 4 Wörter) hinter den Affectors. BindEle (Format 11, S3b): je gebundenem
+//                      Element ein Block der Art 2 hinter allen Elementen (zählt mit): Liste (BL_*), Platz in der Liste,
+//                      Anzahl Glieder, je Glied Bits, Zeiten 4 und die Keypoints (wie bei den Lichtern).
 // Die Laufzeit liest die Datei einmal ein; open() prüft nur Kopf und Verzeichnisse (keine GFX), eine GFX wird erst beim
 // ersten Abspielen aus ihrem festen Block gelesen (program(), kein Text, keine Suche). Eine andere Formatversion lehnt
 // open() mit klarer Meldung ab (kein Umbau zur Laufzeit); eine andere Prüfsumme des Übersetzers lädt, meldet aber, dass
@@ -36,15 +38,18 @@ use std::collections::HashMap;
 use crate::program::*;
 
 pub const MAGIC: &[u8; 4] = b"FWGX";
-pub const FORMAT: u32 = 10; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
-                            // (G8a), 5 = Container, 6 = DummyEle, 7 = Bänder, 8 = Gitter, 9 = Klänge / Kopf-Werte (S3a);
-                            // nicht mehr gelesen
+pub const FORMAT: u32 = 11; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
+                            // (G8a), 5 = Container, 6 = DummyEle, 7 = Bänder, 8 = Gitter, 9 = Klänge / Kopf-Werte (S3a),
+                            // 10 = Kurven-Partikel (S3b); nicht mehr gelesen
 
 pub const TEXT_PATH: u32 = 0; // Pfad eines Eintrags
 pub const TEXT_TEXTURE: u32 = 1;
 pub const TEXT_GFX: u32 = 2; // GfxPath eines Containers
 pub const TEXT_SOUND: u32 = 3; // Datei eines Klangs (relativ zu sfx\)
 const KIND_HEAD: u32 = 1; // Block mit den Kopf-Werten (HeadExtra)
+const KIND_BIND: u32 = 2; // Block mit der Bahn des Ziels eines gebundenen Elements (BindTrack)
+const BIND_HEAD: usize = 5; // Art 2, Länge, Liste, Platz, Anzahl Glieder
+const LINK_WORDS: usize = 6; // je Glied: Bits, StartTime, Ende, RepeatCount, RepeatDelay, Anzahl Keypoints (dann die Keypoints)
 
 const HEAD_WORDS: usize = 12;
 const TOC_WORDS: usize = 6;
@@ -377,9 +382,48 @@ fn write_grid(w: &mut W, p: &Program, d: &Grid, strings: &mut Strings) {
     w.set_u(start + 4, words as u32);
 }
 
+// Gebundene Elemente (Liste, Platz, Bahn) in der Reihenfolge der Listen
+fn binds_of(p: &Program) -> Vec<(u32, usize, &BindTrack)> {
+    fn add<'a>(v: &mut Vec<(u32, usize, &'a BindTrack)>, list: u32, b: Vec<Option<&'a BindTrack>>) {
+        for (i, t) in b.into_iter().enumerate() {
+            if let Some(t) = t {
+                v.push((list, i, t));
+            }
+        }
+    }
+    let mut v: Vec<(u32, usize, &BindTrack)> = Vec::new();
+    add(&mut v, BL_DECAL, p.decals.iter().map(|d| d.bind.as_deref()).collect());
+    add(&mut v, BL_PARTICLE, p.particles.iter().map(|d| d.bind.as_deref()).collect());
+    add(&mut v, BL_RING, p.rings.iter().map(|d| d.bind.as_deref()).collect());
+    add(&mut v, BL_RIBBON, p.ribbons.iter().map(|d| d.bind.as_deref()).collect());
+    add(&mut v, BL_GRID, p.grids.iter().map(|d| d.bind.as_deref()).collect());
+    add(&mut v, BL_LIGHT, p.lights.iter().map(|d| d.bind.as_deref()).collect());
+    add(&mut v, BL_CONTAINER, p.containers.iter().map(|d| d.bind.as_deref()).collect());
+    v
+}
+
+fn write_bind(w: &mut W, list: u32, index: usize, t: &BindTrack) {
+    let start = w.0.len();
+    w.u(KIND_BIND);
+    w.u(0); // Länge, unten gesetzt
+    w.u(list);
+    w.u(index as u32);
+    w.u(t.len() as u32);
+    let mut link = Some(t);
+    while let Some(l) = link {
+        w.u(l.flags);
+        w.fs(&[l.start, l.total, l.repeat, l.delay]);
+        write_keypoints(w, &l.keypoints);
+        link = l.next.as_deref();
+    }
+    let words = (w.0.len() - start) / 4;
+    w.set_u(start + 4, words as u32);
+}
+
 fn write_gfx(w: &mut W, p: &Program, strings: &mut Strings) {
+    let binds = binds_of(p);
     w.u((p.decals.len() + p.particles.len() + p.rings.len() + p.lights.len() + p.containers.len() + p.ribbons.len()
-        + p.grids.len() + p.sounds.len() + needs_head_block(p) as usize) as u32);
+        + p.grids.len() + p.sounds.len() + needs_head_block(p) as usize + binds.len()) as u32);
     w.u(p.head_flags);
     w.fs(&[p.global_loop, p.play_speed, p.default_alpha, p.default_scale, p.length_ms(), 0.0]);
     if needs_head_block(p) {
@@ -436,6 +480,9 @@ fn write_gfx(w: &mut W, p: &Program, strings: &mut Strings) {
     }
     for d in &p.sounds {
         write_sound(w, d, strings);
+    }
+    for (list, index, t) in binds {
+        write_bind(w, list, index, t);
     }
 }
 
@@ -657,6 +704,7 @@ impl Pack {
         p.default_alpha = h[2];
         p.default_scale = h[3];
         let mut local: HashMap<i32, i32> = HashMap::new();
+        let mut binds: Vec<(u32, usize, BindTrack)> = Vec::new();
         for _ in 0..n {
             let el_start = r.at;
             let kind = r.u()?;
@@ -675,6 +723,10 @@ impl Pack {
             }
             if kind == KIND_HEAD {
                 p.head = read_head(&mut r, words)?;
+                continue;
+            }
+            if kind == KIND_BIND {
+                binds.push(read_bind(&mut r, words)?);
                 continue;
             }
             if kind == 170 {
@@ -752,6 +804,26 @@ impl Pack {
                 d.orbits.push(read_orbit(&mut r)?);
             }
             p.decals.push(d);
+        }
+        for (list, i, t) in binds {
+            let b = Some(Box::new(t));
+            let slot = match list {
+                BL_DECAL => p.decals.get_mut(i).map(|d| &mut d.bind),
+                BL_PARTICLE => p.particles.get_mut(i).map(|d| &mut d.bind),
+                BL_RING => p.rings.get_mut(i).map(|d| &mut d.bind),
+                BL_RIBBON => p.ribbons.get_mut(i).map(|d| &mut d.bind),
+                BL_GRID => p.grids.get_mut(i).map(|d| &mut d.bind),
+                BL_LIGHT => p.lights.get_mut(i).map(|d| &mut d.bind),
+                BL_CONTAINER => p.containers.get_mut(i).map(|d| &mut d.bind),
+                _ => None,
+            };
+            match slot {
+                Some(s) => *s = b,
+                None => return Err(format!("gebundenes Element {} in Liste {} gibt es nicht", i, list)),
+            }
+            if list == BL_PARTICLE {
+                crate::bind::fill_table(&mut p.particles[i]);
+            }
         }
         for d in &p.particles {
             if d.pflags & PA_DUMMY != 0 && d.dummy >= 0
@@ -1084,12 +1156,21 @@ pub fn read_single(bytes: &[u8]) -> Result<Program, String> {
 
 // Keypoints am Ende eines Blocks mit head Wörtern Kopf (Anzahl als letztes Wort des Kopfs); Länge geprüft
 fn read_keypoints(r: &mut R, words: usize, head: usize) -> Result<Vec<KeyPoint>, String> {
-    let nk = r.u()? as usize;
     let mut used = head;
+    let out = read_kps(r, words, &mut used)?;
+    if used != words {
+        return Err("Block mit Keypoints hat eine falsche Länge".to_string());
+    }
+    Ok(out)
+}
+
+// Keypoints ab der Anzahl; used zählt die Wörter des Blocks mit (Kopf vorher eingerechnet, Anzahl in KP_WORDS enthalten)
+fn read_kps(r: &mut R, words: usize, used: &mut usize) -> Result<Vec<KeyPoint>, String> {
+    let nk = r.u()? as usize;
     let mut out = Vec::new();
     for _ in 0..nk {
-        used += KP_WORDS;
-        if used > words {
+        *used += KP_WORDS;
+        if *used > words {
             return Err("Keypoints passen nicht in den Block".to_string());
         }
         let mut k = KeyPoint { span: r.f()?, interp: r.u()?, ..Default::default() };
@@ -1100,17 +1181,14 @@ fn read_keypoints(r: &mut R, words: usize, head: usize) -> Result<Vec<KeyPoint>,
         k.scale = sr[0];
         k.rad = sr[1];
         let nc = r.u()? as usize;
-        used += nc * CTRL_WORDS;
-        if used > words {
+        *used += nc * CTRL_WORDS;
+        if *used > words {
             return Err("Keypoints passen nicht in den Block".to_string());
         }
         for _ in 0..nc {
             k.ctrls.push(read_ctrl(r)?);
         }
         out.push(k);
-    }
-    if used != words {
-        return Err("Block mit Keypoints hat eine falsche Länge".to_string());
     }
     Ok(out)
 }
@@ -1136,6 +1214,40 @@ fn read_head(r: &mut R, words: usize) -> Result<HeadExtra, String> {
     h.shake_attenu = r.f()?;
     h.shake_damp = r.u()?;
     Ok(h)
+}
+
+// Block KIND_BIND -> (Liste, Platz, Bahn mit ihren Gliedern)
+fn read_bind(r: &mut R, words: usize) -> Result<(u32, usize, BindTrack), String> {
+    if words < BIND_HEAD + LINK_WORDS {
+        return Err("BindEle-Block zu kurz".to_string());
+    }
+    let list = r.u()?;
+    let index = r.u()? as usize;
+    let n = r.u()? as usize;
+    if n == 0 || n > 64 {
+        return Err(format!("BindEle-Block mit {} Gliedern", n));
+    }
+    let mut used = BIND_HEAD;
+    let mut links: Vec<BindTrack> = Vec::with_capacity(n);
+    for _ in 0..n {
+        used += LINK_WORDS;
+        if used > words {
+            return Err("BindEle-Glieder passen nicht in den Block".to_string());
+        }
+        let flags = r.u()?;
+        let t: [f32; 4] = r.fa()?;
+        let keypoints = read_kps(r, words, &mut used)?;
+        links.push(BindTrack { flags, start: t[0], total: t[1], repeat: t[2], delay: t[3], keypoints, next: None });
+    }
+    if used != words {
+        return Err("BindEle-Block hat eine falsche Länge".to_string());
+    }
+    let mut out: Option<BindTrack> = None;
+    while let Some(mut l) = links.pop() {
+        l.next = out.map(Box::new);
+        out = Some(l);
+    }
+    Ok((list, index, out.unwrap()))
 }
 
 fn read_light(r: &mut R, words: usize) -> Result<Light, String> {

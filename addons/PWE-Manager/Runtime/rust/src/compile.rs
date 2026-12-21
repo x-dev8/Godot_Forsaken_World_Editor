@@ -135,6 +135,7 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
     let find = |name: &str| gfx.elements.iter().find(|x| x.data.get("Name").map(|n| n.trim() == name).unwrap_or(false));
     let mut dummy_names: Vec<String> = Vec::new(); // Dummy-Container in der Reihenfolge ihrer Elemente
     let mut pending: Vec<(usize, String)> = Vec::new(); // (Partikel, Name des Dummys)
+    let mut owners: Vec<(usize, u32, usize)> = Vec::new(); // BindEle: (Element der Datei, Liste BL_*, Platz in der Liste)
     for (idx, e) in gfx.elements.iter().enumerate() {
         let name = e.data.get("Name").unwrap_or("").to_string();
         let label = format!("Element {} ({}, {})", idx + 1, e.id, name);
@@ -155,12 +156,14 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
                     pending.push((p.particles.len(), dn));
                 }
                 p.particles.push(d);
+                owners.push((idx, BL_PARTICLE, p.particles.len() - 1));
             }
             continue;
         }
         if e.id == 130 {
             if let Some(l) = compile_light(e, &label, &mut problems, &mut notes) {
                 p.lights.push(l);
+                owners.push((idx, BL_LIGHT, p.lights.len() - 1));
             }
             continue;
         }
@@ -173,18 +176,21 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
         if e.id == 140 {
             if let Some(r) = compile_ring(e, idx, &mut p, &label, &mut problems, &mut notes, &gfx.header) {
                 p.rings.push(r);
+                owners.push((idx, BL_RING, p.rings.len() - 1));
             }
             continue;
         }
         if e.id == 210 {
             if let Some(g) = compile_grid(e, idx, &mut p, &label, &mut problems, &mut notes, &gfx.header) {
                 p.grids.push(g);
+                owners.push((idx, BL_GRID, p.grids.len() - 1));
             }
             continue;
         }
         if e.id == 110 {
             if let Some(r) = compile_ribbon(e, idx, &mut p, &label, &mut problems, &mut notes, &gfx.header) {
                 p.ribbons.push(r);
+                owners.push((idx, BL_RIBBON, p.ribbons.len() - 1));
             }
             continue;
         }
@@ -202,6 +208,7 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
             }
             if let Some(c) = compile_container(e, &label, &mut problems, &mut notes) {
                 p.containers.push(c);
+                owners.push((idx, BL_CONTAINER, p.containers.len() - 1));
             }
             continue;
         }
@@ -210,8 +217,34 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
             continue;
         }
         match compile_decal(e, idx, &mut p, &label, &mut problems, &mut notes) {
-            Some(d) => p.decals.push(d),
+            Some(d) => {
+                p.decals.push(d);
+                owners.push((idx, BL_DECAL, p.decals.len() - 1));
+            }
             None => {}
+        }
+    }
+    // BindEle: Bahn des Ziels an jedes gebundene Element (wie A3DGFXEx::UpdateBindEle über den Namen; gleiche Namen: der
+    // letzte gilt wie in m_EleMap; fehlt das Ziel, ist das Element ungebunden)
+    for (idx, list, li) in owners {
+        let e = &gfx.elements[idx];
+        let label = format!("Element {} ({}, {})", idx + 1, e.id, e.data.get("Name").unwrap_or(""));
+        let Some(track) = bind_track(gfx, idx, &label, &mut problems, &mut notes) else {
+            continue;
+        };
+        let b = Some(Box::new(track));
+        match list {
+            BL_DECAL => p.decals[li].bind = b,
+            BL_PARTICLE => {
+                p.particles[li].bind = b;
+                p.particles[li].pflags |= PA_BIND_ELE;
+                crate::bind::fill_table(&mut p.particles[li]);
+            }
+            BL_RING => p.rings[li].bind = b,
+            BL_RIBBON => p.ribbons[li].bind = b,
+            BL_GRID => p.grids[li].bind = b,
+            BL_LIGHT => p.lights[li].bind = b,
+            _ => p.containers[li].bind = b,
         }
     }
     // Partikel mit DummyEle: Index ihres Dummy-Containers (ohne GfxPath: keiner, sie zeigen nichts - wie die Knoten)
@@ -263,9 +296,6 @@ fn compile_decal(e: &Element, idx: usize, p: &mut Program, label: &str, problems
     let d0 = &e.data;
     let n_before = problems.len();
     let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
-    if d0.get("BindEle").map(|v| !v.is_empty()).unwrap_or(false) {
-        problems.push(format!("{}: BindEle (Zeit eines anderen Elements) noch nicht nativ", label));
-    }
     if d0.get("ShaderFile").map(|v| !v.is_empty()).unwrap_or(false) || !e.ps_consts.is_empty() {
         problems.push(format!("{}: Pixel-Shader (ShaderFile / PSConst) noch nicht nativ", label));
     }
@@ -531,9 +561,6 @@ fn compile_ribbon(e: &Element, idx: usize, p: &mut Program, label: &str, problem
     let d0 = &e.data;
     let n_before = problems.len();
     let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
-    if d0.get("BindEle").map(|v| !v.is_empty()).unwrap_or(false) {
-        problems.push(format!("{}: BindEle (Zeit eines anderen Elements) noch nicht nativ", label));
-    }
     if d0.get("ShaderFile").map(|v| !v.is_empty()).unwrap_or(false) || !e.ps_consts.is_empty() {
         problems.push(format!("{}: Pixel-Shader (ShaderFile / PSConst) noch nicht nativ", label));
     }
@@ -664,9 +691,6 @@ fn compile_ribbon(e: &Element, idx: usize, p: &mut Program, label: &str, problem
 fn compile_light(e: &Element, label: &str, problems: &mut Vec<String>, notes: &mut Vec<String>) -> Option<Light> {
     let d0 = &e.data;
     let n_before = problems.len();
-    if d0.get("BindEle").map(|v| !v.is_empty()).unwrap_or(false) {
-        problems.push(format!("{}: BindEle (Zeit eines anderen Elements) noch nicht nativ", label));
-    }
     if !e.loose_ctrls.is_empty() {
         problems.push(format!("{}: CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
@@ -747,6 +771,7 @@ fn compile_light(e: &Element, label: &str, problems: &mut Vec<String>, notes: &m
         spot_angle: (fd("Phi", 90.0) * 0.5).clamp(0.01, 179.9) as f32,
         spot_att: spot_att as f32,
         keypoints: kps,
+        bind: None,
     })
 }
 
@@ -832,9 +857,6 @@ fn compile_container(e: &Element, label: &str, problems: &mut Vec<String>, notes
         return None;
     }
     let n_before = problems.len();
-    if d0.get("BindEle").map(|v| !v.is_empty()).unwrap_or(false) {
-        problems.push(format!("{}: BindEle (Zeit eines anderen Elements) noch nicht nativ", label));
-    }
     if !e.loose_ctrls.is_empty() {
         problems.push(format!("{}: CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
@@ -872,6 +894,7 @@ fn compile_container(e: &Element, label: &str, problems: &mut Vec<String>, notes
         play_speed: f(d0, "PlaySpeed", 1.0),
         path,
         keypoints: keypoints_of(e),
+        bind: None,
     })
 }
 
@@ -920,6 +943,60 @@ pub fn close_programs(progs: &[(&str, &Program)], keep: &mut [bool]) -> Vec<(usi
 
 // Keypoints mit ihren CtrlMethods (CtrlMethodCount je Keypoint, Werte wie particle_entry, 108 mit AlphaOnly) - wie
 // create_id_130.gd _build_keypoints / gfx_keypoint_shader.gd pack_data
+// Ziel eines BindEle: der letzte Eintrag dieses Namens (A3DGFXEx::AddElement überschreibt m_EleMap[Name])
+fn bind_target(gfx: &GfxText, idx: usize) -> Option<usize> {
+    let name = gfx.elements[idx].data.get("BindEle").map(|v| v.trim()).filter(|v| !v.is_empty())?;
+    gfx.elements.iter().rposition(|x| x.data.get("Name").map(|n| n.trim() == name).unwrap_or(false))
+}
+
+// Bahn des Ziels eines gebundenen Elements (S3b, bind.rs): Zeiten wie die Elemente (ohne Dauer: 3000 ms Ersatz), Keypoints
+// samt CtrlMethods wie bei Ringen / Lichtern; ist das Ziel selbst gebunden, hängt dessen Ziel als next daran. None = nicht
+// gebunden (kein BindEle, Ziel fehlt - dann ist das Element ungebunden wie im Original - oder eine Schleife)
+fn bind_track(gfx: &GfxText, idx: usize, label: &str, problems: &mut Vec<String>, notes: &mut Vec<String>)
+    -> Option<BindTrack> {
+    let name = gfx.elements[idx].data.get("BindEle").map(|v| v.trim().to_string()).filter(|v| !v.is_empty())?;
+    let mut chain: Vec<usize> = vec![idx];
+    let mut cur = idx;
+    let mut tracks: Vec<BindTrack> = Vec::new();
+    while let Some(t) = bind_target(gfx, cur) {
+        if chain.contains(&t) {
+            problems.push(format!("{}: BindEle im Kreis ({}) - so lädt das Original nicht", label, name));
+            return None;
+        }
+        chain.push(t);
+        let te = &gfx.elements[t];
+        let (start, total0, endless) = element_times(te);
+        let zero = total0 <= start && !endless;
+        let d0 = &te.data;
+        tracks.push(BindTrack {
+            flags: bit(endless, EL_ENDLESS) | bit(zero, EL_ZERO_SPAN),
+            start,
+            total: if zero { start + 3000.0 } else { total0 },
+            repeat: d0.get("RepeatCount").map(|v| text::to_int(v) as f32).unwrap_or(0.0),
+            delay: d0.get("RepeatDelay").map(|v| text::to_int(v) as f32).unwrap_or(0.0),
+            keypoints: keypoints_of(te),
+            next: None,
+        });
+        if te.all_ctrls().iter().any(|c| c.ctype == 110) {
+            problems.push(format!("{}: BindEle-Ziel mit Pfad (CtrlType 110) noch nicht nativ", label));
+        }
+        cur = t;
+    }
+    if tracks.is_empty() {
+        notes.push(format!("{}: BindEle {} fehlt in der GFX - ungebunden wie im Original", label, name));
+        return None;
+    }
+    if tracks.len() > 1 {
+        notes.push(format!("{}: BindEle-Kette mit {} Gliedern", label, tracks.len()));
+    }
+    let mut out: Option<BindTrack> = None;
+    while let Some(mut t) = tracks.pop() {
+        t.next = out.map(Box::new);
+        out = Some(t);
+    }
+    out
+}
+
 fn keypoints_of(e: &Element) -> Vec<KeyPoint> {
     let ctrls: Vec<&Ctrl> = e.all_ctrls();
     let mut kps: Vec<KeyPoint> = Vec::new();
@@ -960,9 +1037,6 @@ fn compile_ring(e: &Element, idx: usize, p: &mut Program, label: &str, problems:
     let d0 = &e.data;
     let n_before = problems.len();
     let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
-    if d0.get("BindEle").map(|v| !v.is_empty()).unwrap_or(false) {
-        problems.push(format!("{}: BindEle (Zeit eines anderen Elements) noch nicht nativ", label));
-    }
     if d0.get("ShaderFile").map(|v| !v.is_empty()).unwrap_or(false) || !e.ps_consts.is_empty() {
         problems.push(format!("{}: Pixel-Shader (ShaderFile / PSConst) noch nicht nativ", label));
     }
@@ -1039,6 +1113,7 @@ fn compile_ring(e: &Element, idx: usize, p: &mut Program, label: &str, problems:
         speed1: d0.nth("TexSpeed", 0).map(text::to_float).unwrap_or(0.0),
         speed2: d0.nth("TexSpeed", 1).map(text::to_float).unwrap_or(0.0),
         keypoints: keypoints_of(e),
+        bind: None,
     })
 }
 
@@ -1055,9 +1130,6 @@ fn compile_grid(e: &Element, idx: usize, p: &mut Program, label: &str, problems:
     let d0 = &e.data;
     let n_before = problems.len();
     let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
-    if d0.get("BindEle").map(|v| !v.is_empty()).unwrap_or(false) {
-        problems.push(format!("{}: BindEle (Zeit eines anderen Elements) noch nicht nativ", label));
-    }
     if d0.get("ShaderFile").map(|v| !v.is_empty()).unwrap_or(false) || !e.ps_consts.is_empty() {
         problems.push(format!("{}: Pixel-Shader (ShaderFile / PSConst) noch nicht nativ", label));
     }
@@ -1185,6 +1257,7 @@ fn compile_grid(e: &Element, idx: usize, p: &mut Program, label: &str, problems:
         key_times,
         keys,
         keypoints: keypoints_of(e),
+        bind: None,
     })
 }
 
@@ -1343,9 +1416,6 @@ fn compile_particle(e: &Element, idx: usize, p: &mut Program, label: &str, probl
     let d0 = &e.data;
     let n_before = problems.len();
     let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
-    if d0.get("BindEle").map(|v| !v.is_empty()).unwrap_or(false) {
-        problems.push(format!("{}: BindEle (Zeit eines anderen Elements) noch nicht nativ", label));
-    }
     if d0.get("ShaderFile").map(|v| !v.is_empty()).unwrap_or(false) || !e.ps_consts.is_empty() {
         problems.push(format!("{}: Pixel-Shader (ShaderFile / PSConst) noch nicht nativ", label));
     }

@@ -44,6 +44,7 @@ pub const PA_AXIS: u32 = 2048; // ein Affector mit Achse (102 - 104) hat Pos: Ac
 pub const PA_EMIT: u32 = 4096; // Emitter_Enabled
 pub const PA_DUMMY: u32 = 8192; // DummyEle: statt Vierecken je Partikel eine Kopie der Unter-GFX des Dummy-Containers (dummy)
 pub const PA_AVG_SEQ: u32 = 16384; // IsAvgGenSeq (125, fehlt: an): feste Schritte 1 / AvgGenSeg nacheinander statt zufälliger Stufe
+pub const PA_BIND_ELE: u32 = 32768; // BindEle (S3b): Ort / Drehung des Emitters von einem anderen Element (bind.rs, je Bild vom Prozessor)
 
 // Licht 130 (G8a): A3DLIGHTTYPE und Schalter
 pub const LI_POINT: u32 = 1;
@@ -108,6 +109,7 @@ pub struct Decal {
     pub shift: [f32; 3], // Versatz der Fläche (Knoten-Aufbau: Elementnummer * 1 mm entlang der Blickrichtung)
     pub ctrls: Vec<CtrlEntry>,
     pub orbits: Vec<OrbitEntry>,
+    pub bind: Option<Box<BindTrack>>, // BindEle (S3b)
 }
 
 impl Decal {
@@ -192,6 +194,12 @@ pub struct Particle {
     pub avg_seg: f32,
     pub avg_steps: f32,
     pub curve: Vec<[f32; 4]>,
+    pub bind: Option<Box<BindTrack>>, // BindEle (S3b)
+    // BindEle an ungebundenen Partikeln (IsBind 0): Lage des Ziels über die Uhr der Partikel (bind.rs emit_table, je Probe
+    // (Ort, 0), Drehung; Abstand bind_dt ms) - aus bind abgeleitet (fill_table), nicht im Paket; Prozessor und Grafikkarte
+    // lesen dieselben Proben
+    pub bind_dt: f32,
+    pub bind_table: Vec<[f32; 4]>,
 }
 
 impl Particle {
@@ -226,6 +234,40 @@ fn el_end_ms(flags: u32, start: f32, total: f32, repeat: f32, delay: f32) -> f32
     start + repeat * span + (repeat - 1.0) * delay.max(0.0)
 }
 
+// Listen eines Programms, an deren Elementen eine BindTrack hängen kann (Paket-Block KIND_BIND)
+pub const BL_DECAL: u32 = 0;
+pub const BL_PARTICLE: u32 = 1;
+pub const BL_RING: u32 = 2;
+pub const BL_RIBBON: u32 = 3;
+pub const BL_GRID: u32 = 4;
+pub const BL_LIGHT: u32 = 5;
+pub const BL_CONTAINER: u32 = 6;
+
+// BindEle (S3b, A3DGFXElement::GetCurKeyPoint): ein gebundenes Element nimmt Ort und Richtung vom aktuellen Keypoint seines
+// Ziels (Farbe, Scale, Rad_2D bleiben seine eigenen) und ist aus, solange das Ziel nicht aktiv ist. Die Bahn des Ziels: seine
+// Zeiten und Keypoints samt CtrlMethods (kpeval.rs); next = das Ziel ist selbst gebunden (die Kette nimmt Ort und Richtung
+// vom letzten Glied, aktiv nur, wenn alle Glieder aktiv sind).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BindTrack {
+    pub flags: u32, // EL_ENDLESS / EL_ZERO_SPAN des Ziels
+    pub start: f32,
+    pub total: f32,
+    pub repeat: f32,
+    pub delay: f32,
+    pub keypoints: Vec<KeyPoint>,
+    pub next: Option<Box<BindTrack>>,
+}
+
+impl BindTrack {
+    // Glieder der Kette (1 ohne next)
+    pub fn len(&self) -> usize {
+        1 + self.next.as_ref().map(|n| n.len()).unwrap_or(0)
+    }
+    pub fn has_endless(&self) -> bool {
+        self.flags & EL_ENDLESS != 0
+    }
+}
+
 // Keypoint mit seinen CtrlMethods (G8a, für Elemente mit CPU-Treiber wie gfx_keypoint_eval.gd; Werte der CtrlMethods wie
 // die Partikel-Einträge, compile.rs particle_entry, 108 mit AlphaOnly)
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -257,6 +299,7 @@ pub struct Light {
     pub spot_angle: f32, // Grad (halber Kegel)
     pub spot_att: f32,
     pub keypoints: Vec<KeyPoint>,
+    pub bind: Option<Box<BindTrack>>, // BindEle (S3b)
 }
 
 // Ring 140 (G8a, A3DGFXRing wie create_id_140.gd): Band um die Y-Achse aus Sects Vierecken, Lage / Farbe / Scale aus den
@@ -285,6 +328,7 @@ pub struct Ring {
     pub speed1: f32,
     pub speed2: f32,
     pub keypoints: Vec<KeyPoint>,
+    pub bind: Option<Box<BindTrack>>, // BindEle (S3b)
 }
 
 impl Ring {
@@ -317,6 +361,7 @@ pub struct Container {
     pub play_speed: f32, // PlaySpeed des Containers (mal PlaySpeed der Unter-GFX)
     pub path: String,    // GfxPath wie in der Datei
     pub keypoints: Vec<KeyPoint>,
+    pub bind: Option<Box<BindTrack>>, // BindEle (S3b)
 }
 
 // Band 110 (A3DTrail wie create_id_110.gd / gfx_universal_decal.gd TRAIL_*): eine Fläche über die aktive Zeit des Elements,
@@ -352,6 +397,7 @@ pub struct Ribbon {
     pub ctrls: Vec<CtrlEntry>, // 110: b = [erster Punkt in paths, Anzahl, CalcDir, 0]
     pub orbits: Vec<OrbitEntry>,
     pub paths: Vec<[f32; 3]>,
+    pub bind: Option<Box<BindTrack>>, // BindEle (S3b)
 }
 
 // Gitter 210 (A3DGridDecalEx wie create_id_210.gd auf dem Rahmen von create_id_140.gd): w x h Punkte mit Farbe, je Feld zwei
@@ -381,6 +427,7 @@ pub struct Grid {
     pub key_times: Vec<f32>,    // Grid-Animation: ms ab StartTime
     pub keys: Vec<[f32; 7]>,    // je Schlüssel w * h Punkte wie points
     pub keypoints: Vec<KeyPoint>,
+    pub bind: Option<Box<BindTrack>>, // BindEle (S3b)
 }
 
 impl Grid {

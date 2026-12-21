@@ -22,6 +22,7 @@
 
 use godot::prelude::*;
 
+pub mod bind;
 pub mod compile;
 pub mod draw;
 pub mod eval;
