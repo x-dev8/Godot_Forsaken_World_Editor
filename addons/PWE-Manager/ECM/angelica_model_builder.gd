@@ -243,6 +243,10 @@ func build_mesh_instance(ski: Dictionary, sk: Skeleton3D, bon: Dictionary) -> Me
 		by_name[bon["bones"][i]["name"]] = i
 	# Skin-Bone-Index -> Skelett-Bone (-1 = Skelett selbst)
 	var skin_bones = PackedInt32Array()
+	if ski.has("ske_bones"): # .ski Version 8: Index = Skelett-Bone, danach das Skelett selbst
+		for i in int(ski["ske_bones"]):
+			skin_bones.append(i if i < bon["bones"].size() else -1)
+		skin_bones.append(-1)
 	for name in ski["bone_names"]:
 		var b = by_name.get(name, -2)
 		if b == -2:
@@ -585,13 +589,22 @@ func build_actions(smd: Dictionary, bon: Dictionary, sk: Skeleton3D) -> Animatio
 	var smd_dir = smd["path"].get_base_dir()
 	var tck_dir = files.resolve(smd["tcks"], smd_dir) if smd["tcks"] != "" else smd_dir
 	for act in smd["actions"]:
-		var stck_path = files.resolve(act["stck"], tck_dir) if tck_dir != "" else ""
-		if stck_path == "":
-			_warn("Aktion " + act["name"] + ": " + act["stck"] + " nicht gefunden")
-			continue
-		if not _stck_cache.has(stck_path):
-			_stck_cache[stck_path] = reader.read_stck(stck_path)
-		var st: Dictionary = _stck_cache[stck_path]
+		var st: Dictionary
+		if str(act["stck"]) == "":
+			# .smd unter Version 7: Spuren im Skelett (.bon Version 5); mit einem neueren Skelett verwirft das Original die
+			# Aktionen ("abandon actions")
+			if not bon.has("tracks"):
+				_warn("Aktion " + act["name"] + ": alte .smd mit Skelett ab Version 6 - verworfen wie im Original")
+				continue
+			st = {"fps": maxi(1, bon["fps"]), "tracks": bon["tracks"]}
+		else:
+			var stck_path = files.resolve(act["stck"], tck_dir) if tck_dir != "" else ""
+			if stck_path == "":
+				_warn("Aktion " + act["name"] + ": " + act["stck"] + " nicht gefunden")
+				continue
+			if not _stck_cache.has(stck_path):
+				_stck_cache[stck_path] = reader.read_stck(stck_path)
+			st = _stck_cache[stck_path]
 		if st.has("error"):
 			_warn("Aktion " + act["name"] + ": " + st["error"])
 			continue

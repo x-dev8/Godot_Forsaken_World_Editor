@@ -4,13 +4,16 @@ extends RefCounted
 # ====================================================
 # Liest die Angelica-2-Modelldateien (wie A3DSkinModelMan / A3DSkeleton / A3DSkin /
 # A3DSklTrackSet in Angelica2.2/Angelica3D). Alle beginnen mit "MOXB" (AFile binär).
-#   .smd v8:  Skelett (.bon), Skins (.ski), Aktionen (Name, Start-/End-Frame, .stck)
-#   .bon v6:  Bones (Relativ- und BoneInit-Matrix, Flags), Joints, Hooks
-#   .ski v9:  Bone-Namen, Texturen, Materialien, Skin- und Rigid-Meshes
+#   .smd v8:  Skelett (.bon), Skins (.ski), Aktionen (Name, Start-/End-Frame, .stck); v5 - v7 ohne Spuren-Ordner, die
+#             Aktionen vor v7 ohne .stck (Spuren im Skelett), vor v6 mit Joint-Aktionen
+#   .bon v6:  Bones (Relativ- und BoneInit-Matrix, Flags), Joints, Hooks; v5 dazu je Joint die Spuren der Aktionen
+#   .ski v9:  Bone-Namen, Texturen, Materialien, Skin- und Rigid-Meshes; v8 ohne Bone-Namen (Index = Skelett-Bone)
 #   .stck v1: je Joint eine Positions- und eine Rotationsspur (Keys + Segmente)
+# Die alten Versionen (Performance-Fahrplan 4, S3d: z.B. die Eiszapfen 冰刺 des Eispfeil-Frosts, .smd 5 / .bon 5 / .ski 8)
+# wie A3DSkinModelMan::LoadModelFromFile, A3DSkeleton::Load, A3DSkin::Load.
 # Matrizen sind Zeilenvektor-Matrizen (v * M): Zeile 0-2 = Achsen, Zeile 3 = Position;
 # in Godot werden die Zeilen zu Spalten. Koordinaten bleiben wie in Angelica (wie im GFX-Plugin).
-# Ältere Versionen (unter 1 % der Spieldaten) liefern {"error": ...}.
+# Noch ältere Versionen liefern {"error": ...}.
 # ====================================================
 
 const BONE_FLAG_FLIPPED = 0x02 # A3DBone::FLAG_FLIPPED: X-Achse gespiegelt
@@ -109,16 +112,33 @@ func read_smd(path: String) -> Dictionary:
 	var n_act = r.i32()
 	var n_hanger = r.i32()
 	r.skip(4 + 60) # iNumProp, aReserved
-	if ver != 8:
+	if ver < 5 or ver > 8:
 		return _err(path, ".smd-Version %d wird noch nicht unterstützt" % ver)
-	var out = {"path": path, "bon": _text(r.astr()), "skins": [], "actions": [], "hangers": n_hanger}
+	var out = {"path": path, "bon": _text(r.astr()), "skins": [], "actions": [], "hangers": n_hanger, "version": ver}
 	for i in n_skin:
 		out["skins"].append(_text(r.astr()))
 	out["phys"] = _text(r.astr())
-	out["tcks"] = _text(r.astr())
+	# Ordner der Spuren: ab Version 8 in der Datei, davor "tcks_<Name>" (A3DSkinModelMan::LoadModelFromFile)
+	out["tcks"] = _text(r.astr()) if ver >= 8 else "tcks_" + path.get_file().get_basename()
 	for i in n_act:
-		var act = {"name": _text(r.astr()), "start": r.f32(), "end": r.f32()}
-		act["stck"] = _text(r.astr())
+		var act = {"name": _text(r.astr())}
+		if ver < 6:
+			# FILEACTIONDATA (Gruppe, Joints, Bits), dann je Joint FILEJOINTACTION - Start / Ende vom ersten
+			r.skip(4)
+			var n_joint = r.i32()
+			r.skip(4)
+			act["start"] = 0.0
+			act["end"] = 0.0
+			if n_joint >= 1:
+				r.skip(4)
+				act["start"] = r.f32()
+				act["end"] = r.f32()
+				r.skip(8 + 20 * (n_joint - 1))
+		else:
+			act["start"] = r.f32() # FILEACTIONDATA6
+			act["end"] = r.f32()
+		# Spuren: ab Version 7 eine .stck je Aktion, davor im Skelett (.bon unter Version 6, read_bon "tracks")
+		act["stck"] = _text(r.astr()) if ver >= 7 else ""
 		out["actions"].append(act)
 	if not r.ok:
 		return _err(path, "Datei zu kurz")
@@ -139,7 +159,7 @@ func read_bon(path: String) -> Dictionary:
 	r.skip(8) # iAnimStart, iAnimEnd
 	var fps = r.i32()
 	r.skip(64)
-	if ver != 6:
+	if ver < 5 or ver > 6:
 		return _err(path, ".bon-Version %d wird noch nicht unterstützt" % ver)
 	var bones = []
 	for i in n_bone:
@@ -155,10 +175,14 @@ func read_bon(path: String) -> Dictionary:
 		bones.append(bone)
 	r.skip(4 * n_joint) # Joint-Typen
 	var joints = []
+	var tracks = {}
 	for i in n_joint:
 		var joint = {"name": _text(r.astr()), "parent_bone": r.i32(), "child_bone": r.i32()}
 		r.skip(4) # iSiblingJoint
 		joints.append(joint)
+		if ver < 6:
+			# Version 5: die Spuren der Aktionen stehen je Joint im Skelett (A3DSklTrackSet::LoadBoneTrack) - wie eine .stck
+			tracks[i] = {"pos": _read_track(r, false), "rot": _read_track(r, true)}
 	var hooks = []
 	for i in n_hook:
 		var hook = {"name": _text(r.astr())}
@@ -168,7 +192,10 @@ func read_bon(path: String) -> Dictionary:
 		hooks.append(hook)
 	if not r.ok or r.p != r.b.size():
 		return _err(path, "Format passt nicht")
-	return {"path": path, "fps": fps, "bones": bones, "joints": joints, "hooks": hooks}
+	var out = {"path": path, "fps": fps, "bones": bones, "joints": joints, "hooks": hooks, "version": ver}
+	if ver < 6:
+		out["tracks"] = tracks
+	return out
 
 
 # ====================================================
@@ -185,16 +212,22 @@ func read_ski(path: String) -> Dictionary:
 	var n_tex = r.i32()
 	var n_mat = r.i32()
 	var n_bone = r.i32()
-	r.skip(8) # fMinWeight, iNumSkeBone
+	r.skip(4) # fMinWeight
+	var n_ske = r.i32() # iNumSkeBone
 	var n_other = r.i32() + r.i32() # Supple, Muscle
 	r.skip(52)
-	if ver != 9:
+	if ver < 8 or ver > 9:
 		return _err(path, ".ski-Version %d wird noch nicht unterstützt" % ver)
 	if n_morph + n_other > 0:
 		return _err(path, "Morph-/Supple-/Muscle-Meshes werden nicht unterstützt")
-	var out = {"path": path, "bone_names": [], "textures": [], "materials": [], "skin_meshes": [], "rigid_meshes": []}
-	for i in n_bone:
-		out["bone_names"].append(_text(r.astr()))
+	var out = {"path": path, "bone_names": [], "textures": [], "materials": [], "skin_meshes": [], "rigid_meshes": [],
+		"version": ver}
+	if ver >= 9:
+		for i in n_bone:
+			out["bone_names"].append(_text(r.astr()))
+	else:
+		# Version 8 ohne Bone-Namen: Skin-Bone i = Skelett-Bone i, Index iNumSkeBone = das Skelett selbst (A3DSkin::BindSkeleton)
+		out["ske_bones"] = n_ske
 	for i in n_tex:
 		out["textures"].append(_text(r.astr()))
 	for i in n_mat:
