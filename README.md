@@ -50,7 +50,9 @@ an editor plugin that reads the original game data, plus a playable client/serve
   many skills and the straight bolts) and effects with 3D models (wings, mounts, weapons, the shovel) now run in the
   fast native effect runtime too instead of as scene nodes: 1,441 instead of 660 of the 1,730 skill effects and 12,794
   instead of 7,605 of the other effects. The models themselves are still drawn by the same model code as before, so
-  they look the same. The runtime plays their sounds like the original (a random file from the effect's list, its volume
+  they look the same.
+- The frost of *Eispfeil* now shows its ice spikes around the target's feet, not only the mist. They, and 20 other
+  effect models in older file versions, could not be read before and were missing. The runtime plays their sounds like the original (a random file from the effect's list, its volume
   and pitch range, repeats, the position taken from the effect, silent beyond the maximum distance) and returns the
   camera exactly to its place when a shake ends or the effect is stopped.
 - Effect parts bound to another part of the same effect now follow it as in the original, e.g. the sparks around a
