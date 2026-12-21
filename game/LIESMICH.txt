@@ -134,6 +134,7 @@ Aufbau
                           alte Modell-Dateien (.smd 5 / .bon 5 / .ski 8: Eiszapfen 冰刺, Aktionen von 狮子吼),
                           Eispfeil-Frost ohne Spieldaten wie im exportierten Client (umgewandelte Texturen + Modell);
                           S3e: leere GFX und Container mit fehlender Unter-GFX nativ (zeichnen dort nichts);
+                          S3f: Pixel-Shader der .sdr nativ (Werte im Material, Elementzeit je Ecke / im Partikel-Shader);
                           ohne Server
   tests/native_compare.gd Bildvergleich Knoten-GFX <-> native Laufzeit (Performance-Fahrplan-3 N2), mit Fenster: 14 Decal-GFX
                           (dazu ein Zielring mit MatchSurface), 7 Partikel-GFX (C2a), 3 Warp-GFX vor einem Schachbrett und

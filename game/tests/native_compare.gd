@@ -139,6 +139,17 @@ const MODEL_LIST = [
 	"人物/击中/血魔_焰魔杀攻击模型.gfx", # 4 Modelle mit einmaliger Aktion
 	"怪物/技能/章鱼怪技普通攻击2.gfx", # Aktion einmal, AlphaCmp, WriteZ
 ]
+# Pixel-Shader der .sdr (S3f): Auflösen (Modus 1), mit Rand-Alpha (2) / Randfarbe (3), Fließen (5) an Decals, Partikeln und
+# Ringen - über den Manager wie die Container (Elementzeit je Ecke bzw. im Partikel-Shader). Nummern nach MODEL_LIST.
+const DISSOLVE_LIST = [
+	"人物/技能/狼人/破碎2_魔版.gfx", # Decal 100, Auflösen
+	"人物/技能/狼人/刺客_封.gfx", # Decals 100, Auflösen mit Rand-Alpha
+	"人物/击中/神版_缠影斩_击中效果.gfx", # Decals 100, Fließen (Modus 5) und Auflösen
+	"怪物/通用/死亡灰飞.gfx", # Partikel 123, Auflösen
+	"怪物/技能/火焰战神_技能攻击_溶解子效果.gfx", # Partikel 123, Randfarbe
+	"怪物/技能/boss_烈焰风暴（旋风版）子效果.gfx", # Partikel 124, Auflösen
+	"人物/技能/刺客/暗影漩涡_旋转氛围.gfx", # Ringe 140, Auflösen
+]
 const FRACTIONS = [0.02, 0.15, 0.3, 0.5, 0.7, 0.9]
 const FLOOR = 3 # 0-255: dunkler gilt als Hintergrund
 const BIG = 24 # 0-255: "große" Abweichung
@@ -213,6 +224,11 @@ func _run() -> void:
 		if only >= 0 and n != only:
 			continue
 		await _compare_container(n, MODEL_LIST[j], "Modell")
+	for j in DISSOLVE_LIST.size():
+		var n = GFX_LIST.size() + CONTAINER_LIST.size() + BIND_LIST.size() + MODEL_LIST.size() + j
+		if only >= 0 and n != only:
+			continue
+		await _compare_container(n, DISSOLVE_LIST[j], "Pixel-Shader")
 	if bench:
 		await _bench(GFX_LIST[BENCH_GFX])
 	await _finish()

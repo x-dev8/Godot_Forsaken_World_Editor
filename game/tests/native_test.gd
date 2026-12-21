@@ -134,6 +134,7 @@ func _run() -> void:
 		_check_s3b()
 		_check_s3d()
 		_check_s3e()
+		_check_s3f()
 	Sources.release()
 	Parser.release_decoder()
 	FwGfx.release()
@@ -1037,6 +1038,43 @@ func _check_s3e() -> void:
 		str(in_pack), str(he >= 0 and grp.alive(he)), str(prep), str(kids), str(subs)],
 		in_pack and prep and grp.alive(he) and no_kid and not grp.has(missing))
 	grp.release()
+	grp.free()
+
+# S3f: Pixel-Shader der .sdr nativ - die Element-Infos tragen .sdr / ShaderTex / PSConst, das Material bekommt dieselben Werte wie
+# die Knoten (Dis_Mode, Dis_Tex, Dis_Keys) und der Shader nimmt die Elementzeit je Ecke (UV2.y) bzw. aus dem Partikel-Shader
+func _check_s3f() -> void:
+	var grp = FwGfx.new_manager()
+	if grp == null:
+		_check("S3f: Effekt-Manager fehlt", false)
+		return
+	var imp = Sources.importer()
+	var decal = "人物/技能/狼人/刺客_封.gfx" # Decals mit 溶解边缘半透 (Modus 2)
+	var part = "怪物/通用/死亡灰飞.gfx" # Partikel 123 mit 溶解 (Modus 1)
+	var info_ok = false
+	var mode = -1
+	var tex_ok = false
+	var code_ok = false
+	var gpu_ok = false
+	if grp.has(decal) and grp.has(part):
+		for info in grp.element_infos(decal):
+			if info.has("shader"):
+				info_ok = str(info["shader"].get("sdr", "")).ends_with(".sdr") and not info["shader"].get("consts", []).is_empty()
+				break
+		var mats = FwGfx.element_materials(grp.element_infos(decal), Callable(imp, "source_texture"))
+		for m in mats:
+			var dm = m.get_shader_parameter("Dis_Mode") if m != null else null
+			if dm != null and int(dm) > 0:
+				mode = int(dm)
+				tex_ok = m.get_shader_parameter("Dis_Tex") != null
+				code_ok = "float dis_t = UV2.y;" in m.shader.code
+				break
+		var pm = FwGfx.element_materials(grp.element_infos(part), Callable(imp, "source_texture"), false, true)
+		for m in pm:
+			var dm = m.get_shader_parameter("Dis_Mode") if m != null else null
+			if dm != null and int(dm) == 1:
+				gpu_ok = "float dis_t = v_dis_t;" in m.shader.code
+	_check("S3f: Pixel-Shader im Paket (Infos %s), Decal-Material Modus %d mit Muster %s, Zeit je Ecke %s; GPU-Partikel mit Zeit des Emitters %s" % [
+		str(info_ok), mode, str(tex_ok), str(code_ok), str(gpu_ok)], info_ok and mode == 2 and tex_ok and code_ok and gpu_ok)
 	grp.free()
 
 func _find_script(n: Node, file: String) -> Node:
