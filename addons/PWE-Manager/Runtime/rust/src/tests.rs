@@ -1504,3 +1504,28 @@ GFXELEMENTCOUNT: 0
     assert_eq!(p.default_scale, 1.5);
     assert_eq!(&pack::read_single(&pack::single(p)).expect("lesbar"), p);
 }
+
+// S3f: Pixel-Shader der .sdr an einem Decal: Modus 1 (溶解) mit ShaderTex und PSConst-Spur kommt ins Programm und übersteht das
+// Paket; eine Modell-Art (高光, Modus 7) zeichnen die Knoten am Decal wie ohne .sdr - kein Problem, kein Eintrag
+#[test]
+fn pixel_shader_decal() {
+    let ps = "TexFile: 光效\\环.dds\nShaderFile: 溶解.sdr\nShaderTex: 溶解\\噪声.dds\nPSConstCount: 2\nPSConstIndex: 0\n\
+PSConstValue: 0.000000, 0.500000, 0.000000, 0.000000\nPSLoopCount: 2\nPSTargetCount: 2\nPSInterval: 400\n\
+PSConstValue: 1.000000, 0.250000, 0.000000, 0.000000\nPSInterval: 600\nPSConstValue: 0.300000, 0.000000, 0.000000, 0.000000\n\
+PSConstIndex: 2\nPSConstValue: 1.000000, 0.200000, 0.100000, 1.000000\nPSLoopCount: 0\nPSTargetCount: 0\n";
+    let src = SAMPLE.replacen("TexFile: 光效\\环.dds\n", ps, 1);
+    let c = compile(&src);
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    let p = &c.program;
+    assert_eq!(p.shaders.len(), 1);
+    let s = &p.shaders[0];
+    assert_eq!((s.list, s.index, s.sdr.as_str(), s.tex.as_str()), (BL_DECAL, 0, "溶解.sdr", "溶解\\噪声.dds"));
+    assert_eq!(s.consts.len(), 2);
+    assert_eq!((s.consts[0].index, s.consts[0].loops, s.consts[0].value[1]), (0, 2, 0.5));
+    assert_eq!(s.consts[0].targets, vec![(400, [1.0, 0.25, 0.0, 0.0]), (600, [0.3, 0.0, 0.0, 0.0])]);
+    assert_eq!(s.consts[1].value, [1.0, 0.2, 0.1, 1.0]);
+    assert_eq!(&pack::read_single(&pack::single(p)).expect("lesbar"), p);
+    let hl = compile(&src.replace("ShaderFile: 溶解.sdr", "ShaderFile: 高光.sdr"));
+    assert!(hl.problems.is_empty() && hl.program.shaders.is_empty(), "{:?}", hl.problems);
+    assert_eq!(sdr_mode("shaders\\流动.SDR"), 5);
+}

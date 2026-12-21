@@ -89,6 +89,7 @@ uniform int fw_rows = 0;
 varying vec2 v_uv;
 varying vec4 v_color;
 varying float v_alive;
+varying float v_dis_t; // S3f: Elementzeit des Emitters in ms (Pixel-Shader der .sdr) wie v_current_time - LocalStartTime
 
 const int PW = 256;
 const int EW = 256;
@@ -606,6 +607,7 @@ vec3 xfd(vec4 r0, vec4 r1, vec4 r2, vec3 d) {
 
 void vertex() {
 	v_alive = 0.0;
+	v_dis_t = 0.0;
 	v_uv = vec2(0.0);
 	v_color = vec4(0.0);
 	vec3 world = vec3(0.0);
@@ -707,6 +709,7 @@ void vertex() {
 				float frame = 0.0;
 				uint seed = uint(h0.w);
 				float v_time = r1.x;
+				v_dis_t = max(v_time - pg(P + 1).x, 0.0);
 				if (bit(pf, 256) || bit(pf, 512)) {
 					if (bit(pf, 512)) {
 						frame = min(floor(rnd(seed, e_idx, 9.0) * rows_), rows_ - 1.0) * cols
@@ -769,8 +772,15 @@ static func shader(blend_add: bool, z_off: bool, warp: bool = false) -> Shader:
 	if not _shaders.has(key):
 		var code = SHADER % ["blend_add" if blend_add and not warp else "blend_mix", ", depth_test_disabled" if z_off else "",
 			Parser.WARP_UNIFORM if warp else "", Parser.warp_fragment("tex_color", "COLOR.a") if warp else COLOR_OUT]
-		_shaders[key] = Parser.shared_shader(Parser.add_gfx_alpha(code))
+		_shaders[key] = Parser.shared_shader(_element_time(Parser.add_gfx_alpha(code), "UV2.y"))
 	return _shaders[key]
+
+# Pixel-Shader der .sdr (S3f, gfx_parser.gd add_dissolve): die Knoten-Nachbearbeitung setzt bei Shadern ohne eigene Elementzeit
+# die Uniform Dis_Time ein - bei den nativen teilen sich alle Kopien einer GFX das Material, die Zeit kommt darum je Ecke
+# (UV2.y, draw.rs) bzw. aus dem Partikel-Shader (v_dis_t)
+const DIS_TIME_LINE = "float dis_t = Dis_Time;"
+static func _element_time(code: String, expr: String) -> String:
+	return code.replace(DIS_TIME_LINE, "float dis_t = %s;" % expr)
 
 # GPU-Partikel-Shader (G3) je Mischmodus / Tiefentest / Warp, durch dieselben Nachbearbeitungen wie die übrigen GFX-Shader
 static func particle_shader(blend_add: bool, z_off: bool, warp: bool = false) -> Shader:
@@ -779,7 +789,7 @@ static func particle_shader(blend_add: bool, z_off: bool, warp: bool = false) ->
 		var code = PARTICLE_SHADER.replace("{BLEND}", "blend_add" if blend_add and not warp else "blend_mix") \
 			.replace("{ZOFF}", ", depth_test_disabled" if z_off else "").replace("{WARP}", Parser.WARP_UNIFORM if warp else "") \
 			.replace("{OUT}", Parser.warp_fragment("tex_color", "v_color.a") if warp else PARTICLE_OUT)
-		_shaders[key] = Parser.shared_shader(Parser.add_gfx_alpha(code))
+		_shaders[key] = Parser.shared_shader(_element_time(Parser.add_gfx_alpha(code), "v_dis_t"))
 	return _shaders[key]
 
 static func release() -> void:
@@ -872,8 +882,9 @@ static func element_materials(infos: Array, textures: Callable = Callable(), str
 		var tex_path = str(info["texture"])
 		var warp = bool(info.get("warp", false))
 		var gpu = gpu_particles and int(info.get("kind", 0)) in [120, 121, 122, 123, 124, 125]
-		var key = "%s|%s|%s|%d|%s|%s%s" % [info["blend_add"], info["z_off"], info["src_one"], int(info["priority"]),
-			tex_path.replace("\\", "/").to_lower(), warp, "|gpu" if gpu else ""]
+		var ps: Dictionary = info.get("shader", {})
+		var key = "%s|%s|%s|%d|%s|%s%s%s" % [info["blend_add"], info["z_off"], info["src_one"], int(info["priority"]),
+			tex_path.replace("\\", "/").to_lower(), warp, "|gpu" if gpu else "", "|ps" + str(ps).md5_text() if not ps.is_empty() else ""]
 		if _mat_cache.has(key):
 			mats.append(_mat_cache[key])
 			continue
@@ -891,8 +902,33 @@ static func element_materials(infos: Array, textures: Callable = Callable(), str
 					return []
 				continue # ohne Textur nicht teilen (eine spätere Quelle findet sie vielleicht)
 			mat.set_shader_parameter("TexFile", cache[tex_path])
+		if not ps.is_empty():
+			# Pixel-Shader der .sdr (S3f): dieselben Werte wie bei den Knoten (gfx_parser.gd apply_dissolve) - ohne ShaderTex
+			# zeichnen beide wie ohne .sdr
+			var ps_tex = str(ps.get("tex", ""))
+			var dis_tex = null
+			if ps_tex != "":
+				if not cache.has(ps_tex):
+					cache[ps_tex] = textures.call(ps_tex) if textures.is_valid() else Sources.texture(ps_tex)
+				dis_tex = cache[ps_tex]
+			Parser.apply_dissolve(mat, dissolve_data(ps), dis_tex)
 		_mat_cache[key] = mat
 	return mats
+
+# Pixel-Shader eines Elements (element_info "shader": sdr, tex, consts) -> die Werte, die gfx_parser.gd apply_dissolve von den
+# Knoten kennt (ShaderFile, ShaderTex, _ps_consts mit PSConstIndex / PSConstValue / PSLoopCount / _targets als Text)
+static func dissolve_data(ps: Dictionary) -> Dictionary:
+	var blocks = []
+	for c in ps.get("consts", []):
+		var targets = []
+		for t in c.get("targets", []):
+			targets.append({"PSInterval": str(int(t[0])), "PSConstValue": _v4_text(t[1])})
+		blocks.append({"PSConstIndex": str(int(c.get("index", 0))), "PSConstValue": _v4_text(c.get("value", Vector4.ZERO)),
+			"PSLoopCount": str(int(c.get("loops", 0))), "_targets": targets})
+	return {"ShaderFile": str(ps.get("sdr", "")), "ShaderTex": str(ps.get("tex", "")), "_ps_consts": blocks}
+
+static func _v4_text(v: Vector4) -> String:
+	return "%f, %f, %f, %f" % [v.x, v.y, v.z, v.w]
 
 # Feste Shader-Menge (C3): je Variante (additiv / Alpha / Warp, mit / ohne Tiefentest) ein Material mit weißer Textur - zum
 # Vorwärmen (FwGfxManager.warm zeichnet damit ein Bild lang je ein kleines Viereck über den Bündel-Weg: gleicher Shader,

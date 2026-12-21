@@ -190,6 +190,7 @@ pub fn lightning_quads(l: &Lightning, active: f32, global_loop: f32, cam: V3, g_
         return;
     }
     let elapsed = (cur - l.start).max(0.0);
+    q.t_el = elapsed; // S3f: Elementzeit (Pixel-Shader)
     let mut st = kpeval::evaluate(&l.keypoints, elapsed as f64);
     if !crate::bind::apply(l.bind.as_deref(), &mut st, active as f64, global_loop as f64) {
         return; // BindEle: Ziel nicht aktiv

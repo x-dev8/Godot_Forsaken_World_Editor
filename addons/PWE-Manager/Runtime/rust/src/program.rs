@@ -640,6 +640,47 @@ pub struct Program {
     pub models: Vec<Model>,         // Modelle 160 (S3d): Halter-Knoten je Instanz (ohne Material des Managers)
     pub sounds: Vec<Sound>,         // Klang 170 (S3a): ohne Material
     pub head: HeadExtra,            // Werte zu HEAD_FADE / HEAD_SHAKE
+    pub shaders: Vec<PixelShader>,  // Pixel-Shader der .sdr je Element (S3f): Auflösen, Fließen ... im Material
+}
+
+// Pixel-Shader eines Elements (S3f, ShaderFile *.sdr mit Modus 1 - 6 wie gfx_parser.gd DISSOLVE_SHADERS): das Element (Liste
+// BL_*, Platz darin), die .sdr, ShaderTex und die PSConst-Spuren - Runtime/fw_gfx.gd baut daraus mit gfx_parser.gd
+// apply_dissolve dieselben Werte wie die Knoten; die Elementzeit kommt je Ecke (UV2.y) bzw. im Partikel-Shader dazu
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PixelShader {
+    pub list: u32,
+    pub index: u32,
+    pub sdr: String,
+    pub tex: String,
+    pub consts: Vec<PsTrack>,
+}
+
+// Eine PSConst: PSConstIndex, PSConstValue (Startwert), PSLoopCount, Ziele (PSInterval ms, PSConstValue)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PsTrack {
+    pub index: i32,
+    pub value: [f32; 4],
+    pub loops: i32,
+    pub targets: Vec<(i32, [f32; 4])>,
+}
+
+// Modus einer .sdr wie gfx_parser.gd DISSOLVE_SHADERS (Dateiname klein): 0 = unbekannt, 1 - 6 an allen Elementen, ab 7 nur an
+// Modellen (andere Elemente zeichnen dann wie ohne .sdr)
+pub fn sdr_mode(shader_file: &str) -> i32 {
+    let name = shader_file.trim().replace('\\', "/");
+    let name = name.rsplit('/').next().unwrap_or("").to_lowercase();
+    match name.as_str() {
+        "溶解.sdr" | "溶解2.sdr" => 1,
+        "溶解边缘半透.sdr" => 2,
+        "溶解边缘颜色.sdr" => 3,
+        "燃烧.sdr" => 4,
+        "流动.sdr" => 5,
+        "流动叠加.sdr" => 6,
+        "高光.sdr" | "137.sdr" | "波光.sdr" | "魔殿流沙.sdr" | "fur2.sdr" | "波光2.sdr" => 7,
+        "fur.sdr" => 8,
+        "streamlight.sdr" => 9,
+        _ => 0,
+    }
 }
 
 impl Program {

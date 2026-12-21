@@ -229,6 +229,36 @@ pub fn put(d: &mut VarDictionary, key: &str, v: impl ToGodot) {
     d.set(&key.to_variant(), &v.to_variant());
 }
 
+// Pixel-Shader eines Elements (S3f) als "shader": {sdr, tex, consts: [{index, value, loops, targets: [[Intervall, Wert]]}]} -
+// fw_gfx.gd baut daraus die Daten, die gfx_parser.gd apply_dissolve von den Knoten kennt
+fn put_shader(d: &mut VarDictionary, p: &Program, list: u32, index: usize) {
+    let Some(ps) = p.shaders.iter().find(|s| s.list == list && s.index as usize == index) else {
+        return;
+    };
+    let v4 = |v: &[f32; 4]| Vector4::new(v[0], v[1], v[2], v[3]);
+    let mut consts = VarArray::new();
+    for c in &ps.consts {
+        let mut cd = VarDictionary::new();
+        put(&mut cd, "index", c.index as i64);
+        put(&mut cd, "value", v4(&c.value));
+        put(&mut cd, "loops", c.loops as i64);
+        let mut tg = VarArray::new();
+        for (iv, v) in &c.targets {
+            let mut pair = VarArray::new();
+            pair.push(&(*iv as i64).to_variant());
+            pair.push(&v4(v).to_variant());
+            tg.push(&pair.to_variant());
+        }
+        put(&mut cd, "targets", tg);
+        consts.push(&cd.to_variant());
+    }
+    let mut sd = VarDictionary::new();
+    put(&mut sd, "sdr", GString::from(&ps.sdr));
+    put(&mut sd, "tex", GString::from(&ps.tex));
+    put(&mut sd, "consts", consts);
+    put(d, "shader", sd);
+}
+
 // Was die Anbindung (Runtime/fw_gfx.gd) für das Material eines Elements braucht
 pub fn element_info(p: &Program, i: usize) -> VarDictionary {
     use crate::program::{EL_BLEND_ADD, EL_NO_ZTEST, EL_SRC_ONE, EL_WARP, HEAD_2D_RENDER};
@@ -236,8 +266,10 @@ pub fn element_info(p: &Program, i: usize) -> VarDictionary {
     let np = p.decals.len() + p.particles.len();
     if i >= np {
         // Ringe 140 (G8a, Elemente nach den Partikeln)
-        if let Some(e) = p.lightnings.get((i - np).wrapping_sub(p.rings.len() + p.ribbons.len() + p.grids.len())) {
+        let li = (i - np).wrapping_sub(p.rings.len() + p.ribbons.len() + p.grids.len());
+        if let Some(e) = p.lightnings.get(li) {
             // Blitze 150 / 152 (S3c, nach den Gittern)
+            put_shader(&mut d, p, crate::program::BL_LIGHTNING, li);
             let tex = if e.tex >= 0 { p.textures.get(e.tex as usize).cloned().unwrap_or_default() } else { String::new() };
             put(&mut d, "kind", e.kind as i64);
             put(&mut d, "texture", GString::from(&tex));
@@ -248,8 +280,10 @@ pub fn element_info(p: &Program, i: usize) -> VarDictionary {
             put(&mut d, "priority", e.priority as i64);
             return d;
         }
-        if let Some(e) = p.grids.get((i - np).wrapping_sub(p.rings.len() + p.ribbons.len())) {
+        let gi = (i - np).wrapping_sub(p.rings.len() + p.ribbons.len());
+        if let Some(e) = p.grids.get(gi) {
             // Gitter 210 (nach den Bändern)
+            put_shader(&mut d, p, crate::program::BL_GRID, gi);
             let tex = if e.tex >= 0 { p.textures.get(e.tex as usize).cloned().unwrap_or_default() } else { String::new() };
             put(&mut d, "kind", 210i64);
             put(&mut d, "texture", GString::from(&tex));
@@ -260,8 +294,10 @@ pub fn element_info(p: &Program, i: usize) -> VarDictionary {
             put(&mut d, "priority", e.priority as i64);
             return d;
         }
-        if let Some(e) = p.ribbons.get((i - np).wrapping_sub(p.rings.len())) {
+        let bi = (i - np).wrapping_sub(p.rings.len());
+        if let Some(e) = p.ribbons.get(bi) {
             // Bänder 110 (nach den Ringen)
+            put_shader(&mut d, p, crate::program::BL_RIBBON, bi);
             let tex = if e.tex >= 0 { p.textures.get(e.tex as usize).cloned().unwrap_or_default() } else { String::new() };
             put(&mut d, "kind", 110i64);
             put(&mut d, "texture", GString::from(&tex));
@@ -273,6 +309,7 @@ pub fn element_info(p: &Program, i: usize) -> VarDictionary {
             return d;
         }
         if let Some(e) = p.rings.get(i - np) {
+            put_shader(&mut d, p, crate::program::BL_RING, i - np);
             let tex = if e.tex >= 0 { p.textures.get(e.tex as usize).cloned().unwrap_or_default() } else { String::new() };
             put(&mut d, "kind", 140i64);
             put(&mut d, "texture", GString::from(&tex));
@@ -287,6 +324,7 @@ pub fn element_info(p: &Program, i: usize) -> VarDictionary {
     if i >= p.decals.len() {
         // Partikel (Elemente nach den Decals)
         if let Some(e) = p.particles.get(i - p.decals.len()) {
+            put_shader(&mut d, p, crate::program::BL_PARTICLE, i - p.decals.len());
             let tex = if e.tex >= 0 { p.textures.get(e.tex as usize).cloned().unwrap_or_default() } else { String::new() };
             put(&mut d, "kind", e.kind as i64);
             put(&mut d, "texture", GString::from(&tex));
@@ -301,6 +339,7 @@ pub fn element_info(p: &Program, i: usize) -> VarDictionary {
         return d;
     }
     if let Some(e) = p.decals.get(i) {
+        put_shader(&mut d, p, crate::program::BL_DECAL, i);
         let tex = if e.tex >= 0 { p.textures.get(e.tex as usize).cloned().unwrap_or_default() } else { String::new() };
         put(&mut d, "kind", e.kind as i64);
         put(&mut d, "texture", GString::from(&tex));

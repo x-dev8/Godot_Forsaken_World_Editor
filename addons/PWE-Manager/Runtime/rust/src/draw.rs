@@ -88,7 +88,7 @@ pub fn build_mesh(p: &Program) -> (Gd<ArrayMesh>, Vec<Layout>, String) {
             && l.uv_off == l.color_off + 4 // Farbe als RGBA8
             && l.color_off + 4 <= l.a_stride
             && l.uv_off + 8 <= l.a_stride
-            && l.uv2_off + 4 <= l.a_stride;
+            && l.uv2_off + 8 <= l.a_stride;
         if !l.ok && error.is_empty() {
             error = format!("unerwarteter Aufbau der Fläche (Vertex {} / {}, Attribute {} / {} / {} / {})",
                 l.v_off, l.v_stride, l.color_off, l.uv_off, l.uv2_off, l.a_stride);
@@ -163,6 +163,7 @@ impl Writer {
                     self.abuf[ao + l.uv_off..ao + l.uv_off + 4].copy_from_slice(&uv[0].to_le_bytes());
                     self.abuf[ao + l.uv_off + 4..ao + l.uv_off + 8].copy_from_slice(&uv[1].to_le_bytes());
                     self.abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&bright.to_le_bytes());
+                    self.abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&q.t_el.to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
                 }
             }
             // unsichtbar: alle Ecken auf 0 -> Dreiecke ohne Fläche
@@ -212,6 +213,7 @@ impl Writer {
                             abuf[ao + l.uv_off..ao + l.uv_off + 4].copy_from_slice(&qd.uv[k][0].to_le_bytes());
                             abuf[ao + l.uv_off + 4..ao + l.uv_off + 8].copy_from_slice(&qd.uv[k][1].to_le_bytes());
                             abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&bright.to_le_bytes());
+                            abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&qd.t_el.to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
                         }
                         n += 1;
                     });
@@ -262,6 +264,7 @@ impl Writer {
                         abuf[ao + l.uv_off..ao + l.uv_off + 4].copy_from_slice(&qd.uv[k][0].to_le_bytes());
                         abuf[ao + l.uv_off + 4..ao + l.uv_off + 8].copy_from_slice(&qd.uv[k][1].to_le_bytes());
                         abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&bright.to_le_bytes());
+                        abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&qd.t_el.to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
                     }
                     n += 1;
                 });
@@ -309,6 +312,7 @@ impl Writer {
                         abuf[ao + l.uv_off..ao + l.uv_off + 4].copy_from_slice(&qd.uv[k][0].to_le_bytes());
                         abuf[ao + l.uv_off + 4..ao + l.uv_off + 8].copy_from_slice(&qd.uv[k][1].to_le_bytes());
                         abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&bright.to_le_bytes());
+                        abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&qd.t_el.to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
                     }
                     n += 1;
                 });
@@ -356,6 +360,7 @@ impl Writer {
                         abuf[ao + l.uv_off..ao + l.uv_off + 4].copy_from_slice(&qd.uv[k][0].to_le_bytes());
                         abuf[ao + l.uv_off + 4..ao + l.uv_off + 8].copy_from_slice(&qd.uv[k][1].to_le_bytes());
                         abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&bright.to_le_bytes());
+                        abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&qd.t_el.to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
                     }
                     n += 1;
                 });
@@ -404,6 +409,7 @@ impl Writer {
                         abuf[ao + l.uv_off..ao + l.uv_off + 4].copy_from_slice(&qd.uv[k][0].to_le_bytes());
                         abuf[ao + l.uv_off + 4..ao + l.uv_off + 8].copy_from_slice(&qd.uv[k][1].to_le_bytes());
                         abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&bright.to_le_bytes());
+                        abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&qd.t_el.to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
                     }
                     n += 1;
                 });
@@ -494,7 +500,7 @@ fn batch_mesh(cap: usize, material: &Gd<godot::classes::Material>) -> (Gd<ArrayM
         && l.uv_off == l.color_off + 4
         && l.color_off + 4 <= l.a_stride
         && l.uv_off + 8 <= l.a_stride
-        && l.uv2_off + 4 <= l.a_stride;
+        && l.uv2_off + 8 <= l.a_stride;
     (mesh, l)
 }
 
@@ -570,6 +576,7 @@ impl Batch {
             self.abuf[ao + l.uv_off..ao + l.uv_off + 4].copy_from_slice(&uv[0].to_le_bytes());
             self.abuf[ao + l.uv_off + 4..ao + l.uv_off + 8].copy_from_slice(&uv[1].to_le_bytes());
             self.abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&bright.to_le_bytes());
+            self.abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&q.t_el.to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
         }
         self.count += quads;
         true

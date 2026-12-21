@@ -82,6 +82,7 @@ pub fn grid_quads(g: &Grid, active: f32, global_loop: f32, cam: [f32; 3], gfx_al
         return;
     }
     let span = (cur - start).max(0.0);
+    q.t_el = span as f32; // S3f: Elementzeit (Pixel-Shader)
     let mut st = kpeval::evaluate(&g.keypoints, span);
     if !crate::bind::apply(g.bind.as_deref(), &mut st, active as f64, global_loop as f64) {
         return; // BindEle: Ziel nicht aktiv

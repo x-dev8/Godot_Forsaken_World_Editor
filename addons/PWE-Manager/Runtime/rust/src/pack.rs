@@ -30,7 +30,10 @@
 //                      Anzahl Glieder, je Glied Bits, Zeiten 4 und die Keypoints (wie bei den Lichtern). Blitze 150 / 152
 //                      (Format 12, S3c): Kopf LT_HEAD, Kurvenpunkte (je 3 Wörter: Ort, Richtung, Up), dann die Keypoints.
 //                      Modelle 160 (Format 13, S3d): Kopf M_HEAD mit ModelPath (TEXT_MODEL) und ModelActName (TEXT_ACT,
-//                      -1 = keine), dann die Keypoints.
+//                      -1 = keine), dann die Keypoints. Pixel-Shader (Format 14, S3f): je Element mit einer .sdr ein Block
+//                      der Art 3 hinter den BindEle-Blöcken (zählt mit): Liste (BL_*), Platz, .sdr (TEXT_SDR), ShaderTex
+//                      (TEXT_TEXTURE oder -1), Anzahl PSConst, je PSConst Index, Durchläufe, Startwert 4, Anzahl Ziele, je
+//                      Ziel Intervall und Wert 4.
 // Die Laufzeit liest die Datei einmal ein; open() prüft nur Kopf und Verzeichnisse (keine GFX), eine GFX wird erst beim
 // ersten Abspielen aus ihrem festen Block gelesen (program(), kein Text, keine Suche). Eine andere Formatversion lehnt
 // open() mit klarer Meldung ab (kein Umbau zur Laufzeit); eine andere Prüfsumme des Übersetzers lädt, meldet aber, dass
@@ -41,9 +44,10 @@ use std::collections::HashMap;
 use crate::program::*;
 
 pub const MAGIC: &[u8; 4] = b"FWGX";
-pub const FORMAT: u32 = 13; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
+pub const FORMAT: u32 = 14; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
                             // (G8a), 5 = Container, 6 = DummyEle, 7 = Bänder, 8 = Gitter, 9 = Klänge / Kopf-Werte (S3a),
-                            // 10 = Kurven-Partikel (S3b), 11 = BindEle, 12 = Blitze (S3c); nicht mehr gelesen
+                            // 10 = Kurven-Partikel (S3b), 11 = BindEle, 12 = Blitze (S3c), 13 = Modelle (S3d); nicht mehr
+                            // gelesen
 
 pub const TEXT_PATH: u32 = 0; // Pfad eines Eintrags
 pub const TEXT_TEXTURE: u32 = 1;
@@ -51,8 +55,12 @@ pub const TEXT_GFX: u32 = 2; // GfxPath eines Containers
 pub const TEXT_SOUND: u32 = 3; // Datei eines Klangs (relativ zu sfx\)
 pub const TEXT_MODEL: u32 = 4; // ModelPath eines Modells (relativ zu gfx\Models\)
 pub const TEXT_ACT: u32 = 5; // ModelActName
+pub const TEXT_SDR: u32 = 6; // ShaderFile eines Pixel-Shaders (S3f)
 const KIND_HEAD: u32 = 1; // Block mit den Kopf-Werten (HeadExtra)
 const KIND_BIND: u32 = 2; // Block mit der Bahn des Ziels eines gebundenen Elements (BindTrack)
+const KIND_PS: u32 = 3; // Block mit dem Pixel-Shader eines Elements (PixelShader, S3f)
+const PS_HEAD: usize = 7; // Art 3, Länge, Liste, Platz, .sdr, ShaderTex, Anzahl PSConst
+const PS_CONST_WORDS: usize = 7; // je PSConst: Index, Durchläufe, Startwert 4, Anzahl Ziele (dann je Ziel 5 Wörter)
 const BIND_HEAD: usize = 5; // Art 2, Länge, Liste, Platz, Anzahl Glieder
 const LINK_WORDS: usize = 6; // je Glied: Bits, StartTime, Ende, RepeatCount, RepeatDelay, Anzahl Keypoints (dann die Keypoints)
 
@@ -487,11 +495,34 @@ fn write_bind(w: &mut W, list: u32, index: usize, t: &BindTrack) {
     w.set_u(start + 4, words as u32);
 }
 
+fn write_ps(w: &mut W, d: &PixelShader, strings: &mut Strings) {
+    let start = w.0.len();
+    w.u(KIND_PS);
+    w.u(0); // Länge, unten gesetzt
+    w.u(d.list);
+    w.u(d.index);
+    w.u(strings.add(&d.sdr, TEXT_SDR));
+    w.i(if d.tex.is_empty() { -1 } else { strings.add(&d.tex, TEXT_TEXTURE) as i32 });
+    w.u(d.consts.len() as u32);
+    for c in &d.consts {
+        w.i(c.index);
+        w.i(c.loops);
+        w.fs(&c.value);
+        w.u(c.targets.len() as u32);
+        for (iv, v) in &c.targets {
+            w.i(*iv);
+            w.fs(v);
+        }
+    }
+    let words = (w.0.len() - start) / 4;
+    w.set_u(start + 4, words as u32);
+}
+
 fn write_gfx(w: &mut W, p: &Program, strings: &mut Strings) {
     let binds = binds_of(p);
     w.u((p.decals.len() + p.particles.len() + p.rings.len() + p.lights.len() + p.containers.len() + p.ribbons.len()
-        + p.grids.len() + p.lightnings.len() + p.models.len() + p.sounds.len() + needs_head_block(p) as usize + binds.len())
-        as u32);
+        + p.grids.len() + p.lightnings.len() + p.models.len() + p.sounds.len() + needs_head_block(p) as usize + binds.len()
+        + p.shaders.len()) as u32);
     w.u(p.head_flags);
     w.fs(&[p.global_loop, p.play_speed, p.default_alpha, p.default_scale, p.length_ms(), 0.0]);
     if needs_head_block(p) {
@@ -557,6 +588,9 @@ fn write_gfx(w: &mut W, p: &Program, strings: &mut Strings) {
     }
     for (list, index, t) in binds {
         write_bind(w, list, index, t);
+    }
+    for d in &p.shaders {
+        write_ps(w, d, strings);
     }
 }
 
@@ -801,6 +835,11 @@ impl Pack {
             }
             if kind == KIND_BIND {
                 binds.push(read_bind(&mut r, words)?);
+                continue;
+            }
+            if kind == KIND_PS {
+                let d = self.read_ps(&mut r, words)?;
+                p.shaders.push(d);
                 continue;
             }
             if kind == 170 {
@@ -1238,6 +1277,46 @@ impl Pack {
         d.delay = v[3];
         d.play_speed = v[4];
         d.keypoints = read_keypoints(r, words, C_HEAD)?;
+        Ok(d)
+    }
+
+    // Block KIND_PS -> Pixel-Shader eines Elements (S3f)
+    fn read_ps(&self, r: &mut R, words: usize) -> Result<PixelShader, String> {
+        if words < PS_HEAD {
+            return Err("Pixel-Shader-Block zu kurz".to_string());
+        }
+        let mut d = PixelShader { list: r.u()?, index: r.u()?, ..Default::default() };
+        let sdr = r.u()? as usize;
+        let tex = r.i()?;
+        if sdr >= self.text_count || (tex >= 0 && tex as usize >= self.text_count) {
+            return Err("Text des Pixel-Shaders gibt es nicht".to_string());
+        }
+        d.sdr = self.text(sdr).0.to_string();
+        if tex >= 0 {
+            d.tex = self.text(tex as usize).0.to_string();
+        }
+        let n = r.u()? as usize;
+        let mut used = PS_HEAD;
+        for _ in 0..n {
+            used += PS_CONST_WORDS;
+            if used > words {
+                return Err("PSConst passen nicht in den Block".to_string());
+            }
+            let mut c = PsTrack { index: r.i()?, loops: r.i()?, value: r.fa()?, ..Default::default() };
+            let nt = r.u()? as usize;
+            used += nt * 5;
+            if used > words {
+                return Err("Ziele der PSConst passen nicht in den Block".to_string());
+            }
+            for _ in 0..nt {
+                let iv = r.i()?;
+                c.targets.push((iv, r.fa()?));
+            }
+            d.consts.push(c);
+        }
+        if used != words {
+            return Err("Pixel-Shader-Block hat eine falsche Länge".to_string());
+        }
         Ok(d)
     }
 

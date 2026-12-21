@@ -236,6 +236,15 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
             None => {}
         }
     }
+    // Pixel-Shader der .sdr (S3f): Modus 1 - 6 an Decals, Partikeln, Ringen, Bändern, Gittern, Blitzen ins Programm; eine
+    // unbekannte .sdr oder eine der Modell-Arten (ab 7) zeichnen die Knoten an diesen Elementen wie ohne - also auch hier nichts
+    for &(idx, list, li) in &owners {
+        if matches!(list, BL_DECAL | BL_PARTICLE | BL_RING | BL_RIBBON | BL_GRID | BL_LIGHTNING) {
+            if let Some(ps) = pixel_shader(&gfx.elements[idx], list, li) {
+                p.shaders.push(ps);
+            }
+        }
+    }
     // BindEle: Bahn des Ziels an jedes gebundene Element (wie A3DGFXEx::UpdateBindEle über den Namen; gleiche Namen: der
     // letzte gilt wie in m_EleMap; fehlt das Ziel, ist das Element ungebunden)
     for (idx, list, li) in owners {
@@ -308,14 +317,44 @@ fn canonical_textures(p: &mut Program) {
     p.textures = out;
 }
 
+// Pixel-Shader eines Elements (S3f): ShaderFile mit Modus 1 - 6 (program.rs sdr_mode) samt ShaderTex und den PSConst-Spuren
+// (Werte wie gfx_parser.gd _ps_value: bis zu 4 Zahlen mit Komma); None = keiner bzw. einer, den die Knoten nicht zeichnen
+pub fn pixel_shader(e: &Element, list: u32, index: usize) -> Option<PixelShader> {
+    let sdr = e.data.get("ShaderFile").unwrap_or("").trim().to_string();
+    let mode = sdr_mode(&sdr);
+    if !(1..=6).contains(&mode) {
+        return None;
+    }
+    let vec4 = |v: &str| {
+        let mut out = [0.0f32; 4];
+        for (k, part) in v.split(',').take(4).enumerate() {
+            out[k] = part.trim().parse::<f32>().unwrap_or(0.0);
+        }
+        out
+    };
+    let int = |v: Option<&str>| v.map(|x| x.trim().parse::<i32>().unwrap_or(0)).unwrap_or(0);
+    let consts = e.ps_consts.iter().map(|c| PsTrack {
+        index: int(c.data.get("PSConstIndex")),
+        value: vec4(c.data.get("PSConstValue").unwrap_or("")),
+        loops: int(c.data.get("PSLoopCount")),
+        targets: c.targets.iter().map(|t| (int(t.data.get("PSInterval")), vec4(t.data.get("PSConstValue").unwrap_or(""))))
+            .collect(),
+    }).collect();
+    Some(PixelShader {
+        list,
+        index: index as u32,
+        sdr,
+        tex: e.data.get("ShaderTex").unwrap_or("").trim().to_string(),
+        consts,
+    })
+}
+
 fn compile_decal(e: &Element, idx: usize, p: &mut Program, label: &str, problems: &mut Vec<String>,
     notes: &mut Vec<String>) -> Option<Decal> {
     let d0 = &e.data;
     let n_before = problems.len();
     let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
-    if d0.get("ShaderFile").map(|v| !v.is_empty()).unwrap_or(false) || !e.ps_consts.is_empty() {
-        problems.push(format!("{}: Pixel-Shader (ShaderFile / PSConst) noch nicht nativ", label));
-    }
+    // Pixel-Shader (ShaderFile / PSConst): S3f, compile_parsed hängt sie über pixel_shader an (Modus 1 - 6)
     if !d0.has("Width") || !d0.has("Height") {
         problems.push(format!("{}: ohne Width / Height (Größe aus der Textur) noch nicht nativ", label));
     }
@@ -578,9 +617,7 @@ fn compile_ribbon(e: &Element, idx: usize, p: &mut Program, label: &str, problem
     let d0 = &e.data;
     let n_before = problems.len();
     let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
-    if d0.get("ShaderFile").map(|v| !v.is_empty()).unwrap_or(false) || !e.ps_consts.is_empty() {
-        problems.push(format!("{}: Pixel-Shader (ShaderFile / PSConst) noch nicht nativ", label));
-    }
+    // Pixel-Shader (ShaderFile / PSConst): S3f, compile_parsed hängt sie über pixel_shader an (Modus 1 - 6)
     if d0.get("DummyEle").map(|v| !v.trim().is_empty() && v.trim() != "0").unwrap_or(false) {
         problems.push(format!("{}: DummyEle am Band noch nicht nativ", label));
     }
@@ -1061,9 +1098,7 @@ fn compile_ring(e: &Element, idx: usize, p: &mut Program, label: &str, problems:
     let d0 = &e.data;
     let n_before = problems.len();
     let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
-    if d0.get("ShaderFile").map(|v| !v.is_empty()).unwrap_or(false) || !e.ps_consts.is_empty() {
-        problems.push(format!("{}: Pixel-Shader (ShaderFile / PSConst) noch nicht nativ", label));
-    }
+    // Pixel-Shader (ShaderFile / PSConst): S3f, compile_parsed hängt sie über pixel_shader an (Modus 1 - 6)
     if !e.loose_ctrls.is_empty() || !e.affectors.is_empty() {
         problems.push(format!("{}: Affektoren / CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
@@ -1230,9 +1265,7 @@ fn compile_lightning(e: &Element, idx: usize, p: &mut Program, label: &str, prob
     let d0 = &e.data;
     let n_before = problems.len();
     let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
-    if d0.get("ShaderFile").map(|v| !v.is_empty()).unwrap_or(false) || !e.ps_consts.is_empty() {
-        problems.push(format!("{}: Pixel-Shader (ShaderFile / PSConst) noch nicht nativ", label));
-    }
+    // Pixel-Shader (ShaderFile / PSConst): S3f, compile_parsed hängt sie über pixel_shader an (Modus 1 - 6)
     if !e.loose_ctrls.is_empty() || !e.affectors.is_empty() {
         problems.push(format!("{}: Affektoren / CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
@@ -1420,9 +1453,7 @@ fn compile_grid(e: &Element, idx: usize, p: &mut Program, label: &str, problems:
     let d0 = &e.data;
     let n_before = problems.len();
     let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
-    if d0.get("ShaderFile").map(|v| !v.is_empty()).unwrap_or(false) || !e.ps_consts.is_empty() {
-        problems.push(format!("{}: Pixel-Shader (ShaderFile / PSConst) noch nicht nativ", label));
-    }
+    // Pixel-Shader (ShaderFile / PSConst): S3f, compile_parsed hängt sie über pixel_shader an (Modus 1 - 6)
     if !e.loose_ctrls.is_empty() || !e.affectors.is_empty() {
         problems.push(format!("{}: Affektoren / CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
@@ -1706,9 +1737,7 @@ fn compile_particle(e: &Element, idx: usize, p: &mut Program, label: &str, probl
     let d0 = &e.data;
     let n_before = problems.len();
     let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
-    if d0.get("ShaderFile").map(|v| !v.is_empty()).unwrap_or(false) || !e.ps_consts.is_empty() {
-        problems.push(format!("{}: Pixel-Shader (ShaderFile / PSConst) noch nicht nativ", label));
-    }
+    // Pixel-Shader (ShaderFile / PSConst): S3f, compile_parsed hängt sie über pixel_shader an (Modus 1 - 6)
     // 125: die CtrlMethods ohne Keypoint gehören dem Emitter-Keypoint (create_id_125.gd _emitter_owned_ctrl_count) - nur die
     // Kurve (110) zählt, die übrigen lassen auch die Knoten weg
     let curve_owner = e.id == 125;

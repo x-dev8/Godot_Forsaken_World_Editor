@@ -23,6 +23,7 @@ pub fn ring_quads(r: &Ring, active: f32, global_loop: f32, gfx_alpha: f32, q: &m
         return;
     }
     let span = (cur - start).max(0.0);
+    q.t_el = span as f32; // S3f: Elementzeit (Pixel-Shader)
     let mut st = kpeval::evaluate(&r.keypoints, span);
     if !crate::bind::apply(r.bind.as_deref(), &mut st, active as f64, global_loop as f64) {
         return; // BindEle: Ziel nicht aktiv

@@ -258,6 +258,7 @@ pub fn ribbon_quads(r: &Ribbon, active: f32, global_loop: f32, gfx_alpha: f32, t
     if !r.has(EL_ENDLESS) && (v < r.start || v > r.total) {
         return; // fragment(): discard
     }
+    q.t_el = (v - r.start).max(0.0); // S3f: Elementzeit (Pixel-Shader)
     let seg = (r.seg_life / 1000.0).max(0.001);
     let dur = ((r.total - r.start) * 0.001).max(0.001);
     let cur = ((v - r.start) * 0.001).max(0.0);

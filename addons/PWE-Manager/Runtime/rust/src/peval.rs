@@ -729,6 +729,7 @@ pub fn particle_quads(p: &Particle, active: f32, global_loop: f32, world: &Trans
     // BindEle: der Emitter vor 20 ms (Flugrichtung) ist der jetzige - die Lage des Ziels damals kennt der Shader nicht
     let bound_en = if p.pa(PA_BIND_ELE) { emission(p, active, global_loop).map(|x| x.3) } else { None };
     for_each_particle(p, active, global_loop, trail, &mut |e_idx, age, t_emit, v_time, pt| {
+        quad.t_el = (v_time - p.start).max(0.0); // S3f: Elementzeit des Emitters (Pixel-Shader) wie die Knoten-Partikel
         let alpha = pt.col[3] * pt.k_alpha;
         if alpha * 255.0 < 5.0 {
             return;
