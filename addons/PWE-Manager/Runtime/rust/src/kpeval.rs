@@ -9,7 +9,7 @@
 // (RGBA, 0..1), 106 a = (je s, Minimum, Maximum), 107 a = BaseColor, b = (Amplitude, WaveLen, Persistence, Oktaven),
 // 108 / 111 a + b.x = Zeiten (ms), b.y = Count, b.z = Stufen, b.w = AlphaOnly, stages = Farben / Scale (x).
 
-use crate::program::{CtrlEntry, KeyPoint, Light, EL_ENDLESS, LI_ALPHA_ENERGY, LI_POINT};
+use crate::program::{CtrlEntry, KeyPoint, KpCurve, Light, EL_ENDLESS, LI_ALPHA_ENERGY, LI_POINT};
 
 const INFINITE_SPAN_SEC: f64 = 4294967.295; // TimeSpan -1 = 0xFFFFFFFF ms
 
@@ -90,7 +90,7 @@ pub fn evaluate(kps: &[KeyPoint], span_ms: f64) -> KpState {
             }
         } else {
             let kp_span_sec = if infinite { INFINITE_SPAN_SEC } else { ts / 1000.0 };
-            axis_off = process_ctrls(&kp.ctrls, &mut st, &mut noise, t_in / 1000.0, kp_span_sec, axis_off);
+            axis_off = process_ctrls(&kp.ctrls, &kp.curves, &mut st, &mut noise, t_in / 1000.0, kp_span_sec, axis_off);
         }
         if inside {
             break;
@@ -193,12 +193,11 @@ fn slerp(a: [f64; 4], b: [f64; 4], w: f64) -> [f64; 4] {
 }
 
 // CtrlMethods eines Keypoints analytisch über die Keypoint-Zeit t (s) -> neuer Achs-Versatz
-fn process_ctrls(ctrls: &[CtrlEntry], st: &mut KpState, noise: &mut f64, t: f64, kp_span_sec: f64, axis_off: [f64; 3])
-    -> [f64; 3] {
+fn process_ctrls(ctrls: &[CtrlEntry], curves: &[KpCurve], st: &mut KpState, noise: &mut f64, t: f64, kp_span_sec: f64,
+    axis_off: [f64; 3]) -> [f64; 3] {
     let mut lin = [0.0f64; 3];
-    let jump = [0.0f64; 3]; // CurveMove 110 übersetzt compile.rs nicht für Lichter
+    let mut jump = [0.0f64; 3]; // CurveMove 110 (S3g): Sprung auf den Pfad, verschiebt auch die Drehzentren danach
     let mut p_rel = st.pos;
-    let _ = kp_span_sec;
     for c in ctrls {
         let s = c.start as f64;
         let e = c.end as f64;
@@ -264,6 +263,17 @@ fn process_ctrls(ctrls: &[CtrlEntry], st: &mut KpState, noise: &mut f64, t: f64,
             109 => {
                 *noise = fbm1d(a1 * 1000.0 / (c.b[1] as f64).max(0.001), c.b[3] as i32, c.b[2] as f64) * c.b[0] as f64;
             }
+            110 => {
+                // CurveMove: Position absolut auf den Pfad (Ratio = Zeit / Keypoint-Dauer), CalcDir: Ausrichtung des Pfads
+                if let Some(cv) = curves.get(c.b[0] as usize) {
+                    let (new_pos, q) = curve_point(cv, a1 / kp_span_sec.max(0.000001));
+                    jump = add(jump, sub(new_pos, add(p_rel, lin)));
+                    p_rel = sub(new_pos, lin);
+                    if c.b[2] != 0.0 {
+                        st.dir = q;
+                    }
+                }
+            }
             111 => {
                 let n = stages(c);
                 if n > 0 {
@@ -275,6 +285,31 @@ fn process_ctrls(ctrls: &[CtrlEntry], st: &mut KpState, noise: &mut f64, t: f64,
     }
     st.pos = add(p_rel, lin);
     add(add(axis_off, lin), jump)
+}
+
+// A3DGFXCtrlCurveMove::GetInterpPoint wie gfx_curve_path.gd interp_point: Abschnitt nach dem Anteil der Bogenlänge, Ort linear,
+// Ausrichtung slerp; nach dem letzten Punkt dieser
+fn curve_point(cv: &KpCurve, ratio: f64) -> ([f64; 3], [f64; 4]) {
+    let n = cv.points.len();
+    let p = |i: usize| cv.points[i].map(|v| v as f64);
+    let q = |i: usize| cv.quats.get(i).copied().unwrap_or([0.0, 0.0, 0.0, 1.0]).map(|v| v as f64);
+    let r = |i: usize| cv.ratios.get(i).copied().unwrap_or(0.0) as f64;
+    if n == 0 {
+        return ([0.0; 3], [0.0, 0.0, 0.0, 1.0]);
+    }
+    let mut cur = 0;
+    while cur + 1 < n {
+        if ratio <= r(cur + 1) {
+            break;
+        }
+        cur += 1;
+    }
+    if cur + 1 >= n {
+        return (p(n - 1), q(n - 1));
+    }
+    let f = (ratio - r(cur)) / (r(cur + 1) - r(cur)).max(0.000001);
+    let (a, b) = (p(cur), p(cur + 1));
+    ([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f], slerp(q(cur), q(cur + 1), f))
 }
 
 // Stufen einer 108 / 111: Count (höchstens 5) und vorhandene Zeiten / Werte

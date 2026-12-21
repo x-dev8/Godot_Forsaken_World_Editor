@@ -44,10 +44,10 @@ use std::collections::HashMap;
 use crate::program::*;
 
 pub const MAGIC: &[u8; 4] = b"FWGX";
-pub const FORMAT: u32 = 14; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
+pub const FORMAT: u32 = 15; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
                             // (G8a), 5 = Container, 6 = DummyEle, 7 = Bänder, 8 = Gitter, 9 = Klänge / Kopf-Werte (S3a),
-                            // 10 = Kurven-Partikel (S3b), 11 = BindEle, 12 = Blitze (S3c), 13 = Modelle (S3d); nicht mehr
-                            // gelesen
+                            // 10 = Kurven-Partikel (S3b), 11 = BindEle, 12 = Blitze (S3c), 13 = Modelle (S3d), 14 = Pixel-
+                            // Shader (S3f); nicht mehr gelesen
 
 pub const TEXT_PATH: u32 = 0; // Pfad eines Eintrags
 pub const TEXT_TEXTURE: u32 = 1;
@@ -74,7 +74,9 @@ const ORBIT_WORDS: usize = 7 + 3 + 3;
 const P_HEAD: usize = 9; // Partikel: Art, Länge, Bits, Zeichenrang, Textur, StartTime, Ende, RepeatCount, RepeatDelay
 const P_BODY: usize = 68; // Partikel-Werte (write_particle) samt Dummy-Container, Anzahl Controller / Bahnen / Affectors, Kurve 125
 const L_HEAD: usize = 15; // Licht (G8a): Art 130, Länge, Bits, Lichtart, Zeiten 4, Range, Decay, Energie, Glanz, Kegel 2, Keypoints
-const KP_WORDS: usize = 16; // Keypoint: TimeSpan, Interp, Pos 3, Richtung 4, Farbe 4, Scale, Rad_2D, Anzahl CtrlMethods
+const KP_WORDS: usize = 17; // Keypoint: TimeSpan, Interp, Pos 3, Richtung 4, Farbe 4, Scale, Rad_2D, Anzahl CtrlMethods,
+                            // Anzahl Pfade (Format 15, S3g: je Pfad Anzahl Punkte, je Punkt Ort 3, Anteil, Ausrichtung 4)
+const CURVE_PT_WORDS: usize = 8;
 const R_HEAD: usize = 20; // Ring (G8a): Art 140, Länge, Bits, Zeichenrang, Textur, Form-Bits, Zeiten 4, Radius, Height, Pitch,
                           // Sects, Bildfolge 3, TexSpeed 2, Keypoints
 const B_HEAD: usize = 41; // Band: Art 110, Länge, Bits, Zeichenrang, Textur, Band-Bits, Zeiten 4, SegLife, FadeLength,
@@ -253,6 +255,15 @@ fn write_keypoints(w: &mut W, kps: &[KeyPoint]) {
         w.u(k.ctrls.len() as u32);
         for c in &k.ctrls {
             write_ctrl(w, c);
+        }
+        w.u(k.curves.len() as u32);
+        for cv in &k.curves {
+            w.u(cv.points.len() as u32);
+            for j in 0..cv.points.len() {
+                w.fs(&cv.points[j]);
+                w.f(cv.ratios.get(j).copied().unwrap_or(0.0));
+                w.fs(&cv.quats.get(j).copied().unwrap_or([0.0, 0.0, 0.0, 1.0]));
+            }
         }
     }
 }
@@ -1435,6 +1446,25 @@ fn read_kps(r: &mut R, words: usize, used: &mut usize) -> Result<Vec<KeyPoint>, 
         }
         for _ in 0..nc {
             k.ctrls.push(read_ctrl(r)?);
+        }
+        let ncv = r.u()? as usize;
+        for _ in 0..ncv {
+            *used += 1;
+            if *used > words {
+                return Err("Pfade der Keypoints passen nicht in den Block".to_string());
+            }
+            let np = r.u()? as usize;
+            *used += np * CURVE_PT_WORDS;
+            if *used > words {
+                return Err("Pfad-Punkte passen nicht in den Block".to_string());
+            }
+            let mut cv = KpCurve::default();
+            for _ in 0..np {
+                cv.points.push(r.fa()?);
+                cv.ratios.push(r.f()?);
+                cv.quats.push(r.fa()?);
+            }
+            k.curves.push(cv);
         }
         out.push(k);
     }

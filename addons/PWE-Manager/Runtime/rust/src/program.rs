@@ -282,6 +282,16 @@ pub struct KeyPoint {
     pub scale: f32,
     pub rad: f32,
     pub ctrls: Vec<CtrlEntry>,
+    pub curves: Vec<KpCurve>, // CurveMove 110 (S3g): Pfade der CtrlMethods dieses Keypoints (CtrlEntry b.x = Platz hier)
+}
+
+// Pfad einer CurveMove 110 am Keypoint (S3g) wie gfx_curve_path.gd gen_path: Punkte der Bezier-Kurve, Anteil der Bogenlänge
+// je Punkt (0 .. 1) und die Ausrichtung je Punkt (build_quat der Richtung zum nächsten Punkt, für CalcDir)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KpCurve {
+    pub points: Vec<[f32; 3]>,
+    pub ratios: Vec<f32>,
+    pub quats: Vec<[f32; 4]>,
 }
 
 // Licht 130 (G8a, A3DGFXLight wie create_id_130.gd / gfx_light_130.gd): ein RenderingServer-Licht je Instanz, Ort, Richtung

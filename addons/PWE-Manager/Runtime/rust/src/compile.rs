@@ -5,6 +5,8 @@
 // Was die native Laufzeit noch nicht kann, steht in problems - die GFX bleibt dann Knoten-Szene (Fahrplan C2). notes nennt,
 // was wie bei den Knoten bewusst nicht zählt.
 
+use godot::prelude::{Basis, Vector3};
+
 use crate::program::*;
 use crate::text::{self, Block, Ctrl, Element, GfxText};
 
@@ -751,10 +753,7 @@ fn compile_light(e: &Element, label: &str, problems: &mut Vec<String>, notes: &m
     if !e.loose_ctrls.is_empty() {
         problems.push(format!("{}: CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
-    let ctrls: Vec<&Ctrl> = e.all_ctrls();
-    if ctrls.iter().any(|c| c.ctype == 110) {
-        problems.push(format!("{}: CtrlType 110 (Pfad) noch nicht nativ", label));
-    }
+    // CurveMove 110: S3g, keypoints_of baut die Pfade (kpeval.rs)
     if problems.len() > n_before {
         return None;
     }
@@ -845,9 +844,7 @@ fn compile_sound(e: &Element, label: &str, problems: &mut Vec<String>, notes: &m
     if !e.loose_ctrls.is_empty() {
         problems.push(format!("{}: CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
-    if e.all_ctrls().iter().any(|c| c.ctype == 110) {
-        problems.push(format!("{}: CtrlType 110 (Pfad) noch nicht nativ", label));
-    }
+    // CurveMove 110: S3g, keypoints_of baut die Pfade (kpeval.rs)
     if problems.len() > n_before {
         return None;
     }
@@ -917,9 +914,7 @@ fn compile_container(e: &Element, label: &str, problems: &mut Vec<String>, notes
     if !e.loose_ctrls.is_empty() {
         problems.push(format!("{}: CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
-    if e.all_ctrls().iter().any(|c| c.ctype == 110) {
-        problems.push(format!("{}: CtrlType 110 (Pfad) noch nicht nativ", label));
-    }
+    // CurveMove 110: S3g, keypoints_of baut die Pfade (kpeval.rs)
     if problems.len() > n_before {
         return None;
     }
@@ -1041,9 +1036,6 @@ fn bind_track(gfx: &GfxText, idx: usize, label: &str, problems: &mut Vec<String>
             keypoints: keypoints_of(te),
             next: None,
         });
-        if te.all_ctrls().iter().any(|c| c.ctype == 110) {
-            problems.push(format!("{}: BindEle-Ziel mit Pfad (CtrlType 110) noch nicht nativ", label));
-        }
         cur = t;
     }
     if tracks.is_empty() {
@@ -1062,6 +1054,11 @@ fn bind_track(gfx: &GfxText, idx: usize, label: &str, problems: &mut Vec<String>
 }
 
 fn keypoints_of(e: &Element) -> Vec<KeyPoint> {
+    keypoints_ex(e, true)
+}
+
+// curves = false: CurveMove 110 auslassen (Blitze: der Pfad in Keypoint 0 formt die Kurve, S3c)
+fn keypoints_ex(e: &Element, curves: bool) -> Vec<KeyPoint> {
     let ctrls: Vec<&Ctrl> = e.all_ctrls();
     let mut kps: Vec<KeyPoint> = Vec::new();
     let mut ci = 0;
@@ -1078,11 +1075,18 @@ fn keypoints_of(e: &Element) -> Vec<KeyPoint> {
             scale: k.get("Scale").map(text::to_float).unwrap_or(1.0),
             rad: k.get("Rad_2D").map(text::to_float).unwrap_or(0.0),
             ctrls: Vec::new(),
+            curves: Vec::new(),
         };
         let n = k.get("CtrlMethodCount").map(text::to_int).unwrap_or(0).max(0) as usize;
         for _ in 0..n {
             if let Some(c) = ctrls.get(ci) {
-                if let Some(en) = particle_entry(c, 0.0, 0.0, false, true) {
+                if c.ctype == 110 {
+                    if curves {
+                        if let Some(en) = curve_entry(c, &mut out.curves) {
+                            out.ctrls.push(en);
+                        }
+                    }
+                } else if let Some(en) = particle_entry(c, 0.0, 0.0, false, true) {
                     out.ctrls.push(en);
                 }
             }
@@ -1091,6 +1095,48 @@ fn keypoints_of(e: &Element) -> Vec<KeyPoint> {
         kps.push(out);
     }
     kps
+}
+
+// gfx_curve_path.gd build_quat (_build_matrix(vDir, 0)): Achsen X, Y und Z = Richtung -> Quaternion (x, y, z, w)
+pub fn build_quat(d: [f32; 3]) -> [f32; 4] {
+    let dv = Vector3::new(d[0], d[1], d[2]);
+    if dv.length() < 0.000001 {
+        return [0.0, 0.0, 0.0, 1.0];
+    }
+    let (x, y) = if dv.y.abs() > 0.999 {
+        let y = dv.cross(Vector3::RIGHT).normalized();
+        (y.cross(dv), y)
+    } else {
+        let x = Vector3::UP.cross(dv).normalized();
+        (x, dv.cross(x))
+    };
+    match crate::head::ortho(&Basis::from_cols(x, y, dv)) {
+        Some(b) => {
+            let q = b.get_quaternion();
+            [q.x, q.y, q.z, q.w]
+        }
+        None => [0.0, 0.0, 0.0, 1.0],
+    }
+}
+
+// CurveMove 110 an einem Keypoint (S3g) wie create_id_130.gd _ctrl_data / gfx_keypoint_eval.gd: Pfad aus Pos (Count Punkte)
+// mit gen_path; unter 3 Punkten baut GenPath keinen Pfad und die CtrlMethod tut nichts (None). b = (Platz in curves, Punkte,
+// CalcDir, 0), StartTime / EndTime in s wie die übrigen
+fn curve_entry(c: &Ctrl, curves: &mut Vec<KpCurve>) -> Option<CtrlEntry> {
+    let b = &c.data;
+    let count = b.get("Count").map(|v| text::to_int(v).max(0) as usize).unwrap_or(0);
+    let verts: Vec<[f32; 3]> = (0..count).map(|j| b.nth("Pos", j).map(text::to_vec::<3>).unwrap_or([0.0; 3])).collect();
+    let (points, ratios, dirs) = gen_path(&verts)?;
+    let quats = dirs.iter().map(|d| build_quat(*d)).collect();
+    let n = points.len();
+    curves.push(KpCurve { points, ratios, quats });
+    Some(CtrlEntry {
+        ty: 110,
+        start: f(b, "StartTime", 0.0),
+        end: f(b, "EndTime", 0.0),
+        b: [(curves.len() - 1) as f32, n as f32, if f(b, "CalcDir", 0.0) > 0.0 { 1.0 } else { 0.0 }, 0.0],
+        ..Default::default()
+    })
 }
 
 // Ring 140 (G8a) wie create_id_140.gd: Form (Radius, Height, Pitch, Sects, OrgAtCenter, NoRadScale / NoHeiScale), Mischen,
@@ -1105,9 +1151,7 @@ fn compile_ring(e: &Element, idx: usize, p: &mut Program, label: &str, problems:
     if !e.loose_ctrls.is_empty() || !e.affectors.is_empty() {
         problems.push(format!("{}: Affektoren / CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
-    if e.all_ctrls().iter().any(|c| c.ctype == 110) {
-        problems.push(format!("{}: CtrlType 110 (Pfad) noch nicht nativ", label));
-    }
+    // CurveMove 110: S3g, keypoints_of baut die Pfade (kpeval.rs)
     if problems.len() > n_before {
         return None;
     }
@@ -1193,9 +1237,7 @@ fn compile_model(e: &Element, idx: usize, label: &str, problems: &mut Vec<String
     if !e.loose_ctrls.is_empty() || !e.affectors.is_empty() {
         problems.push(format!("{}: Affektoren / CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
-    if e.all_ctrls().iter().any(|c| c.ctype == 110) {
-        problems.push(format!("{}: CtrlType 110 (Pfad) noch nicht nativ", label));
-    }
+    // CurveMove 110: S3g, keypoints_of baut die Pfade (kpeval.rs)
     if truthy("FacingDir") {
         problems.push(format!("{}: FacingDir am Modell noch nicht nativ", label));
     }
@@ -1368,7 +1410,7 @@ fn compile_lightning(e: &Element, idx: usize, p: &mut Program, label: &str, prob
         render_side: d0.get("renderside").map(|v| text::to_int(v).max(0) as u32).unwrap_or(0),
         verts_life: d0.get("vertslife").map(|v| text::to_int(v) as f32).unwrap_or(1000.0),
         kp0_span: e.keypoints[0].data.get("TimeSpan").map(text::to_float).unwrap_or(0.0),
-        keypoints: keypoints_of(e),
+        keypoints: keypoints_ex(e, false), // der Pfad in Keypoint 0 formt die Kurve (S3c), bewegt das Element nicht
         ..Default::default()
     };
     // Breite / Alpha: Anfang, Ende (ohne Zeile = Anfang), Mitte (ohne Zeile = Mittel)
@@ -1458,9 +1500,7 @@ fn compile_grid(e: &Element, idx: usize, p: &mut Program, label: &str, problems:
     if !e.loose_ctrls.is_empty() || !e.affectors.is_empty() {
         problems.push(format!("{}: Affektoren / CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
-    if e.all_ctrls().iter().any(|c| c.ctype == 110) {
-        problems.push(format!("{}: CtrlType 110 (Pfad) noch nicht nativ", label));
-    }
+    // CurveMove 110: S3g, keypoints_of baut die Pfade (kpeval.rs)
     let w = d0.get("wNumber").map(text::to_int).unwrap_or(0).max(0) as usize;
     let h = d0.get("hNumber").map(text::to_int).unwrap_or(0).max(0) as usize;
     if w * h > GRID_MAX_POINTS {

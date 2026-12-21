@@ -1534,3 +1534,32 @@ PSConstIndex: 2\nPSConstValue: 1.000000, 0.200000, 0.100000, 1.000000\nPSLoopCou
     assert!(hl.problems.is_empty() && hl.program.shaders.is_empty(), "{:?}", hl.problems);
     assert_eq!(sdr_mode("shaders\\流动.SDR"), 5);
 }
+
+// S3g: CurveMove 110 an einem Keypoint (Container A): Pfad aus 3 Punkten (Bezier wie gen_path), die Lage springt absolut auf
+// den Pfad (Ratio = Zeit / Keypoint-Dauer 1 s), CalcDir richtet nach dem Pfad aus; übersteht das Paket. Unter 3 Punkten wirkt
+// die CtrlMethod nicht.
+#[test]
+fn keypoint_pfad() {
+    let path = "CtrlMethodCount: 1\nCtrlType: 110\nStartTime: 0.000000\nEndTime: -1.000000\nCalcDir: 1\nCount: 3\n\
+Pos: 0.000000, 0.000000, 0.000000\nPos: 2.000000, 0.000000, 0.000000\nPos: 4.000000, 0.000000, 0.000000\n";
+    let src = CONTAINER.replacen("CtrlMethodCount: 0\n", path, 1);
+    let c = compile(&src);
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    let kp = &c.program.containers[0].keypoints[0];
+    assert_eq!(kp.ctrls.len(), 1);
+    assert_eq!(kp.curves.len(), 1);
+    assert_eq!(kp.curves[0].points.len(), 2 * 5 + 3);
+    assert_eq!(&pack::read_single(&pack::single(&c.program)).expect("lesbar"), &c.program);
+    // halbe Keypoint-Dauer: Mitte des Pfads (x = 2), Richtung +X -> Z-Achse der Ausrichtung zeigt nach +X
+    let st = crate::kpeval::evaluate(&c.program.containers[0].keypoints, 500.0);
+    assert!((st.pos[0] - 2.0).abs() < 1e-3 && st.pos[1].abs() < 1e-6, "{:?}", st.pos);
+    let z = crate::kpeval::qrot(st.dir, [0.0, 0.0, 1.0]);
+    assert!((z[0] - 1.0).abs() < 1e-4, "Ausrichtung {:?}", z);
+    // Ende: letzter Punkt
+    let end = crate::kpeval::evaluate(&c.program.containers[0].keypoints, 999.0);
+    assert!((end.pos[0] - 4.0).abs() < 0.02, "{:?}", end.pos);
+    // zwei Punkte: kein Pfad, keine Wirkung (Lage bleibt Position des Keypoints)
+    let two = compile(&src.replace("Count: 3", "Count: 2"));
+    assert!(two.problems.is_empty() && two.program.containers[0].keypoints[0].ctrls.is_empty());
+}
+
