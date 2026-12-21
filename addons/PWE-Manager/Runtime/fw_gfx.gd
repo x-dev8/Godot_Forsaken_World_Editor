@@ -998,7 +998,7 @@ static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures:
 			return false
 		manager.set_materials(gfx_path, mats)
 		_set_sounds(manager, gfx_path, sounds)
-		_set_models(manager, gfx_path, models)
+		_set_models(manager, gfx_path, models, textures)
 	elif count > 0:
 		for sub in manager.sub_paths(gfx_path):
 			if not _busy.has(sub.replace("\\", "/").to_lower()):
@@ -1011,7 +1011,7 @@ static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures:
 
 # Modelle 160 einer Vorlage (S3d): je Element ein Halter mit dem Modell-Treiber der Knoten (fw_gfx_model.gd); das Modell
 # kommt aus models (ModelPath -> PackedScene, im Client der Importer), sonst gfx_sources.gd
-static func _set_models(manager: Node3D, gfx_path: String, models: Callable) -> void:
+static func _set_models(manager: Node3D, gfx_path: String, models: Callable, textures: Callable = Callable()) -> void:
 	if not manager.has_method("model_infos"):
 		return
 	var infos: Array = manager.model_infos(gfx_path)
@@ -1021,8 +1021,24 @@ static func _set_models(manager: Node3D, gfx_path: String, models: Callable) -> 
 	for info in infos:
 		var path = str(info["path"])
 		var res = models.call(path) if models.is_valid() else Sources.model(path)
-		protos.append(ModelHolder.make(info, res))
+		var ps: Dictionary = info.get("shader", {})
+		protos.append(ModelHolder.make(info, res, _model_shader_tex(ps, textures, models) if not ps.is_empty() else null))
 	manager.set_models(gfx_path, protos)
+
+# Stufe-1-Textur des Pixel-Shaders eines Modells (S3f Teil 2) wie gfx_parser.gd eps_texture: ShaderTex, bei den Modell-Arten
+# ohne ShaderTex die Textur der .sdr (shaders/textures/..., über den Importer hinter models, sonst gfx_sources.gd)
+static func _model_shader_tex(ps: Dictionary, textures: Callable, models: Callable) -> Texture2D:
+	var raw = str(ps.get("tex", ""))
+	var tex: Texture2D = null
+	if raw != "":
+		tex = textures.call(raw) if textures.is_valid() else Sources.texture(raw)
+	var data = {"ShaderFile": str(ps.get("sdr", ""))}
+	var sdr = str(data["ShaderFile"]).replace("\\", "/").get_file().to_lower()
+	if tex == null and Parser.dissolve_mode(data) >= Parser.EPS_MODEL_ONLY and Parser.EPS_STAGE1_TEX.has(sdr):
+		var owner = models.get_object() if models.is_valid() else null
+		var rel = str(Parser.EPS_STAGE1_TEX[sdr])
+		tex = owner.source_game_texture(rel) if owner != null and owner.has_method("source_game_texture") else Sources.game_texture(rel)
+	return tex
 
 # Klänge 170 einer Vorlage (S3a): je Element die gefundenen Dateien, auf den Loop-Schalter des Elements eingestellt
 static func _set_sounds(manager: Node3D, gfx_path: String, sounds: Callable) -> void:

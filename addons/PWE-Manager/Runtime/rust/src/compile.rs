@@ -239,7 +239,7 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
     // Pixel-Shader der .sdr (S3f): Modus 1 - 6 an Decals, Partikeln, Ringen, Bändern, Gittern, Blitzen ins Programm; eine
     // unbekannte .sdr oder eine der Modell-Arten (ab 7) zeichnen die Knoten an diesen Elementen wie ohne - also auch hier nichts
     for &(idx, list, li) in &owners {
-        if matches!(list, BL_DECAL | BL_PARTICLE | BL_RING | BL_RIBBON | BL_GRID | BL_LIGHTNING) {
+        if matches!(list, BL_DECAL | BL_PARTICLE | BL_RING | BL_RIBBON | BL_GRID | BL_LIGHTNING | BL_MODEL) {
             if let Some(ps) = pixel_shader(&gfx.elements[idx], list, li) {
                 p.shaders.push(ps);
             }
@@ -317,12 +317,15 @@ fn canonical_textures(p: &mut Program) {
     p.textures = out;
 }
 
-// Pixel-Shader eines Elements (S3f): ShaderFile mit Modus 1 - 6 (program.rs sdr_mode) samt ShaderTex und den PSConst-Spuren
+// Pixel-Shader eines Elements (S3f): ShaderFile mit Modus 1 - 6, an Modellen 1 - 9 (program.rs sdr_mode) samt ShaderTex und den
+// PSConst-Spuren
 // (Werte wie gfx_parser.gd _ps_value: bis zu 4 Zahlen mit Komma); None = keiner bzw. einer, den die Knoten nicht zeichnen
 pub fn pixel_shader(e: &Element, list: u32, index: usize) -> Option<PixelShader> {
     let sdr = e.data.get("ShaderFile").unwrap_or("").trim().to_string();
     let mode = sdr_mode(&sdr);
-    if !(1..=6).contains(&mode) {
+    // Modelle (S3f Teil 2): auch die Modell-Arten 7 - 9 (高光, fur, streamlight ...) - gfx_model_160.gd baut sie
+    let top = if list == BL_MODEL { 9 } else { 6 };
+    if !(1..=top).contains(&mode) {
         return None;
     }
     let vec4 = |v: &str| {
@@ -1186,9 +1189,7 @@ fn compile_model(e: &Element, idx: usize, label: &str, problems: &mut Vec<String
     let d0 = &e.data;
     let n_before = problems.len();
     let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
-    if d0.get("ShaderFile").map(|v| !v.is_empty()).unwrap_or(false) || !e.ps_consts.is_empty() {
-        problems.push(format!("{}: Pixel-Shader (ShaderFile / PSConst) noch nicht nativ", label));
-    }
+    // Pixel-Shader (ShaderFile / PSConst): S3f Teil 2 - der Modell-Treiber der Knoten zeichnet alle Arten (1 - 9)
     if !e.loose_ctrls.is_empty() || !e.affectors.is_empty() {
         problems.push(format!("{}: Affektoren / CtrlMethods ohne Keypoint noch nicht nativ", label));
     }

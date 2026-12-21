@@ -231,7 +231,7 @@ pub fn put(d: &mut VarDictionary, key: &str, v: impl ToGodot) {
 
 // Pixel-Shader eines Elements (S3f) als "shader": {sdr, tex, consts: [{index, value, loops, targets: [[Intervall, Wert]]}]} -
 // fw_gfx.gd baut daraus die Daten, die gfx_parser.gd apply_dissolve von den Knoten kennt
-fn put_shader(d: &mut VarDictionary, p: &Program, list: u32, index: usize) {
+pub(crate) fn put_shader(d: &mut VarDictionary, p: &Program, list: u32, index: usize) {
     let Some(ps) = p.shaders.iter().find(|s| s.list == list && s.index as usize == index) else {
         return;
     };

@@ -975,8 +975,10 @@ impl FwGfxManager {
     fn model_infos(&mut self, path: GString) -> VarArray {
         let mut out = VarArray::new();
         if let Some(t) = self.template(&path.to_string()) {
-            for m in &self.templates[t].prog.models {
+            let prog = &self.templates[t].prog;
+            for (j, m) in prog.models.iter().enumerate() {
                 let mut d = VarDictionary::new();
+                crate::player::put_shader(&mut d, prog, crate::program::BL_MODEL, j); // S3f Teil 2: .sdr am Modell
                 d.set("path", &GString::from(&m.path));
                 d.set("act", &GString::from(&m.act));
                 d.set("loops", m.loops as i64);
@@ -1643,9 +1645,10 @@ impl FwGfxManager {
             let st = if show && !(fading && def.has(EL_NO_FADE)) { model_state(def, time, global_loop) } else { None };
             let mut n = n.clone();
             match st {
-                Some((local, c, action_ms)) => {
+                Some((local, c, action_ms, span)) => {
                     let color = Color::from_rgba(c[0], c[1], c[2], c[3] * alpha as f32);
-                    n.call("fw_apply", &[world.to_variant(), local.to_variant(), color.to_variant(), action_ms.to_variant()]);
+                    n.call("fw_apply", &[world.to_variant(), local.to_variant(), color.to_variant(), action_ms.to_variant(),
+                        span.to_variant()]);
                 }
                 None => {
                     if n.is_visible() {
@@ -2202,14 +2205,16 @@ fn facing_basis(dir: Vector3) -> Basis {
 // Modell 160 zur GFX-Zeit active (gfx_model_160.gd apply_time / _action_ms): (Lage im Raum der GFX = Scale * GetTranMatrix,
 // Keypoint-Farbe, Zeit der Aktion in ms); None = unsichtbar (vor StartTime, in der Pause, nach dem Ende, Scale 0, BindEle-Ziel
 // aus)
-pub(crate) fn model_state(m: &crate::program::Model, active: f64, global_loop: f64) -> Option<(Transform3D, [f32; 4], f64)> {
+// -> (Lage im Raum der GFX, Farbe, Aktionszeit ms, Elementzeit seit StartTime ms - Pixel-Shader der .sdr, S3f Teil 2)
+pub(crate) fn model_state(m: &crate::program::Model, active: f64, global_loop: f64) -> Option<(Transform3D, [f32; 4], f64, f64)> {
     let (start, total) = (m.start as f64, m.total as f64);
     let t = kpeval::element_time(active, global_loop, start, total, m.repeat as f64, m.delay as f64);
     let endless = m.has(EL_ENDLESS);
     if !(endless || (t >= start && t <= total)) || m.keypoints.is_empty() {
         return None;
     }
-    let mut st = kpeval::evaluate(&m.keypoints, (t - start).max(0.0));
+    let span = (t - start).max(0.0);
+    let mut st = kpeval::evaluate(&m.keypoints, span);
     if !crate::bind::apply(m.bind.as_deref(), &mut st, active, global_loop) {
         return None;
     }
@@ -2246,7 +2251,7 @@ pub(crate) fn model_state(m: &crate::program::Model, active: f64, global_loop: f
             }
         }
     };
-    Some((local, st.color.map(|v| v as f32), action))
+    Some((local, st.color.map(|v| v as f32), action, span))
 }
 
 // Container zur GFX-Zeit active: Keypoint-Zustand und Zeit der Unter-GFX in Container-ms (vor PlaySpeed); None = inaktiv

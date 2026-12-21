@@ -165,6 +165,12 @@ func convert_assets(importer, packs: Array) -> Dictionary:
 				out["textures_new"] += 1
 			else:
 				out["textures_missing"].append(t)
+	# Stufe-1-Texturen der Modell-Pixel-Shader ohne ShaderTex (S3f Teil 2, gfx_parser.gd EPS_STAGE1_TEX: shaders/textures/...)
+	for rel in Parser.EPS_STAGE1_TEX.values():
+		var gsrc: String = importer.find_game_file(str(rel))
+		if gsrc != "" and importer.converted_texture(gsrc) == "":
+			importer.source_game_texture(str(rel))
+			_collect(importer)
 	for m in models:
 		out["models"] += 1
 		var src: String = importer._model_source(m)

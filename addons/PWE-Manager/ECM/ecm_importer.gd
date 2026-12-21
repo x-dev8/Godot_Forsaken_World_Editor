@@ -873,10 +873,14 @@ func source_game_texture(rel_path: String) -> Texture2D:
 	if src == "":
 		warn("Textur " + rel_path + " nicht in den Spieldaten")
 	else:
-		if _tex_builder == null:
-			_tex_builder = _new_builder()
-		tex = _tex_builder.texture_file(src, "Textur " + rel_path)
-		_take_warnings(_tex_builder)
+		var conv = converted_texture(src) if runtime else "" # umgewandelt: der exportierte Client hat keine Spieldaten
+		if conv != "":
+			tex = load(conv) as Texture2D
+		if tex == null:
+			if _tex_builder == null:
+				_tex_builder = _new_builder()
+			tex = _tex_builder.texture_file(src, "Textur " + rel_path)
+			_take_warnings(_tex_builder)
 	_cache[key] = tex
 	return tex
 

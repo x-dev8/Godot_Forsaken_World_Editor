@@ -14,6 +14,8 @@ extends Node3D
 const DRIVER = "res://addons/PWE-Manager/GFX/gfx_model_160.gd"
 const SELF = "res://addons/PWE-Manager/Runtime/fw_gfx_model.gd"
 const ELEMENT = "res://addons/PWE-Manager/Runtime/fw_gfx_model_el.gd"
+const NATIVE = "res://addons/PWE-Manager/Runtime/fw_gfx.gd"
+const Parser = preload("../GFX/gfx_parser.gd")
 
 var driver: Node3D = null
 
@@ -24,24 +26,32 @@ func _ready() -> void:
 
 # Lage der GFX in der Welt, Lage des Modells im Raum der GFX (Scale * GetTranMatrix), Keypoint-Farbe mal Alpha der GFX,
 # Zeit der Aktion in ms
-func fw_apply(world: Transform3D, local: Transform3D, color: Color, action_ms: float) -> void:
+func fw_apply(world: Transform3D, local: Transform3D, color: Color, action_ms: float, el_ms: float = 0.0) -> void:
 	if driver == null:
 		return
 	global_transform = world
 	driver.transform = local # Element-Knoten ohne eigene Lage
 	driver._apply_color(color)
+	# Pixel-Shader der .sdr (S3f Teil 2): Zeit wie gfx_model_160.gd apply_time - Elementzeit seit StartTime
+	for m in driver._dis_mats:
+		m.set_shader_parameter("Dis_Time", el_ms)
+	for e in driver._eps_mats:
+		e[0].set_shader_parameter("Eps_C", Parser.ps_consts_at(e[1], el_ms))
 	if driver._player != null and driver._anim_name != &"":
 		driver._apply_action(action_ms)
 	driver.visible = true
 	visible = true
 
-# Vorlage aus model_infos (manager.rs) und dem umgewandelten Modell (null = fehlt: zeichnet nichts wie der Knoten)
-static func make(info: Dictionary, model: Resource) -> Node3D:
+# Vorlage aus model_infos (manager.rs) und dem umgewandelten Modell (null = fehlt: zeichnet nichts wie der Knoten); shader_tex:
+# Stufe-1-Textur des Pixel-Shaders (S3f Teil 2, info "shader"), wie sie der Import als Shader_Tex setzt
+static func make(info: Dictionary, model: Resource, shader_tex: Texture2D = null) -> Node3D:
 	var h: Node3D = load(SELF).new()
 	h.name = "Modell"
 	var el: Node3D = load(ELEMENT).new()
 	el.name = "Element_%d_0_ID_160" % (int(info.get("index", 0)) + 1)
 	el.parsed_data = {"RenderLayer": str(int(info.get("layer", 0))), "SrcBlend": "2" if bool(info.get("src_one", false)) else "5"}
+	if info.has("shader"): # ShaderFile / ShaderTex / _ps_consts wie im Element-Knoten der Knoten-GFX (gfx_parser.gd apply_dissolve)
+		el.parsed_data.merge(load(NATIVE).dissolve_data(info["shader"]))
 	h.add_child(el)
 	el.owner = h
 	var d = Node3D.new()
@@ -51,6 +61,7 @@ static func make(info: Dictionary, model: Resource) -> Node3D:
 	d.Model_Resource = model
 	d.Action_Name = str(info.get("act", ""))
 	d.Action_Loops = int(info.get("loops", 1))
+	d.Shader_Tex = shader_tex
 	d.Facing_Dir = false
 	d.Blend_Add = bool(info.get("add", false))
 	d.Alpha_Compare = bool(info.get("alpha_cmp", false))

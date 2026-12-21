@@ -1467,14 +1467,19 @@ fn models() {
     assert_eq!(&pack::read_single(&pack::single(p)).expect("lesbar"), p);
     // vor StartTime unsichtbar; bei 600 ms: 1 m nach +X, Scale 2, 90 Grad um Z, Alpha 0,5, Aktion 500 ms
     assert!(crate::manager::model_state(m, 50.0, NO_LOOP_MS as f64).is_none());
-    let (xf, col, act) = crate::manager::model_state(m, 600.0, NO_LOOP_MS as f64).expect("sichtbar");
+    let (xf, col, act, span) = crate::manager::model_state(m, 600.0, NO_LOOP_MS as f64).expect("sichtbar");
+    assert!((span - (600.0 - m.start as f64)).abs() < 1e-6, "Elementzeit seit StartTime {}", span);
     assert!((xf.origin.x - 1.0).abs() < 1e-4 && (xf.origin.y - 1.0).abs() < 1e-4, "{:?}", xf.origin);
     let x = xf.basis.col_a();
     assert!((x.length() - 2.0).abs() < 1e-4 && (x.y - 2.0).abs() < 1e-3, "X-Achse nach +Y gedreht und doppelt: {:?}", x);
     assert!((col[3] - 0.5).abs() < 0.01 && (act - 500.0).abs() < 1e-6, "{:?} {}", col, act);
     assert!(crate::manager::model_state(m, 1200.0, NO_LOOP_MS as f64).is_none(), "nach dem Ende");
-    // Pixel-Shader / FacingDir / Pfad bleiben Knoten
-    assert!(!compile(&MODEL.replace("WriteZ: 1", "WriteZ: 1\nShaderFile: 溶解.sdr")).problems.is_empty());
+    // S3f Teil 2: Pixel-Shader am Modell nativ, auch die Modell-Arten (高光 Modus 7); FacingDir / Pfad bleiben Knoten
+    let dis = compile(&MODEL.replace("WriteZ: 1", "WriteZ: 1\nShaderFile: 溶解.sdr\nShaderTex: 溶解\\a.dds"));
+    assert!(dis.problems.is_empty() && dis.program.shaders.len() == 1 && dis.program.shaders[0].list == BL_MODEL, "{:?}", dis.problems);
+    let hl = compile(&MODEL.replace("WriteZ: 1", "WriteZ: 1\nShaderFile: 高光.sdr"));
+    assert!(hl.problems.is_empty() && hl.program.shaders.len() == 1 && hl.program.shaders[0].tex.is_empty(), "{:?}", hl.problems);
+    assert_eq!(&pack::read_single(&pack::single(&hl.program)).expect("lesbar"), &hl.program);
     assert!(!compile(&MODEL.replace("WriteZ: 1", "WriteZ: 1\nFacingDir: 1")).problems.is_empty());
 }
 
