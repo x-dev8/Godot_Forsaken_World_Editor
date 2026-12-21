@@ -1499,7 +1499,7 @@ func _mage_projectile(w) -> void:
 	var fly_ms = Time.get_ticks_msec() - t0
 	await _until(func(): return hit_at[0] > 0, 3.0)
 	_check("Magier: Angriffspunkt %s, Energieball fliegt ab %d ms, Einschlag nach %d ms (Wirkung erst dann)" % [str(pts), fly_ms,
-		hit_at[0] - t0], pts.size() == 1 and str(pts[0][1]).ends_with("法系普攻3.att") and flew and fly_ms >= 600
+		hit_at[0] - t0], pts.size() == 1 and str(pts[0][1]).ends_with("法系普攻3.att") and flew and fly_ms >= 580 # 600 ms - ein Bild Spielraum (Bildtakt)
 		and hit_at[0] - t0 > fly_ms and w.attack_fx.importer.written.is_empty())
 	holder.queue_free()
 	_gfx_order(w)
