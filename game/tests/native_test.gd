@@ -945,6 +945,27 @@ func _check_s3d() -> void:
 	mgr.advance(0.0)
 	var again: Array = mgr.model_nodes(h2)
 	var reused = not again.is_empty() and again[0] == holder and mgr.models_made() == made
+	# Alte Modell-Dateien (Eiszapfen des Eispfeil-Frosts 冰刺: .smd 5 / .bon 5 / .ski 8; 狮子吼: Aktionen mit Spuren im
+	# Skelett) wie der Client sie zur Laufzeit liest
+	var imp = load("res://addons/PWE-Manager/ECM/ecm_importer.gd").new(Sources.data_root())
+	imp.runtime = true
+	var old_ok = []
+	for mp in ["冰刺\\冰刺.SMD", "狮子吼效果\\狮子吼.SMD"]:
+		var sc = imp.source_model(mp)
+		var faces = 0
+		var acts = []
+		if sc != null:
+			var inst = sc.instantiate()
+			for mi in inst.find_children("*", "MeshInstance3D", true, false):
+				if mi.mesh != null:
+					for k in mi.mesh.get_surface_count():
+						faces += mi.mesh.surface_get_array_len(k) if mi.mesh.surface_get_format(k) & Mesh.ARRAY_FORMAT_INDEX == 0 else mi.mesh.surface_get_array_index_len(k)
+			for ap in inst.find_children("*", "AnimationPlayer", true, false):
+				acts.append_array(ap.get_animation_list())
+			inst.free()
+		old_ok.append([mp.get_file(), faces, acts])
+	_check("S3d: alte Modelle gelesen %s (Netz-Indizes, Aktionen)" % str(old_ok),
+		old_ok[0][1] > 0 and old_ok[1][1] > 0 and old_ok[1][2].size() == 2)
 	_check("S3d: Modell im Manager (vorbereitet %s): Halter sichtbar %s, Lage %s = Knoten %s, Aktion %.3f = %.3f s; nach dem Ende versteckt %s, wieder benutzt %s (angelegt %d)" % [
 		str(prepared), str(shown), str(m_pos), str(n_pos), m_anim, n_anim, str(hidden), str(reused), made],
 		prepared and shown and m_pos.distance_to(n_pos) < 0.001 and absf(m_anim - n_anim) < 0.001 and hidden and reused)
