@@ -52,7 +52,11 @@ an editor plugin that reads the original game data, plus a playable client/serve
   instead of 7,605 of the other effects. The models themselves are still drawn by the same model code as before, so
   they look the same.
 - The frost of *Eispfeil* now shows its ice spikes around the target's feet, not only the mist. They, and 20 other
-  effect models in older file versions, could not be read before and were missing. The runtime plays their sounds like the original (a random file from the effect's list, its volume
+  effect models in older file versions, could not be read before and were missing.
+- The exported client now really uses the native effect runtime. Without the original game data next to it, it could not
+  load the effect textures and quietly played every effect through the old node scenes. It now loads the converted
+  textures and models, and the EXPORT step *GFX-Pakete* converts the ones that were still missing. Old effect scenes that
+  lack a model that can be read now are rebuilt by the next EXPORT. The runtime plays their sounds like the original (a random file from the effect's list, its volume
   and pitch range, repeats, the position taken from the effect, silent beyond the maximum distance) and returns the
   camera exactly to its place when a shake ends or the effect is stopped.
 - Effect parts bound to another part of the same effect now follow it as in the original, e.g. the sparks around a
