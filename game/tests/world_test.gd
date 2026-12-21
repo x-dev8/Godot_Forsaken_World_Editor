@@ -3860,18 +3860,27 @@ func _node_hand_fade(w, bound: Array, act_len: float) -> void:
 func _frost_pool(w) -> void:
 	var D = load("res://addons/PWE-Manager/GFX/gfx_dummy_particles.gd")
 	var target = w.player # immer im Bild (außerhalb rechnen die Dummy-Partikel nicht)
+	var fxm = w.attack_fx.fx
 	var counts = []
 	for rep in 2:
 		var made0 = D.copies_made
 		var reused0 = D.copies_reused
+		var models0 = fxm.models_made() if fxm != null else 0
 		var n = w.attack_fx.attach(target, target.get("model"), "策划联入/寒冰.gfx", "")
 		await _frames(60)
-		counts.append([D.copies_made - made0, D.copies_reused - reused0])
+		counts.append([D.copies_made - made0, D.copies_reused - reused0, (fxm.models_made() - models0) if fxm != null else 0,
+			typeof(n) == TYPE_INT])
 		w.attack_fx.detach(n)
 		await _frames(3)
 	var watchers = get_root().get_tree().node_added.get_connections().size()
-	_check("Frost als Statuseffekt: erstes Mal %d Kopien neu, zweites Mal %d neu / %d aus dem Vorrat; Empfänger von node_added %d" % [
-		counts[0][0], counts[1][0], counts[1][1], watchers], counts[0][0] > 0 and counts[1][0] == 0 and counts[1][1] > 0 and watchers <= 4)
+	if counts[0][3]:
+		# seit S3d nativ (Kopien = Kind-Instanzen des Managers, ihre Modelle unter Haltern): das zweite Mal keine neuen Halter
+		_check("Frost als Statuseffekt (nativ): erstes Mal %d Modell-Halter neu, zweites Mal %d neu; Knoten-Kopien %d / %d; Empfänger von node_added %d" % [
+			counts[0][2], counts[1][2], counts[0][0], counts[1][0], watchers], counts[0][2] > 0 and counts[1][2] == 0
+			and counts[0][0] == 0 and counts[1][0] == 0 and watchers <= 4)
+	else:
+		_check("Frost als Statuseffekt: erstes Mal %d Kopien neu, zweites Mal %d neu / %d aus dem Vorrat; Empfänger von node_added %d" % [
+			counts[0][0], counts[1][0], counts[1][1], watchers], counts[0][0] > 0 and counts[1][0] == 0 and counts[1][1] > 0 and watchers <= 4)
 
 # Assassine (Mensch, Klasse 3) mit der Novizen-Assassinenklinge: zwei Dolche (models[] file_model_male_l),
 # in Ruhe am Gürtel, im Kampf in beiden Händen; der linke wirbelt im ersten Normalangriff (Knochen 左武器)

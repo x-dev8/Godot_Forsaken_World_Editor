@@ -128,6 +128,17 @@ const BIND_LIST = [
 	"策划联入/眩晕.gfx", # Betäubung: Bänder an Decals und an einem Emitter, ungebundene Partikel an einem Decal
 	"人物/击中/德古拉之触_击中_魔版.gfx", # ungebundene Zylinder-Partikel an Zylinder-Emittern
 ]
+# Modelle 160 (S3d): Modell-Treiber der Knoten unter einem Halter je Instanz, Lage / Farbe / Aktion vom Manager - nur über den
+# Manager (der Abspieler zeigt keine Modelle) gegen die Knoten-GFX wie die Container. Nummern nach BIND_LIST.
+const MODEL_LIST = [
+	"怪物/技能/女战神跳跃起武器.gfx", # Waffe: Aktion in Schleife, AlphaCmp
+	"人物/飞行/投掷飞行效果.gfx", # Wurf: additive Modelle und andere Elemente
+	"人物/技能/火枪手/手榴弹.gfx", # Granate: Modell mit WriteZ und andere Elemente
+	"人物/通用/铲子.gfx", # Schaufel (Welt-Test)
+	"人物/时装/人类女七夕时装翅膀.gfx", # Flügel: Aktion, AlphaCmp, WriteZ, additiv
+	"人物/击中/血魔_焰魔杀攻击模型.gfx", # 4 Modelle mit einmaliger Aktion
+	"怪物/技能/章鱼怪技普通攻击2.gfx", # Aktion einmal, AlphaCmp, WriteZ
+]
 const FRACTIONS = [0.02, 0.15, 0.3, 0.5, 0.7, 0.9]
 const FLOOR = 3 # 0-255: dunkler gilt als Hintergrund
 const BIG = 24 # 0-255: "große" Abweichung
@@ -197,6 +208,11 @@ func _run() -> void:
 		if only >= 0 and n != only:
 			continue
 		await _compare(n, BIND_LIST[j], true)
+	for j in MODEL_LIST.size():
+		var n = GFX_LIST.size() + CONTAINER_LIST.size() + BIND_LIST.size() + j
+		if only >= 0 and n != only:
+			continue
+		await _compare_container(n, MODEL_LIST[j], "Modell")
 	if bench:
 		await _bench(GFX_LIST[BENCH_GFX])
 	await _finish()
@@ -395,7 +411,7 @@ func _compare(idx: int, path: String, bound := false) -> void:
 	await _frames(1)
 
 # Container: Knoten (wie der Importer: oberste GFX nicht in der Verschachtelung) gegen den Manager
-func _compare_container(idx: int, path: String) -> void:
+func _compare_container(idx: int, path: String, what := "Container") -> void:
 	var texts = {}
 	var todo = [path]
 	while not todo.is_empty():
@@ -422,6 +438,14 @@ func _compare_container(idx: int, path: String) -> void:
 		return
 	node.Time_Manual = true
 	root.add_child(node)
+	var light: DirectionalLight3D = null
+	if what == "Modell":
+		# Modell-Treiber erst eingehängt neu aufbauen wie eine geladene Knoten-Szene (frisch gebaut legt create_id_160.gd die
+		# Materialien an, bevor der Treiber am Element hängt: Zeichenrang 0); Licht für die beleuchteten Modell-Materialien
+		_rebuild_models(node)
+		light = DirectionalLight3D.new()
+		light.rotation = Vector3(-0.8, 0.6, 0.0)
+		root.add_child(light)
 	var h = mgr.play(key, node.transform)
 	var length = maxf(1000.0, float(mgr.loop_length_ms(key)) * float(mgr.file_speed(key)))
 	# Kamera: erst weit weg, die Reichweiten lernen (jede Zeit einmal gerechnet), dann alle Kind-Instanzen umfassen
@@ -435,6 +459,7 @@ func _compare_container(idx: int, path: String) -> void:
 		mgr.set_time(h, length * s / 47.0)
 		mgr.advance(0.0)
 		_collect_spheres(mgr, h, spheres)
+		_model_spheres(mgr, h, spheres)
 	var box = AABB()
 	for k in spheres.size():
 		var sp: Array = spheres[k]
@@ -471,12 +496,36 @@ func _compare_container(idx: int, path: String) -> void:
 			b.save_png(stem + "_manager.png")
 		if d[0] > MAX_MEAN or d[1] > MAX_SHARE:
 			print("    t = %.0f ms: Mittel %.2f, große Abweichung %.1f %%, größte %d, Effekt-Pixel %d" % [t, d[0], d[1] * 100.0, int(d[2]), int(d[3])])
-	_check("%d %s (Container, %d GFX im Paket, %.0f ms): Knoten <-> Manager Abweichung Mittel bis %.2f, groß bis %.2f %%, Effekt-Pixel %d" % [
-		idx, path, built["count"], length, worst_mean, worst_share * 100.0, pixels],
+	_check("%d %s (%s, %d GFX im Paket, %.0f ms): Knoten <-> Manager Abweichung Mittel bis %.2f, groß bis %.2f %%, Effekt-Pixel %d" % [
+		idx, path, what, built["count"], length, worst_mean, worst_share * 100.0, pixels],
 		worst_mean <= MAX_MEAN and worst_share <= MAX_SHARE and pixels > 0)
 	node.queue_free()
 	mgr.queue_free()
+	if light != null:
+		light.queue_free()
 	await _frames(1)
+
+func _rebuild_models(n: Node) -> void:
+	if n.has_method("rebuild_model") and n.get("Model_Resource") != null:
+		n.rebuild_model()
+	for c in n.get_children():
+		_rebuild_models(c)
+
+# Modelle 160 (S3d) der Instanz h: Kugeln um die sichtbaren Netze ihrer Halter (die Reichweite lernt der Manager nur aus
+# Vierecken)
+func _model_spheres(mgr: Node3D, h: int, out: Array) -> void:
+	if not mgr.has_method("model_nodes"):
+		return
+	for n in mgr.model_nodes(h):
+		if n != null and n.visible:
+			_mesh_spheres(n, out)
+
+func _mesh_spheres(n: Node, out: Array) -> void:
+	if n is VisualInstance3D and n.is_visible_in_tree():
+		var b: AABB = n.global_transform * n.get_aabb()
+		out.append([b.get_center(), maxf(0.05, b.size.length() * 0.5)])
+	for c in n.get_children(true):
+		_mesh_spheres(c, out)
 
 # Kugeln (Mitte, Radius in der Welt) der gezeigten Instanz h und ihrer Kinder (Container, Kopien an Partikeln) mit der
 # gelernten Reichweite ihrer Vorlagen

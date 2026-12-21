@@ -130,7 +130,8 @@ Aufbau
                           NoChangeDir / FadeByDist wie der Knoten-Kopf, Kamerawackeln nur in seiner Zeit und genau zurück,
                           Klang 170 wie der Knoten-Treiber (Wiederholung, Ort, Ende, Spieler-Vorrat), Loop-Kopie; S3b:
                           Kurve der Kurven-Partikel 125 wie gfx_curve_path.gd für alle Fertigkeits-GFX, Beispiele im
-                          Manager; ohne Server
+                          Manager; S3d: Modell 160 im Manager (Halter, Lage und Aktion wie der Knoten-Treiber, Vorrat);
+                          ohne Server
   tests/native_compare.gd Bildvergleich Knoten-GFX <-> native Laufzeit (Performance-Fahrplan-3 N2), mit Fenster: 14 Decal-GFX
                           (dazu ein Zielring mit MatchSurface), 7 Partikel-GFX (C2a), 3 Warp-GFX vor einem Schachbrett und
                           2 Ring-GFX (G8a), 7 Band-GFX (110), 6 Gitter-GFX (210), 5 Kurven-Partikel-GFX (125, S3b; eine davon
@@ -139,7 +140,7 @@ Aufbau
                           auf der GPU, G3: Grenze GPU_MAX_MEAN gegen den Abspieler auf dem Prozessor); 4 Container-GFX
                           (200) und 3 DummyEle-GFX nur über den Manager gegen die Knoten-GFX (Unter-GFX als Kind-Instanzen)
                           = Abspieler; 7 BindEle-GFX (S3b, nativ wie das Original) nur Abspieler gegen Manager, die Knoten
-                          ohne BindEle zur Auskunft; --bench: 300 Kopien (gebündelt gezeichnet = 300 Abspieler, C3)
+                          ohne BindEle zur Auskunft; 7 Modell-GFX (160, S3d) über den Manager gegen die Knoten; --bench: 300 Kopien (gebündelt gezeichnet = 300 Abspieler, C3)
                           (Knoten, Abspieler, Manager), Bildzeit und Anlegen; in run_all
                           als "nativbild" (nur mit Fenster: --full oder --variant=)
   tests/fx_bench.gd       Effekt-Prüfstand (Performance-Fahrplan-2 P8, kein Teil von run_all): Magier Stufe 80 bei den Wildschweinen

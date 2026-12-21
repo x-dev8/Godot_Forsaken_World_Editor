@@ -65,7 +65,7 @@ const GfxPacks = preload("res://addons/PWE-Manager/Export/client_gfx.gd")
 const PACK_TEST_DIR = "user://native_test/gfx_pakete"
 const MISSING_GFX = "gibt/es/nicht.gfx"
 const SKILL_GFX = "res://addons/PWE-Manager/Data/skill_gfx.json"
-const NOT_NATIVE = "人物/击中/绳网击中子效果.gfx" # Modell 160: noch nicht nativ
+const NOT_NATIVE = "人物/武器效果/普通_人类女牧师权杖07_00亮.gfx" # Element 190 (Paraboloid): noch nicht nativ
 const FIRST_SUFFIX = ["Vec", "TexSpeed", "NoScale", "OrgPt", "GridVector"] # gfx_parser.gd: schon das erste Vorkommen mit _1
 const BENCH_COUNT = 2000
 const BENCH_STEPS = 300
@@ -88,6 +88,8 @@ const NODIR_GFX = "人物/击中/圣光护甲击中.gfx"
 const FADE_GFX = "人物/技能/巨人/岩灵疾走.gfx"
 const SHAKE_ON_GFX = "人物/击中/神族血魔_魔击_击中.gfx"
 # S3b: Kurven-Partikel 125 - gleichmäßige Schritte, Radius, zufällige Stufen + Radius, Radius mit Oberfläche, ungebunden
+# Modelle 160 (S3d): Waffe mit Aktion in Schleife (AlphaCmp) - Halter des Managers gegen den Modell-Treiber der Knoten
+const MODEL_GFX = "怪物/技能/女战神跳跃起武器.gfx"
 const CURVE_GFX = ["人物/技能/刺客/刺客奇袭_第3次攻击击打出的效果.gfx", "人物/技能/战士/战士_拦截_刀锋.gfx",
 	"怪物/技能/毁灭战神_技能攻击4_刀光02.gfx", "怪物/技能/npc露西技能攻击1_刀光.gfx", "人物/技能/刺客/刺客_终结技_二段刀光火.gfx"]
 
@@ -129,6 +131,7 @@ func _run() -> void:
 		_check_ribbons()
 		_check_s3a()
 		_check_s3b()
+		_check_s3d()
 	Sources.release()
 	Parser.release_decoder()
 	FwGfx.release()
@@ -902,6 +905,61 @@ func _s3a_node(path: String, parent: Node) -> Node3D:
 	parent.add_child(node)
 	node._read_cfg()
 	return node
+
+# S3d: Modell 160 über den Manager - Halter mit dem Modell-Treiber der Knoten, Lage und Aktion wie der Knoten-Treiber zur
+# selben Zeit, nach dem Ende versteckt im Vorrat, beim nächsten Abspielen wiederverwendet
+func _check_s3d() -> void:
+	var texts = _texts_with_subs([MODEL_GFX])
+	var built: Dictionary = ClassDB.class_call_static(CLASS, "build_pack", texts)
+	var mgr: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
+	mgr.add_pack(FwGfx.open_pack(built["data"]))
+	root.add_child(mgr)
+	mgr.set_process(false)
+	var key = MODEL_GFX.to_lower()
+	var prepared = FwGfx.prepare(mgr, key)
+	var place = Transform3D(Basis(Vector3.UP, 0.7), Vector3(5.0, 1.0, -2.0))
+	var h = mgr.play(key, place)
+	mgr.set_time(h, 400.0)
+	mgr.advance(0.0)
+	var holders: Array = mgr.model_nodes(h)
+	var holder: Node3D = holders[0] if not holders.is_empty() else null
+	var drv = holder.get_child(0).get_node_or_null("Model_GFX") if holder != null and holder.get_child_count() > 0 else null
+	var node = _s3a_node(MODEL_GFX, root)
+	node.transform = place
+	node.Time_Manual = true
+	node.Time_Ms = 400.0
+	node.tick(0.0)
+	var nd = _find_script(node, "gfx_model_160.gd")
+	if nd != null:
+		nd.apply_time(nd._clock_ms()) # sonst im nächsten _process des Treibers
+	var n_pos = nd.global_transform.origin if nd != null else Vector3.INF
+	var m_pos = drv.global_transform.origin if drv != null else Vector3.ZERO
+	var n_anim = nd._player.current_animation_position if nd != null and nd._player != null else -1.0
+	var m_anim = drv._player.current_animation_position if drv != null and drv._player != null else -2.0
+	var shown = holder != null and holder.visible and drv != null and drv.visible and drv._model != null
+	mgr.stop(h)
+	var hidden = holder != null and not holder.visible
+	var made = mgr.models_made()
+	var h2 = mgr.play(key, place)
+	mgr.set_time(h2, 100.0)
+	mgr.advance(0.0)
+	var again: Array = mgr.model_nodes(h2)
+	var reused = not again.is_empty() and again[0] == holder and mgr.models_made() == made
+	_check("S3d: Modell im Manager (vorbereitet %s): Halter sichtbar %s, Lage %s = Knoten %s, Aktion %.3f = %.3f s; nach dem Ende versteckt %s, wieder benutzt %s (angelegt %d)" % [
+		str(prepared), str(shown), str(m_pos), str(n_pos), m_anim, n_anim, str(hidden), str(reused), made],
+		prepared and shown and m_pos.distance_to(n_pos) < 0.001 and absf(m_anim - n_anim) < 0.001 and hidden and reused)
+	node.free()
+	mgr.release()
+	mgr.free()
+
+func _find_script(n: Node, file: String) -> Node:
+	if n.get_script() != null and str(n.get_script().resource_path).ends_with(file):
+		return n
+	for c in n.get_children(true):
+		var f = _find_script(c, file)
+		if f != null:
+			return f
+	return null
 
 # DummyEle: Kopien an den Partikeln gegen die Rechnung des Knoten-Treibers (CPU-Weg von gfx_dummy_particles.gd tick)
 func _check_dummies() -> void:
