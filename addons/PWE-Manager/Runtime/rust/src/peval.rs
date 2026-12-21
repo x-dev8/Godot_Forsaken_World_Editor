@@ -498,7 +498,14 @@ pub fn eval_particle(p: &Particle, e_idx: f32, age: f32, t_emit: f32, en: &Emitt
     -> Part {
     let s = p.seed;
     let is_bind = p.pa(PA_BIND);
-    let ee = emitter_state(p, t_emit);
+    let mut ee = emitter_state(p, t_emit);
+    if !is_bind {
+        // BindEle: der ungebundene Partikel startet an Ort und Richtung des Ziels zu seiner Emission (Tabelle wie die GPU)
+        if let Some(b) = crate::bind::table_pose(p, t_emit) {
+            ee.pos = b.pos;
+            ee.rot = b.rot;
+        }
+    }
     let ee_world = if p.pa(PA_SCALE_NO_OFF) { ee.pos } else { mul(ee.pos, ee.scale) };
     let par_dir = qmul(ee.rot, p.par_ini);
     let (mut p_rel, move_dir, mut p_rot) = emitter_init(p, e_idx, is_bind, ee.rot, ee.scale, par_dir);
@@ -657,21 +664,40 @@ fn xf_dir(m: &Transform3D, d: V3) -> V3 {
 // Alle lebenden Partikel des Elements zur GFX-Zeit active (ms) als Vierecke in Weltkoordinaten; emit(Quad) je Partikel.
 // world = Lage der GFX (mit Maßstab), gfx_alpha = Alpha der GFX (DefaultAlpha * Spiel * Ausblenden)
 // Lebende Partikel zur GFX-Zeit active (ms): f(Emission, Alter s, Emissionszeit s, Element-Zeit ms, Partikel) je Platz des Pools
-pub fn for_each_particle(p: &Particle, active: f32, global_loop: f32, trail: Option<&Trail>,
-    f: &mut dyn FnMut(f32, f32, f32, f32, Part)) {
+// Emission eines Partikel-Elements zur GFX-Zeit active (ms): (Element-Zeit ms, Uhr der Partikel s, Anzahl ausgestoßen,
+// Emitter jetzt); None = nichts zu zeigen. Alter eines Partikels = Uhr - (Emission + 1) / Rate. BindEle (bind.rs
+// particle_gate): Emitter an Ort und Richtung des Ziels, die Uhr läuft ab dessen Beginn, nach seinem Ende kommen keine
+// Partikel dazu.
+pub fn emission(p: &Particle, active: f32, global_loop: f32) -> Option<(f32, f32, f32, Emitter)> {
     let v_time = elem_time(p.start, p.total, p.repeat, p.delay, active, global_loop);
-    let t_now = ((v_time - p.start) * 0.001).max(0.0);
+    let mut t_now = ((v_time - p.start) * 0.001).max(0.0);
     let elem_active = p.has(EL_ENDLESS) || (v_time >= p.start && v_time <= p.total);
-    let pool = p.pool as f32;
     if !(p.pa(PA_EMIT) && elem_active && p.pool > 0 && p.rate > 0.0 && p.ttl > 0.0) {
-        return;
+        return None;
     }
-    let mut emitted = (t_now * p.rate + 0.0001).floor();
+    let mut en = emitter_state(p, t_now);
+    let mut span = t_now;
+    if let Some(t) = p.bind.as_deref() {
+        let (pose, clock, overlap) = crate::bind::particle_gate(t, active as f64, global_loop as f64, t_now)?;
+        en.pos = pose.pos;
+        en.rot = pose.rot;
+        t_now = clock;
+        span = overlap;
+    }
+    let mut emitted = (span * p.rate + 0.0001).floor();
     if p.quota > 0.0 {
         emitted = emitted.min(p.quota);
     }
+    Some((v_time, t_now, emitted, en))
+}
+
+pub fn for_each_particle(p: &Particle, active: f32, global_loop: f32, trail: Option<&Trail>,
+    f: &mut dyn FnMut(f32, f32, f32, f32, Part)) {
+    let Some((v_time, t_now, emitted, en)) = emission(p, active, global_loop) else {
+        return;
+    };
+    let pool = p.pool as f32;
     let e_last = emitted - 1.0;
-    let en = emitter_state(p, t_now);
     for slot in 0..p.pool {
         let slot = slot as f32;
         if e_last < slot {
@@ -700,6 +726,8 @@ pub fn particle_quads(p: &Particle, active: f32, global_loop: f32, world: &Trans
     let ns2 = p.has(EL_NO_SCALE_2);
     // Ecken in der Reihenfolge der Bündel (oben links, oben rechts, unten rechts, unten links)
     const CORNERS: [[f32; 2]; 4] = [[-1.0, 1.0], [1.0, 1.0], [1.0, -1.0], [-1.0, -1.0]];
+    // BindEle: der Emitter vor 20 ms (Flugrichtung) ist der jetzige - die Lage des Ziels damals kennt der Shader nicht
+    let bound_en = if p.pa(PA_BIND_ELE) { emission(p, active, global_loop).map(|x| x.3) } else { None };
     for_each_particle(p, active, global_loop, trail, &mut |e_idx, age, t_emit, v_time, pt| {
         let alpha = pt.col[3] * pt.k_alpha;
         if alpha * 255.0 < 5.0 {
@@ -722,7 +750,8 @@ pub fn particle_quads(p: &Particle, active: f32, global_loop: f32, world: &Trans
         } else if p.pa(PA_FACING) {
             // 3D entlang der Flugrichtung (Fill_Vert_3D Facing), zur Kamera gedreht
             let age_prev = (age - 0.02).max(0.0);
-            let o = eval_particle(p, e_idx, age_prev, t_emit, &emitter_state(p, t_emit + age_prev), true, trail);
+            let en_prev = bound_en.unwrap_or_else(|| emitter_state(p, t_emit + age_prev));
+            let o = eval_particle(p, e_idx, age_prev, t_emit, &en_prev, true, trail);
             let mut md = sub(o.pos, pt.pos);
             if length(md) < 0.000001 {
                 md = mul(pt.move_dir, -1.0);

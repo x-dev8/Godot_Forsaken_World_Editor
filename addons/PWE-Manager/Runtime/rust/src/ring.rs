@@ -23,7 +23,10 @@ pub fn ring_quads(r: &Ring, active: f32, global_loop: f32, gfx_alpha: f32, q: &m
         return;
     }
     let span = (cur - start).max(0.0);
-    let st = kpeval::evaluate(&r.keypoints, span);
+    let mut st = kpeval::evaluate(&r.keypoints, span);
+    if !crate::bind::apply(r.bind.as_deref(), &mut st, active as f64, global_loop as f64) {
+        return; // BindEle: Ziel nicht aktiv
+    }
     let color = [st.color[0] as f32, st.color[1] as f32, st.color[2] as f32, st.color[3] as f32 * gfx_alpha];
 
     // Form

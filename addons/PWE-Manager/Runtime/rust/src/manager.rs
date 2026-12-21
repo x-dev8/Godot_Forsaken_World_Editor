@@ -67,7 +67,7 @@ use crate::ring;
 use crate::peval::{self, Cam, Trail, TRAIL_N};
 use crate::pack;
 use crate::player::element_info;
-use crate::program::{Container, Light, Program, CO_DUMMY, CO_GSCALE, CO_LOOP, EL_ENDLESS, PA_DUMMY, PA_FACING, EL_NO_FADE, LI_DIRECTIONAL, LI_SPOT, NO_LOOP_MS, PA_3D, PA_EMIT, HEAD_FACE, HEAD_FADE, HEAD_NO_DIR, HEAD_SHAKE, SO_2D};
+use crate::program::{Container, Light, Program, CO_DUMMY, CO_GSCALE, CO_LOOP, EL_ENDLESS, PA_DUMMY, PA_FACING, EL_NO_FADE, LI_DIRECTIONAL, LI_SPOT, NO_LOOP_MS, PA_3D, PA_BIND_ELE, HEAD_FACE, HEAD_FADE, HEAD_NO_DIR, HEAD_SHAKE, SO_2D};
 use crate::FwGfxPack;
 
 const PROCESS_PRIORITY: i32 = 100;
@@ -1604,6 +1604,7 @@ impl FwGfxManager {
             let (sub_flags, sub_head) = (sub.head_flags, &sub.head);
             let gscale = c.cflags & CO_GSCALE != 0;
             let pool = part.pool as i64;
+            let bound_en = if part.pa(PA_BIND_ELE) { peval::emission(part, time as f32, global_loop).map(|x| x.3) } else { None };
             peval::for_each_particle(part, time as f32, global_loop, trail, &mut |e_idx, age, t_emit, _v, pt| {
                 let Some(&k) = slots.get((e_idx as i64).rem_euclid(pool.max(1)) as usize) else {
                     return;
@@ -1612,7 +1613,8 @@ impl FwGfxManager {
                 let v3 = |v: [f32; 3]| Vector3::new(v[0], v[1], v[2]);
                 let basis = if part.pa(PA_FACING) {
                     let prev = (age - 0.02).max(0.0);
-                    let o = peval::eval_particle(part, e_idx, prev, t_emit, &peval::emitter_state(part, t_emit + prev), true, trail);
+                    let en_prev = bound_en.unwrap_or_else(|| peval::emitter_state(part, t_emit + prev));
+                    let o = peval::eval_particle(part, e_idx, prev, t_emit, &en_prev, true, trail);
                     let md = v3(pt.pos) - v3(o.pos);
                     facing_basis(if md.length() > 0.000001 { md } else { v3(pt.move_dir) })
                 } else {
@@ -1927,16 +1929,9 @@ fn emit_rows(tpl: &Template, pbatches: &mut [PBatch], trail_data: &mut Vec<[f32;
         if fading && part.has(EL_NO_FADE) {
             continue;
         }
-        let v_time = eval::elem_time(part.start, part.total, part.repeat, part.delay, time_ms as f32, global_loop);
-        let t_now = ((v_time - part.start) * 0.001).max(0.0);
-        let active = part.has(EL_ENDLESS) || (v_time >= part.start && v_time <= part.total);
-        if !(part.pa(PA_EMIT) && active && part.pool > 0 && part.rate > 0.0 && part.ttl > 0.0) {
+        let Some((v_time, t_now, emitted, en)) = peval::emission(part, time_ms as f32, global_loop) else {
             continue;
-        }
-        let mut emitted = (t_now * part.rate + 0.0001).floor();
-        if part.quota > 0.0 {
-            emitted = emitted.min(part.quota);
-        }
+        };
         if emitted < 1.0 {
             continue;
         }
@@ -1951,7 +1946,6 @@ fn emit_rows(tpl: &Template, pbatches: &mut [PBatch], trail_data: &mut Vec<[f32;
             }),
             _ => (-1.0, 0.0),
         };
-        let en = peval::emitter_state(part, t_now);
         let pb = &mut pbatches[*b];
         pb.rows.extend_from_slice(&[
             [pb.slots as f32, tpl.prog_off[j] as f32, part.pool as f32, toff],
@@ -2037,7 +2031,14 @@ fn container_state(c: &Container, active: f64, global_loop: f64) -> Option<(KpSt
     if !(c.has(EL_ENDLESS) || (t >= start && t <= total)) {
         return None;
     }
-    Some((kpeval::evaluate(&c.keypoints, (t - start).max(0.0)), sub_gfx_ms(c, active, global_loop)))
+    let mut st = kpeval::evaluate(&c.keypoints, (t - start).max(0.0));
+    // BindEle: Ort und Richtung vom Ziel; ist es aus, bleibt die Unter-GFX an seiner letzten Lage stehen (A3DGFXContainer::
+    // TickAnimation zeichnet sie dann weiter, ohne sie zu bewegen)
+    if let Some(b) = c.bind.as_deref().and_then(|tr| crate::bind::pose(tr, active, global_loop, true)) {
+        st.pos = b.pos.map(|v| v as f64);
+        st.dir = b.rot.map(|v| v as f64);
+    }
+    Some((st, sub_gfx_ms(c, active, global_loop)))
 }
 
 // Zeit der Unter-GFX (gfx_container_200.gd sub_gfx_ms): tickt nur, solange der Container aktiv ist; LoopFlag (ResumeLoop)

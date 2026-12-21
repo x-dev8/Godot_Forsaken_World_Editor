@@ -159,9 +159,20 @@ pub fn evaluate(d: &Decal, active: f32, global_loop: f32, cam: V3, out: &mut Qua
     if !out.visible {
         return;
     }
+    // BindEle (bind.rs): Ort und Richtung vom Ziel, aus solange es nicht aktiv ist
+    let bound = match d.bind.as_deref() {
+        Some(t) => match crate::bind::pose(t, active as f64, global_loop as f64, false) {
+            Some(b) => Some(b),
+            None => {
+                out.visible = false;
+                return;
+            }
+        },
+        None => None,
+    };
     let mut color = d.kp0_color;
 
-    // --- CtrlMethods (ohne BindEle: Transform-Zeit = Element-Zeit) ---
+    // --- CtrlMethods (Transform-Zeit = Element-Zeit) ---
     let mut offset: V3 = [0.0; 3];
     let mut rot_z = 0.0f32;
     let mut scale_off = [0.0f32; 2];
@@ -282,8 +293,15 @@ pub fn evaluate(d: &Decal, active: f32, global_loop: f32, cam: V3, out: &mut Qua
         }
     }
 
+    // BindEle: Ort und Richtung des Ziels ersetzen die eigenen samt Bewegung und Bahnen (GetCurKeyPoint)
+    let mut q0 = d.kp0_dir;
+    if let Some(b) = bound {
+        target = b.pos;
+        offset = [0.0; 3];
+        orbit_rot.clear();
+        q0 = b.rot;
+    }
     // Ausrichtung des Billboards (hängt nur vom Mittelpunkt ab, für alle Ecken gleich)
-    let q0 = d.kp0_dir;
     let z_board = if rot_from_view {
         let look = sub(cam, target);
         let new_z = qrot(q0, [0.0, 0.0, 1.0]);

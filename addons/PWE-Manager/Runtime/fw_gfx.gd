@@ -451,6 +451,26 @@ void trail_at(int tb, int tn, float age, out vec4 rot, out vec3 off) {
 	rot = q_prev;
 }
 
+// BindEle an ungebundenen Partikeln (IsBind 0): Lage des Ziels zur Emission t_emit (s) aus der Tabelle hinter der Kurve
+// (bind.rs emit_table, Kopf-Texel 17: Proben, Abstand ms), dazwischen linear, danach die letzte Probe
+void bind_emit(int P, float t_emit, inout vec3 pos, inout vec4 rot) {
+	vec4 h16 = pg(P + 16);
+	vec4 h17 = pg(P + 17);
+	int n = int(h17.y);
+	if (n < 2) return;
+	int base = P + PHEAD + (int(h16.z) + int(h17.x)) * PCTRL + int(h16.w) * PORBIT + int(pg(P + 18).y) * 2;
+	float f = clamp(t_emit * 1000.0 / max(h17.z, 0.001), 0.0, float(n - 1));
+	int i = min(int(floor(f)), n - 2);
+	float w = f - float(i);
+	vec4 a0 = pg(base + i * 2);
+	vec4 a1 = pg(base + i * 2 + 1);
+	vec4 b0 = pg(base + i * 2 + 2);
+	vec4 b1 = pg(base + i * 2 + 3);
+	if (dot(a1, b1) < 0.0) b1 = -b1;
+	pos = mix(a0.xyz, b0.xyz, w);
+	rot = normalize(mix(a1, b1, w));
+}
+
 // Ein Partikel (peval.rs eval_particle): Lage im Raum der GFX, Flugrichtung, Achsen, Größe, Drehung, Farbe
 void eval_particle(int P, float e_idx, float age, float t_emit, vec3 en_pos, vec4 en_rot, float en_scale, float en_rad,
 		bool pos_only, int tb, int tn,
@@ -463,6 +483,7 @@ void eval_particle(int P, float e_idx, float age, float t_emit, vec3 en_pos, vec
 	bool sno = bit(pf, 2);
 	vec3 ee_pos; vec4 ee_rot; float ee_scale; float ee_rad; float ee_alpha;
 	emitter_state(P, t_emit, ee_pos, ee_rot, ee_scale, ee_rad, ee_alpha);
+	if (!is_bind && bit(pf, 32768)) bind_emit(P, t_emit, ee_pos, ee_rot);
 	vec3 ee_world = sno ? ee_pos : ee_pos * ee_scale;
 	vec4 par_dir = qmul(ee_rot, pg(P + 11));
 	vec3 p_rel; vec3 move_dir; vec4 p_rot;
@@ -652,8 +673,9 @@ void vertex() {
 				} else if (bit(pf, 8)) {
 					// 3D entlang der Flugrichtung, zur Kamera gedreht
 					float age_prev = max(age - 0.02, 0.0);
-					vec3 ep; vec4 er; float es; float erad; float ea;
-					emitter_state(P, t_emit + age_prev, ep, er, es, erad, ea);
+					vec3 ep = e5.xyz; vec4 er = e6; float es = e5.w; float erad = e7.x; float ea;
+					// BindEle (PA_BIND_ELE): der Emitter vor 20 ms ist der jetzige (peval.rs particle_quads)
+					if (!bit(pf, 32768)) emitter_state(P, t_emit + age_prev, ep, er, es, erad, ea);
 					vec3 o_pos; vec3 o_mv; vec3 o_x; vec3 o_y; float o_s; float o_r; vec4 o_c;
 					eval_particle(P, e_idx, age_prev, t_emit, ep, er, es, erad, true, tb, tn, o_pos, o_mv, o_x, o_y, o_s, o_r, o_c);
 					vec3 md = o_pos - pos;

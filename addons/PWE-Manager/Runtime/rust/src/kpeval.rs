@@ -351,7 +351,10 @@ pub fn light_state(l: &Light, active_ms: f64, global_loop: f64) -> LightState {
     if !(l.flags & EL_ENDLESS != 0 || (t >= start && t <= total)) {
         return out;
     }
-    let st = evaluate(&l.keypoints, t - start);
+    let mut st = evaluate(&l.keypoints, t - start);
+    if !crate::bind::apply(l.bind.as_deref(), &mut st, active_ms, global_loop) {
+        return out; // BindEle: Ziel nicht aktiv - Licht aus
+    }
     out.on = true;
     out.basis = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     if l.kind != LI_POINT {

@@ -695,8 +695,15 @@ fn containers() {
     assert_eq!(p.end_ms(), f32::INFINITY);
     let back = pack::read_single(&pack::single(p)).expect("lesbar");
     assert_eq!(&back, p);
-    // BindEle / Pfad (110) bleiben Knoten
-    assert!(!compile(&CONTAINER.replace("BindEle: \n", "BindEle: X\n")).problems.is_empty());
+    // BindEle (S3b): fehlendes Ziel = ungebunden wie im Original, vorhandenes = Bahn des Ziels am Container
+    let miss = compile(&CONTAINER.replacen("BindEle: \n", "BindEle: X\n", 1));
+    assert!(miss.problems.is_empty() && miss.notes.iter().any(|n| n.contains("fehlt")), "{:?}", miss.notes);
+    assert!(miss.program.containers[0].bind.is_none());
+    let bound = compile(&CONTAINER.replacen("BindEle: \n", "BindEle: B\n", 1));
+    assert!(bound.problems.is_empty(), "{:?}", bound.problems);
+    let t = bound.program.containers[0].bind.as_deref().expect("gebunden");
+    assert!(t.has_endless() && t.keypoints.len() == 1 && t.next.is_none());
+    assert_eq!(&pack::read_single(&pack::single(&bound.program)).expect("lesbar"), &bound.program);
     // Schließen: B und C fehlen -> heraus; mit B (das C braucht) und C bleiben alle
     let sub = compile(&CONTAINER.replace("GfxPath: 场景\\C.gfx", "GfxPath: ")).program; // nur A -> B
     let leaf = compile(SAMPLE).program;
@@ -972,4 +979,257 @@ fn particle_cost() {
         println!("KOSTEN {}: {} Elemente, Pool {}, {:.0} Partikel je Bild; Auswerten {:.0} ns, mit Viereck {:.0} ns je Partikel",
             f, p.particles.len(), pools, n as f64 / frames as f64, eval_ns, quad_ns);
     }
+}
+
+// BindEle (S3b) wie das Original: Ziel 101 ab 200 ms für 1 s, bewegt sich mit 2 m/s entlang +X, um 90 Grad um Z gedreht;
+// daran ein Partikel-, ein Decal- und ein Band-Element (eigene Lage 0, 5, 0 wird ersetzt), dazu eine Kette über das Decal
+const BIND: &str = "MOXTVersion: 60
+DedaultScale: 1.000000
+PlaySpeed: 1.000000
+DefaultAlpha: 1.000000
+GFXELEMENTCOUNT: 5
+GFXELEMENTID: 101
+Name: Ziel
+SrcBlend: 5
+DestBlend: 2
+RepeatCount: 1
+RepeatDelay: 0
+TexFile: 光效\\环.dds
+Width: 0.500000
+Height: 0.500000
+StartTime: 200
+KEYPOINTCOUNT: 1
+InterpolateMode: 0
+TimeSpan: 1000
+Position: 0.000000, 1.000000, 0.000000
+Color: -1
+Scale: 1.000000
+Direction: 0.000000, 0.000000, 0.707107, 0.707107
+Rad_2D: 0.000000
+CtrlMethodCount: 1
+CtrlType: 100
+StartTime: 0.000000
+EndTime: -1.000000
+Dir: 1.000000, 0.000000, 0.000000
+Vel: 2.000000
+Acc: 0.000000
+GFXELEMENTID: 123
+Name: Funken
+SrcBlend: 5
+DestBlend: 2
+RepeatCount: 1
+RepeatDelay: 0
+TexFile: 光效\\点.dds
+BindEle: Ziel
+Quota: -1
+ParticleWidth: 0.500000
+ParticleHeight: 0.500000
+3DParticle: 0
+Facing: 0
+EmissionRate: 20.000000
+Angle: 0.300000
+Speed: 2.000000
+ParAcc: 0.000000
+AccDir: 0.000000, -1.000000, 0.000000
+Acc: 1.000000
+TTL: 1.000000
+ColorMin: -1
+ColorMax: -1
+ScaleMin: 0.500000
+ScaleMax: 1.000000
+RotMin: 0.000000
+RotMax: 1.000000
+IsSurface: 0
+IsBind: 1
+AreaSize: 0.000000, 0.000000, 0.000000
+IsAvgGen: 0
+AlphaSeg: 10
+BetaSeg: 10
+AffectorCount: 0
+StartTime: 0
+KEYPOINTCOUNT: 1
+InterpolateMode: 0
+TimeSpan: 2000
+Position: 0.000000, 5.000000, 0.000000
+Color: -1
+Scale: 1.000000
+Direction: 0.000000, 0.000000, 0.000000, 1.000000
+Rad_2D: 0.000000
+CtrlMethodCount: 0
+GFXELEMENTID: 101
+Name: Bild
+SrcBlend: 5
+DestBlend: 2
+RepeatCount: 1
+RepeatDelay: 0
+TexFile: 光效\\环.dds
+BindEle: Ziel
+Width: 0.500000
+Height: 0.500000
+StartTime: 0
+KEYPOINTCOUNT: 1
+InterpolateMode: 0
+TimeSpan: 2000
+Position: 0.000000, 5.000000, 0.000000
+Color: -1
+Scale: 1.000000
+Direction: 0.000000, 0.000000, 0.000000, 1.000000
+Rad_2D: 0.000000
+CtrlMethodCount: 1
+CtrlType: 100
+StartTime: 0.000000
+EndTime: -1.000000
+Dir: 0.000000, 1.000000, 0.000000
+Vel: 5.000000
+Acc: 0.000000
+GFXELEMENTID: 110
+Name: Band
+SrcBlend: 5
+DestBlend: 2
+RepeatCount: 1
+RepeatDelay: 0
+TexFile: 光效\\条.dds
+BindEle: Ziel
+TexRow: 1
+TexCol: 1
+TexInterval: 50
+Warp: 0
+OrgPos1: 0.000000, 0.500000, 0.000000
+OrgPos2: 0.000000, -0.500000, 0.000000
+SegLife: 500
+Bind: 1
+StartTime: 0
+KEYPOINTCOUNT: 1
+InterpolateMode: 0
+TimeSpan: 2000
+Position: 0.000000, 0.000000, 0.000000
+Color: -1
+Scale: 1.000000
+Direction: 0.000000, 0.000000, 0.000000, 1.000000
+Rad_2D: 0.000000
+CtrlMethodCount: 0
+GFXELEMENTID: 101
+Name: Kette
+SrcBlend: 5
+DestBlend: 2
+RepeatCount: 1
+RepeatDelay: 0
+TexFile: 光效\\环.dds
+BindEle: Bild
+Width: 0.500000
+Height: 0.500000
+StartTime: 0
+KEYPOINTCOUNT: 1
+InterpolateMode: 0
+TimeSpan: 3000
+Position: 0.000000, 0.000000, 0.000000
+Color: -1
+Scale: 1.000000
+Direction: 0.000000, 0.000000, 0.000000, 1.000000
+Rad_2D: 0.000000
+CtrlMethodCount: 0
+";
+
+#[test]
+fn bind_ele() {
+    let c = compile(BIND);
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    let p = &c.program;
+    assert_eq!((p.decals.len(), p.particles.len(), p.ribbons.len()), (3, 1, 1));
+    assert!(p.decals[0].bind.is_none());
+    let part = &p.particles[0];
+    assert!(part.pa(PA_BIND_ELE) && part.bind.is_some());
+    let t = p.decals[1].bind.as_deref().expect("Bild gebunden");
+    assert_eq!((t.start, t.total, t.keypoints.len(), t.len()), (200.0, 1200.0, 1, 1));
+    assert_eq!(p.decals[2].bind.as_deref().map(|t| t.len()), Some(2), "Kette Kette -> Bild -> Ziel");
+    assert!(c.notes.iter().any(|n| n.contains("Kette")), "{:?}", c.notes);
+    assert_eq!(&pack::read_single(&pack::single(p)).expect("lesbar"), p);
+    let gl = p.global_loop;
+
+    // Lage des Ziels: vor 200 ms aus, bei 700 ms 1 m weiter, danach am Ende festgehalten
+    assert!(crate::bind::pose(t, 100.0, gl as f64, false).is_none());
+    let b = crate::bind::pose(t, 700.0, gl as f64, false).expect("aktiv");
+    assert!((b.pos[0] - 1.0).abs() < 1e-4 && (b.pos[1] - 1.0).abs() < 1e-4, "{:?}", b);
+    assert!((b.rot[2] - 0.707107).abs() < 1e-4 && (b.rot[3] - 0.707107).abs() < 1e-4, "{:?}", b);
+    let held = crate::bind::pose(t, 1500.0, gl as f64, true).expect("festgehalten");
+    assert!((held.pos[0] - 2.0).abs() < 1e-4, "{:?}", held);
+
+    // Decal: aus, solange das Ziel aus ist; sonst um den Ort des Ziels (eigene Lage und Bewegung zählen nicht)
+    let mut q = Quad::default();
+    crate::eval::evaluate(&p.decals[1], 100.0, gl, [0.0, 0.0, 10.0], &mut q);
+    assert!(!q.visible);
+    crate::eval::evaluate(&p.decals[1], 700.0, gl, [0.0, 0.0, 10.0], &mut q);
+    assert!(q.visible);
+    let mid = |q: &Quad, k: usize| (0..4).map(|i| q.pos[i][k]).sum::<f32>() / 4.0;
+    let sh = p.decals[1].shift;
+    assert!((mid(&q, 0) - sh[0] - 1.0).abs() < 1e-3 && (mid(&q, 1) - sh[1] - 1.0).abs() < 1e-3, "{:?}", q.pos);
+    // Kette: Ort vom letzten Glied, aus nach dem Ende des Ziels (Kette selbst noch aktiv)
+    crate::eval::evaluate(&p.decals[2], 700.0, gl, [0.0, 0.0, 10.0], &mut q);
+    assert!(q.visible && (mid(&q, 0) - p.decals[2].shift[0] - 1.0).abs() < 1e-3, "{:?}", q.pos);
+    crate::eval::evaluate(&p.decals[2], 1500.0, gl, [0.0, 0.0, 10.0], &mut q);
+    assert!(!q.visible);
+
+    // Partikel: Emitter am Ziel, Uhr ab dessen Beginn, nach seinem Ende keine neuen
+    assert!(crate::peval::emission(part, 100.0, gl).is_none());
+    let (_v, clock, emitted, en) = crate::peval::emission(part, 700.0, gl).expect("emittiert");
+    assert!((clock - 0.5).abs() < 1e-5 && emitted == 10.0, "{} {}", clock, emitted);
+    assert!((en.pos[0] - 1.0).abs() < 1e-4 && (en.pos[1] - 1.0).abs() < 1e-4, "{:?}", en.pos);
+    let (_v, clock, emitted, en) = crate::peval::emission(part, 1500.0, gl).expect("läuft aus");
+    assert!((clock - 1.3).abs() < 1e-5 && emitted == 20.0 && (en.pos[0] - 2.0).abs() < 1e-4, "{} {} {:?}", clock, emitted, en.pos);
+    let mut ys = Vec::new();
+    crate::peval::for_each_particle(part, 700.0, gl, None, &mut |_e, _a, _t, _v, pt| ys.push(pt.pos[1]));
+    assert_eq!(ys.len(), 10);
+    assert!(ys.iter().all(|y| (y - 1.0).abs() < 2.0), "eigene Höhe 5 zählt nicht: {:?}", ys);
+    // ungebundene Partikel (IsBind 0): Start an der Lage des Ziels zu ihrer Emission (Uhr ab Beginn des Ziels: 0,25 s =
+    // GFX 450 ms = 0,5 m); die Grafikkarte liest sie aus einer Tabelle hinter dem Programm-Block
+    let ub = compile(&BIND.replacen("IsBind: 1", "IsBind: 0", 1));
+    assert!(ub.problems.is_empty(), "{:?}", ub.problems);
+    let up = &ub.program.particles[0];
+    let tt = up.bind.as_deref().expect("gebunden");
+    let e = crate::bind::emit_pose(tt, up.start, 0.25);
+    assert!((e.pos[0] - 0.5).abs() < 1e-4 && (e.rot[2] - 0.707107).abs() < 1e-4, "{:?}", e);
+    let (dt, tab) = crate::bind::emit_table(tt, up);
+    assert_eq!((up.bind_dt, &up.bind_table), (dt, &tab), "beim Übersetzen angehängt");
+    assert_eq!(&pack::read_single(&pack::single(&ub.program)).expect("lesbar"), &ub.program, "nach dem Lesen wieder da");
+    let tp = crate::bind::table_pose(up, 0.25).expect("Tabelle");
+    assert!((tp.pos[0] - e.pos[0]).abs() < 1e-4, "{:?} {:?}", tp, e);
+    assert_eq!(tab.len(), 61 * 2, "1 s Ziel in 1/60 s");
+    assert!((dt - 1000.0 / 60.0).abs() < 1e-3, "{}", dt);
+    for k in [0usize, 15, 60] {
+        assert!((tab[k * 2][0] - 2.0 * k as f32 * dt / 1000.0).abs() < 1e-4, "{} {:?}", k, tab[k * 2]);
+    }
+    let blk = crate::gpu::particle_block(up);
+    assert_eq!((blk[17][1], blk[17][2]), (61.0, dt));
+    assert_eq!(blk.len(), crate::gpu::P_HEAD + 61 * 2, "ohne Controller, Bahnen, Affectors, Kurve: nur die Tabelle");
+    assert_eq!(crate::gpu::particle_block(part)[17][1], 0.0, "IsBind 1: keine Tabelle");
+    let mut n_ub = 0;
+    crate::peval::for_each_particle(up, 700.0, gl, None, &mut |_e, age, t_emit, _v, pt| {
+        n_ub += 1;
+        // Start an x = 2 * Uhr der Emission, dann höchstens 2 m/s (Speed) plus Fall
+        assert!((pt.pos[0] - 2.0 * t_emit).abs() <= 2.0 * age + 1e-3, "{} {} {:?}", t_emit, age, pt.pos);
+    });
+    assert_eq!(n_ub, 10);
+
+    // Band: jeder Querschnitt am Ort des Ziels zu seiner Geburt; die eigene Breite (ohne Richtung 90 Grad um X: entlang Y)
+    // dreht das Ziel um 90 Grad um Z auf X
+    let r = &p.ribbons[0];
+    let ribbon = |at: f32| {
+        let mut q = Quad::default();
+        let (mut xs, mut n) = ((f32::MAX, f32::MIN), 0);
+        let mut ys = (f32::MAX, f32::MIN);
+        crate::ribbon::ribbon_quads(r, at, gl, 1.0, None, &mut q, &mut |qd: &Quad| {
+            n += 1;
+            for k in 0..4 {
+                xs = (xs.0.min(qd.pos[k][0] - r.shift[0]), xs.1.max(qd.pos[k][0] - r.shift[0]));
+                ys = (ys.0.min(qd.pos[k][1] - r.shift[1]), ys.1.max(qd.pos[k][1] - r.shift[1]));
+            }
+        });
+        (n, xs, ys)
+    };
+    assert_eq!(ribbon(100.0).0, 0, "Ziel noch aus: kein Stück");
+    let (n, xs, ys) = ribbon(700.0);
+    assert!(n > 0 && (xs.0 + 0.5).abs() < 0.03 && (xs.1 - 1.5).abs() < 0.03, "{} {:?}", n, xs);
+    assert!((ys.0 - 1.0).abs() < 1e-3 && (ys.1 - 1.0).abs() < 1e-3, "{:?}", ys);
+    let (_n, xs, _ys) = ribbon(500.0); // Stück 0 - 500 ms, davon 0 - 200 ms ohne Ziel (zusammengefallen)
+    assert!((xs.0 + 0.5).abs() < 0.03 && (xs.1 - 1.1).abs() < 0.03, "{:?}", xs);
 }

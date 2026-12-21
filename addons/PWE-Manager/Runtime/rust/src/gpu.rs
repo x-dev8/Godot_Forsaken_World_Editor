@@ -24,7 +24,7 @@ use crate::program::*;
 pub const PROG_W: usize = 256; // Texel je Zeile der Programm-Textur
 pub const EMIT_W: usize = 256; // Texel je Zeile der Emitter-Tabelle
 pub const EMIT_ROW: usize = 8; // Texel je Emitter
-pub const P_HEAD: usize = 19; // Kopf eines Programm-Blocks
+pub const P_HEAD: usize = 19; // Kopf eines Programm-Blocks (17: Affectors, Proben und Abstand der BindEle-Tabelle)
 pub const P_CTRL: usize = 10; // je CtrlMethod / Affector
 pub const P_ORBIT: usize = 4; // je Bahn
 const MIN_INSTANCES: usize = 256;
@@ -65,7 +65,9 @@ pub fn particle_block(p: &Particle) -> Vec<T4> {
     o.push([p.width, p.height, p.org1, p.org2]); // 14
     o.push([p.zoff, p.tex_row, p.tex_col, p.tex_interval]); // 15
     o.push([p.speed1, p.speed2, f(p.ctrls.len() as u32), f(p.orbits.len() as u32)]); // 16
-    o.push([f(p.affectors.len() as u32), 0.0, 0.0, 0.0]); // 17
+    // 17: Affectors; BindEle an ungebundenen Partikeln: Proben und Abstand (ms) der Tabelle hinter der Kurve (bind.rs emit_table)
+    let n_tab = (p.bind_table.len() / 2) as f32;
+    o.push([f(p.affectors.len() as u32), n_tab, if n_tab > 0.0 { p.bind_dt } else { 0.0 }, 0.0]); // 17
     o.push([p.radius, f((p.curve.len() / 2) as u32), p.avg_seg, p.avg_steps]); // 18: Kurven-Emitter 125
     for c in &p.ctrls {
         ctrl_texels(&mut o, c);
@@ -80,6 +82,7 @@ pub fn particle_block(p: &Particle) -> Vec<T4> {
         ctrl_texels(&mut o, c);
     }
     o.extend_from_slice(&p.curve); // 125: je Kurvenpunkt (Ort, Anteil), (Richtung, 0)
+    o.extend_from_slice(&p.bind_table); // BindEle, IsBind 0: je Probe (Ort, 0), Drehung
     o
 }
 

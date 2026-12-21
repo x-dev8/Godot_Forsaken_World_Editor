@@ -82,7 +82,10 @@ pub fn grid_quads(g: &Grid, active: f32, global_loop: f32, cam: [f32; 3], gfx_al
         return;
     }
     let span = (cur - start).max(0.0);
-    let st = kpeval::evaluate(&g.keypoints, span);
+    let mut st = kpeval::evaluate(&g.keypoints, span);
+    if !crate::bind::apply(g.bind.as_deref(), &mut st, active as f64, global_loop as f64) {
+        return; // BindEle: Ziel nicht aktiv
+    }
     let diffuse = st.color.map(|c| (c * 255.0 + 0.5).floor());
     if diffuse[3] < 5.0 {
         return; // Update_3D: so durchsichtig zeichnet Angelica nichts

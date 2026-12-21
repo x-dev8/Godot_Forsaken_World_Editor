@@ -61,6 +61,22 @@ fn qrot(q: [f32; 4], v: V3) -> V3 {
     let u = [q[0], q[1], q[2]];
     add(v, mul(cross(u, add(cross(u, v), mul(v, q[3]))), 2.0))
 }
+// Quaternionen (x, y, z, w) wie kpeval.rs - für die Lage des BindEle-Ziels (normiert)
+fn qmul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+fn qrot_n(q: [f32; 4], v: V3) -> V3 {
+    let l = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+    if l < 1e-6 {
+        return v;
+    }
+    qrot([q[0] / l, q[1] / l, q[2] / l, q[3] / l], v)
+}
 fn mv(m: &M3, v: V3) -> V3 {
     add(add(mul(m[0], v[0]), mul(m[1], v[1])), mul(m[2], v[2]))
 }
@@ -76,8 +92,8 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 }
 const I3: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-// get_curve_data(t_elem_local in s) -> (Lage, Farbe, Breite - 1, Drehung)
-fn curve(r: &Ribbon, t: f32) -> (V3, [f32; 4], f32, M3) {
+// get_curve_data(t_elem_local in s) -> (Lage, Farbe, Breite - 1, Drehung, Rad_2D aus 101)
+fn curve(r: &Ribbon, t: f32) -> (V3, [f32; 4], f32, M3, f32) {
     let mut out_rot = I3;
     let mut offset = [0.0f32; 3];
     let mut rot_z = 0.0f32;
@@ -216,7 +232,7 @@ fn curve(r: &Ribbon, t: f32) -> (V3, [f32; 4], f32, M3) {
     }
     let (sz, cz) = rot_z.sin_cos();
     out_rot = mm(&out_rot, &[[cz, sz, 0.0], [-sz, cz, 0.0], [0.0, 0.0, 1.0]]);
-    (target, color, scale_off, out_rot)
+    (target, color, scale_off, out_rot, rot_z)
 }
 
 // Höchstens so viele Vierecke zeichnet das Band je Bild: Segmente im Fenster SegLife (geschnitten an Kopf und Schwanz) mal
@@ -264,10 +280,23 @@ pub fn ribbon_quads(r: &Ribbon, active: f32, global_loop: f32, gfx_alpha: f32, t
     }
     let org = length(r.org1) > 0.001 || length(r.org2) > 0.001;
     let (o1, o2) = ([r.org1[2], r.org1[1], r.org1[0]], [r.org2[2], r.org2[1], r.org2[0]]);
+    // BindEle (bind.rs): je Querschnitt die Lage des Ziels zu seiner Geburt; A3DTrail::InnerTick nimmt eigene Lage * Lage des
+    // Ziels (dessen Richtung samt dem eigenen Rad_2D wie GetTranMatrix). War das Ziel da nicht aktiv, kam kein Stück dazu:
+    // solche Querschnitte übernehmen unten den nächsten gültigen (Fläche 0).
+    let mut held: Vec<bool> = Vec::new();
     for k in k_lo..=k_hi {
         let u = k as f32 / (COLS - 1) as f32;
         let b = u * dur;
-        let (pos, color, sc, rot) = curve(r, b);
+        let (pos, color, sc, rot, rad) = curve(r, b);
+        let bound = r.bind.as_deref().map(|t| {
+            let at = active as f64 - ((v - r.start) as f64 - b as f64 * 1000.0);
+            let on = crate::bind::pose(t, at, global_loop as f64, false);
+            let p = on.or_else(|| crate::bind::pose(t, at, global_loop as f64, true)).unwrap();
+            let (s2, c2) = (0.5 * rad).sin_cos();
+            let q = qmul(p.rot, [0.0, 0.0, s2, c2]);
+            (q, p.pos, on.is_none())
+        });
+        held.push(bound.map(|b| b.2).unwrap_or(false));
         let dw = 1.0 + sc;
         let tr = if world { trail.map(|t| t.at(((v - r.start) * 0.001 - b).max(0.0))) } else { None };
         let mut corners = [[0.0f32; 3]; 2];
@@ -281,12 +310,28 @@ pub fn ribbon_quads(r: &Ribbon, active: f32, global_loop: f32, gfx_alpha: f32, t
             local = qrot(qd, local);
             local = mv(&rot, local);
             let mut p = mul(add(pos, local), r.kp0_scale);
+            if let Some((bq, bp, _)) = bound {
+                p = add(qrot_n(bq, p), bp);
+            }
             if let Some((t_rot, t_off)) = tr {
                 p = add(qrot(t_rot, p), t_off);
             }
             corners[row] = add(p, r.shift);
         }
         verts.push((corners, color));
+    }
+    if r.bind.is_some() && held.iter().any(|h| *h) {
+        let Some(first) = held.iter().position(|h| !*h) else {
+            return; // das Ziel war im ganzen Stück nicht aktiv
+        };
+        let mut last = first;
+        for i in 0..verts.len() {
+            if held[i] {
+                verts[i].0 = verts[if i < first { first } else { last }].0;
+            } else {
+                last = i;
+            }
+        }
     }
     // Teilungen: Querschnitte im Stück, Ränder, weiche Enden
     let mut cuts: Vec<f32> = Vec::with_capacity(COLS + 2 * FADE_STEPS + 4);
