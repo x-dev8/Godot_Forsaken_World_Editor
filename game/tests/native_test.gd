@@ -136,6 +136,7 @@ func _run() -> void:
 		_check_s3e()
 		_check_s3f()
 		await _check_s3f_models()
+		await _check_s3g()
 	Sources.release()
 	Parser.release_decoder()
 	FwGfx.release()
@@ -1142,6 +1143,65 @@ func _check_s3f_models() -> void:
 	node.queue_free()
 	mgr.release()
 	mgr.queue_free()
+
+# S3g: Pfad 110 an Keypoints - Container auf einer Kurve (饱和轰击聚气单个.gfx): Lage und Sichtbarkeit der Unter-GFX (Kind-
+# Instanzen des Managers) wie die Knoten-Container (gfx_keypoint_eval.gd CurveMove) zu vier Zeiten
+func _check_s3g() -> void:
+	var path = "人物/技能/火枪手/饱和轰击聚气单个.gfx"
+	var texts = _texts_with_subs([path])
+	var file = Sources.gfx_file(path)
+	var node: Node3D = Parser.new().build_file_node(file, "Sub_GFX")
+	var b = Builder.new()
+	b.build_elements(node)
+	b.free()
+	var built: Dictionary = ClassDB.class_call_static(CLASS, "build_pack", texts)
+	var mgr: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
+	mgr.add_pack(FwGfx.open_pack(built["data"]))
+	root.add_child(mgr)
+	mgr.set_process(false)
+	var prepared = FwGfx.prepare(mgr, path.to_lower())
+	node.Time_Manual = true
+	root.add_child(node)
+	var h = mgr.play(path.to_lower(), node.transform) if prepared else -1
+	var conts = []
+	_collect_conts(node, conts)
+	var worst = 0.0
+	var moved = 0.0
+	var seen = 0
+	var first = Vector3.INF
+	for t in [100.0, 300.0, 600.0, 1000.0]:
+		node.Time_Ms = t
+		node.tick(0.0)
+		mgr.set_time(h, t)
+		mgr.advance(0.0)
+		await process_frame
+		await process_frame
+		var kids: PackedInt64Array = mgr.kids(h) if h >= 0 else PackedInt64Array()
+		for j in conts.size():
+			var sub = conts[j].get_node_or_null("Sub_GFX")
+			if sub == null or not sub.is_visible_in_tree():
+				continue
+			var k = kids[j] if j < kids.size() else -1
+			if k < 0 or not mgr.is_shown(k):
+				worst = INF
+				continue
+			seen += 1
+			var o = mgr.placement(k).origin
+			worst = maxf(worst, o.distance_to(sub.global_transform.origin))
+			if first == Vector3.INF:
+				first = o
+			moved = maxf(moved, o.distance_to(first))
+	_check("S3g: Container auf einem Pfad (vorbereitet %s): %d sichtbare Unter-GFX verglichen, auf dem Pfad %.2f m bewegt, größte Abweichung zu den Knoten %.6f m" % [
+		str(prepared), seen, moved, worst], prepared and seen >= 4 and moved > 1.0 and worst < 0.0005)
+	node.queue_free()
+	mgr.release()
+	mgr.queue_free()
+
+func _collect_conts(n: Node, out: Array) -> void:
+	if n.get_script() != null and str(n.get_script().resource_path).ends_with("gfx_container_200.gd"):
+		out.append(n)
+	for c in n.get_children():
+		_collect_conts(c, out)
 
 func _rebuild_drivers(n: Node) -> void:
 	if n.has_method("rebuild_model") and n.get("Model_Resource") != null:

@@ -158,6 +158,16 @@ const MODEL_SHADER_LIST = [
 	"人物/技能/血袭者/镰鼬突袭_镰刀旋转_子效果.gfx", # Modell, 高光 (Modus 7, feste Stufen)
 	"人物/通用翅膀/通用翅膀03_4级_男_通用_翅膀变大效果.gfx", # Modelle, 高光 und fur (Modus 8)
 ]
+# Pfad 110 an Keypoints (S3g, wie das Original A3DGFXCtrlCurveMove: absolut auf die Bezier-Kurve): gebundene Decals an einem Ziel
+# mit Pfad über den Manager wie die Container; Modelle mit Pfad mit Licht. Nummern nach MODEL_SHADER_LIST. (Container auf Pfaden
+# vergleicht native_test.gd über die Lage der Unter-GFX - ihre ungebundenen Partikel / Bänder hinterlassen Spuren, die ein
+# Bild nach einem Zeitsprung nicht zeigt; Gitter 210 rechnen den Pfad in den Knoten als geraden Versatz und weichen ab.)
+const PATH_LIST = [
+	"人物/技能/牧师/圣光祝福书效果.gfx", # Decals 101, gebunden an ein Ziel mit Pfad
+]
+const PATH_MODEL_LIST = [
+	"怪物/怪物身上效果/僵尸_苍蝇子效果.gfx", # Modelle (Fliegen) auf Pfaden
+]
 # (Der Lykan-Schatten 暗伤模型4.gfx - 高光, Auflösen, streamlight - hat 7 halbdurchsichtige Kopien desselben Modells an einem Ort:
 # ihre Mischreihenfolge ist bei gleicher Tiefe in beiden Wegen beliebig; native_test.gd vergleicht dort die Werte je Modell.)
 const FRACTIONS = [0.02, 0.15, 0.3, 0.5, 0.7, 0.9]
@@ -244,6 +254,17 @@ func _run() -> void:
 		if only >= 0 and n != only:
 			continue
 		await _compare_container(n, MODEL_SHADER_LIST[j], "Modell")
+	var base = GFX_LIST.size() + CONTAINER_LIST.size() + BIND_LIST.size() + MODEL_LIST.size() + DISSOLVE_LIST.size() \
+		+ MODEL_SHADER_LIST.size()
+	for j in PATH_LIST.size():
+		if only >= 0 and base + j != only:
+			continue
+		await _compare_container(base + j, PATH_LIST[j], "Pfad")
+	for j in PATH_MODEL_LIST.size():
+		var n = base + PATH_LIST.size() + j
+		if only >= 0 and n != only:
+			continue
+		await _compare_container(n, PATH_MODEL_LIST[j], "Modell")
 	if bench:
 		await _bench(GFX_LIST[BENCH_GFX])
 	await _finish()
