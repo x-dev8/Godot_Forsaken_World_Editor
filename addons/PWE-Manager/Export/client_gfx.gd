@@ -16,6 +16,9 @@ extends RefCounted
 # was C2 als Nächstes freischalten würde) und jede nicht native GFX mit ihren Gründen.
 #   convert(root)                   alles wie oben -> {"text"} oder {"error"}; warnings / written danach
 #   build(groups, importer, out_dir) {Gruppe: [GfxPath]} -> {Gruppe: Ergebnis} (auch für Tests mit kleinen Listen)
+#   convert_assets(importer, packs)  Texturen und Modelle (160) der Pakete, die noch keine Datei unter res://ECM_Import haben,
+#                                    umwandeln: der exportierte Client hat keine Spieldaten und lädt beides umgewandelt
+#                                    (ecm_importer.gd converted_texture / converted_model); sonst liefe die GFX als Knoten-Szene
 # ====================================================
 
 const Importer = preload("../ECM/ecm_importer.gd")
@@ -106,16 +109,85 @@ func convert(root: String) -> Dictionary:
 	var res = build(groups, importer, OUT_DIR)
 	if res.has("error"):
 		return res
+	var packs = []
+	for group in groups:
+		packs.append(Native.open_pack(FileAccess.get_file_as_bytes(res[group]["path"])))
+	var assets = convert_assets(importer, packs)
 	var lines = PackedStringArray()
 	var summary = []
 	for group in groups:
 		var r: Dictionary = res[group]
 		summary.append("%s %d von %d nativ (%.0f KB)" % [group, r["count"], r["total"], r["bytes"] / 1024.0])
 		lines.append_array(_report_group(group, r))
+	summary.append("Texturen %d / %d umgewandelt, Modelle %d / %d" % [assets["textures_new"], assets["textures"],
+		assets["models_new"], assets["models"]])
+	lines.append("=== Texturen und Modelle der Pakete: %d Texturen (%d neu umgewandelt, %d fehlen), %d Modelle (%d neu, %d fehlen)" % [
+		assets["textures"], assets["textures_new"], assets["textures_missing"].size(), assets["models"], assets["models_new"],
+		assets["models_missing"].size()])
+	for t in assets["textures_missing"]:
+		lines.append("TEXTUR FEHLT  " + str(t))
+	for m in assets["models_missing"]:
+		lines.append("MODELL FEHLT  " + str(m))
 	var report_err = _write_report(lines)
 	if report_err != "":
 		warnings.append(report_err)
 	return {"text": "%s, %d ms" % [", ".join(summary), Time.get_ticks_msec() - t0]}
+
+# Texturen und Modelle der Pakete ohne umgewandelte Datei mit dem Importer (nicht runtime: schreibt unter res://ECM_Import)
+# umwandeln -> {textures, textures_new, textures_missing: [Pfad], models, models_new, models_missing: [Pfad]}
+func convert_assets(importer, packs: Array) -> Dictionary:
+	var out = {"textures": 0, "textures_new": 0, "textures_missing": [], "models": 0, "models_new": 0, "models_missing": []}
+	var fx: Node = ClassDB.instantiate(Native.MANAGER) if ClassDB.class_exists(Native.MANAGER) else null
+	var tex = {}
+	var models = {}
+	for pack in packs:
+		if pack == null:
+			continue
+		for t in pack.textures():
+			tex[str(t)] = true
+		if fx != null:
+			fx.add_pack(pack)
+			for p in pack.paths():
+				for info in fx.model_infos(p):
+					models[str(info.get("path", ""))] = true
+	if fx != null:
+		fx.free()
+	models.erase("")
+	for t in tex:
+		out["textures"] += 1
+		var src: String = importer.find_game_file("gfx/textures/" + t)
+		if src == "" or src.get_extension().to_lower() == "sdr":
+			out["textures_missing"].append(t)
+		elif importer.converted_texture(src) == "":
+			importer.source_texture(t)
+			_collect(importer)
+			if importer.converted_texture(src) != "":
+				out["textures_new"] += 1
+			else:
+				out["textures_missing"].append(t)
+	for m in models:
+		out["models"] += 1
+		var src: String = importer._model_source(m)
+		if src == "":
+			out["models_missing"].append(m)
+		elif importer.converted_model(src) == "":
+			importer.source_model(m)
+			_collect(importer) # jeder Modell-Import setzt die Listen des Importers zurück
+			if importer.converted_model(src) != "":
+				out["models_new"] += 1
+			else:
+				out["models_missing"].append(m)
+	return out
+
+func _collect(importer) -> void:
+	for w in importer.warnings:
+		if not w in warnings:
+			warnings.append(w)
+	importer.warnings.clear()
+	for f in importer.written:
+		if not f in written:
+			written.append(f)
+	importer.written.clear()
 
 # Ordner der Spieldaten -> all[kleingeschrieben] = Pfad relativ zu gfx\ (mit "/")
 func _walk(importer, dir: String, rel: String, all: Dictionary) -> void:
