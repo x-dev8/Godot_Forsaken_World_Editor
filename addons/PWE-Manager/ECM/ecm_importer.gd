@@ -60,6 +60,7 @@ var _stack: Array = [] # verschachtelte Importe: [Datei, Spielordner davor, file
 var _cache = {} # je Import einmal gebaut: Quelle -> PackedScene / Texture2D
 var _ensured = {} # ensure_gfx: schon geprüfte bzw. umgewandelte GFX (Quelle -> true), je Import
 var _tex_builder = null # lädt die Texturen der GFX
+var _readable = {} # lost_models: ModelPath -> .smd jetzt lesbar?
 var runtime = false # nichts schreiben (siehe oben)
 
 
@@ -520,7 +521,7 @@ func gfx_scene(gfx_path: String) -> PackedScene:
 		var conv = out_path(src, SCENE_EXT)
 		if ResourceLoader.exists(conv):
 			var packed = load(conv) as PackedScene
-			if packed != null and not GfxRefresh.outdated(packed):
+			if packed != null and not GfxRefresh.outdated(packed) and (Store.listing_active(src) or not lost_models(packed)):
 				return packed
 		if Store.listing_active(src): # exportiertes Spiel ohne Original-Daten (P2f6): bauen ginge nur zu einer leeren Szene
 			warn("GFX " + gfx_path + " ist nicht umgewandelt")
@@ -578,7 +579,7 @@ func ensure_gfx(gfx_path: String) -> String:
 	var conv = out_path(src, SCENE_EXT)
 	if ResourceLoader.exists(conv) and not is_edited(src): # geänderte GFX immer neu (Umwandlung evtl. vom Original)
 		var packed = load(conv) as PackedScene
-		if packed != null and not GfxRefresh.outdated(packed):
+		if packed != null and not GfxRefresh.outdated(packed) and not lost_models(packed):
 			return ""
 	var res = import_gfx(src)
 	if res.has("error"):
@@ -799,12 +800,68 @@ func source_texture(tex_path: String) -> Texture2D:
 	elif src.get_extension().to_lower() == "sdr":
 		warn("Textur " + tex_path + " ist ein Shader (.sdr), wird nicht unterstützt")
 	else:
-		if _tex_builder == null:
-			_tex_builder = _new_builder()
-		tex = _tex_builder.texture_file(src, "Textur " + tex_path)
-		_take_warnings(_tex_builder)
+		# zur Laufzeit die beim Import / EXPORT schon umgewandelte Datei: der exportierte Client hat keine Spieldaten
+		# (Pfadverzeichnis P2f6), die nativen GFX bekämen sonst keine Texturen und liefen alle als Knoten-Szene
+		var conv = converted_texture(src) if runtime else ""
+		if conv != "":
+			tex = load(conv) as Texture2D
+		if tex == null:
+			if _tex_builder == null:
+				_tex_builder = _new_builder()
+			tex = _tex_builder.texture_file(src, "Textur " + tex_path)
+			_take_warnings(_tex_builder)
 	_cache[key] = tex
 	return tex
+
+# Umgewandelte Datei einer Textur der Spieldaten (angelica_model_builder.gd texture_file beim Import: .dds, die Godot liest,
+# unverändert, sonst ImageTexture als .res) -> res://-Pfad, "" = noch keine
+func converted_texture(src: String) -> String:
+	var conv = out_path(src)
+	if conv == "":
+		return ""
+	if src.get_extension().to_lower() == "dds" and ResourceLoader.exists(conv):
+		return conv
+	var res = conv.get_basename() + ".res"
+	return res if ResourceLoader.exists(res) else ""
+
+# Umgewandeltes Modell einer .smd (import_smd) -> res://-Pfad, "" = noch keins
+func converted_model(src: String) -> String:
+	var conv = out_path(src, SMD_SCENE_SUFFIX)
+	return conv if conv != "" and ResourceLoader.exists(conv) else ""
+
+# Knoten-Szene einer GFX mit Modell-Element 160 ohne Modell, das die Spieldaten jetzt hergeben? Z.B. die Eiszapfen 冰刺 des
+# Eispfeil-Frosts: alte .smd 5 - 7, die der Leser vor 2026-12-21 nicht kannte. Dann ist die Szene veraltet, auch wenn der
+# Stempel des GFX-Codes (gfx_refresh.gd) stimmt. Liest nur den Aufbau der Szene (SceneState), Unter-GFX der Container
+# stecken mit darin.
+func lost_models(packed: PackedScene) -> bool:
+	var st = packed.get_state()
+	for i in st.get_node_count():
+		if st.get_node_name(i) != &"Model_GFX":
+			continue
+		var model = ""
+		var has = false
+		for j in st.get_node_property_count(i):
+			var k = st.get_node_property_name(i, j)
+			if k == &"Model_Path":
+				model = str(st.get_node_property_value(i, j))
+			elif k == &"Model_Resource":
+				has = st.get_node_property_value(i, j) != null
+		if not has and model != "" and _model_readable(model):
+			return true
+	return false
+
+func _model_readable(model_path: String) -> bool:
+	if not _readable.has(model_path):
+		var src = _model_source(model_path)
+		_readable[model_path] = src != "" and not reader.read_smd(src).has("error")
+	return _readable[model_path]
+
+# ModelPath (relativ zu gfx\models) -> .smd der Spieldaten, "" = fehlt
+func _model_source(model_path: String) -> String:
+	var src = find_game_file("gfx/models/" + model_path.strip_edges())
+	if src == "":
+		src = find_game_file("gfx/models/" + model_path.strip_edges().get_basename() + ".smd")
+	return src if src != "" and src.get_extension().to_lower() == "smd" else ""
 
 # Textur relativ zum Spielordner (Stufe 1 einer .sdr: shaders/textures/...), null = fehlt
 func source_game_texture(rel_path: String) -> Texture2D:
@@ -912,16 +969,14 @@ func wav_bytes(path: String) -> PackedByteArray:
 
 # ModelPath (A3DGFXModel: gfx\Models\<ModelPath>, .smd) -> Szene, null = fehlt
 func source_model(model_path: String) -> PackedScene:
-	var src = find_game_file("gfx/models/" + model_path.strip_edges())
+	var src = _model_source(model_path)
 	if src == "":
-		src = find_game_file("gfx/models/" + model_path.strip_edges().get_basename() + ".smd")
-	if src == "" or src.get_extension().to_lower() != "smd":
 		warn("GFX-Modell " + model_path + " nicht in den Spieldaten (gfx\\models)")
 		return null
 	# Zur Laufzeit (Client, native Modell-Elemente 160 - Performance-Fahrplan 4 S3d) das beim Import schon umgewandelte Modell
 	if runtime and not _cache.has(src):
-		var conv = out_path(src, SMD_SCENE_SUFFIX)
-		var sc = load(conv) as PackedScene if conv != "" and ResourceLoader.exists(conv) else null
+		var conv = converted_model(src)
+		var sc = load(conv) as PackedScene if conv != "" else null
 		if sc != null:
 			_cache[src] = sc
 	return _scene_of(src, import_smd)
