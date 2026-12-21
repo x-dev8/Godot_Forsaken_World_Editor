@@ -918,6 +918,12 @@ func source_model(model_path: String) -> PackedScene:
 	if src == "" or src.get_extension().to_lower() != "smd":
 		warn("GFX-Modell " + model_path + " nicht in den Spieldaten (gfx\\models)")
 		return null
+	# Zur Laufzeit (Client, native Modell-Elemente 160 - Performance-Fahrplan 4 S3d) das beim Import schon umgewandelte Modell
+	if runtime and not _cache.has(src):
+		var conv = out_path(src, SMD_SCENE_SUFFIX)
+		var sc = load(conv) as PackedScene if conv != "" and ResourceLoader.exists(conv) else null
+		if sc != null:
+			_cache[src] = sc
 	return _scene_of(src, import_smd)
 
 # ECMPath (A3DGFXECModel, relativ zum Spielordner) -> {"scene": Szene oder null, "ecm": Pfad oder ""}

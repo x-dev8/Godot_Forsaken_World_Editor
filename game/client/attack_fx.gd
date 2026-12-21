@@ -153,7 +153,7 @@ func native(gfx_path: String) -> bool:
 	if not _native.has(gfx_path):
 		var t0 = Time.get_ticks_usec()
 		_native[gfx_path] = FwGfx.prepare(fx, gfx_path, NATIVE_RESERVE if _prewarming else 0, Callable(importer, "source_texture"),
-			_sound)
+			_sound, Callable(importer, "source_model"))
 		if _native[gfx_path] and not _prewarming:
 			late_loads.append([gfx_path, (Time.get_ticks_usec() - t0) / 1000.0])
 	return _native[gfx_path]

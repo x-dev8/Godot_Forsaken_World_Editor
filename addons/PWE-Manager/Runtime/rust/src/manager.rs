@@ -103,6 +103,8 @@ struct Template {
     dummy_reach: f32,      // DummyEle: weiteste Kopie (Partikel-Ort + Reichweite ihrer Unter-GFX) vom Ursprung, Raum der GFX
     dummy_learned_ms: f64, // ... gelernt bis zu dieser GFX-Zeit (wie learned_ms)
     sound_streams: Vec<Vec<Gd<AudioStream>>>, // S3a: je Klang-Element die Dateien (set_sounds; leer = stumm)
+    model_protos: Vec<Option<Gd<Node3D>>>,    // S3d: je Modell-Element der Halter zum Kopieren (set_models; None = kein Modell)
+    model_pool: Vec<Vec<Gd<Node3D>>>,         // S3d: je Modell-Element freie Halter (Kinder des Managers, versteckt)
 }
 
 enum Bind {
@@ -135,6 +137,7 @@ struct Inst {
     eff_fading: bool,              // blendet aus (Elemente mit CanDoFadeOut 0 sind weg)
     sounds: Vec<SoundSlot>,        // S3a: je Klang-Element der Vorlage
     shake: Option<Box<Shake>>,     // S3a: Kamerawackeln (nur oberste Instanzen mit ShakeCam)
+    models: Vec<Option<Gd<Node3D>>>, // S3d: je Modell-Element der Vorlage der Halter (fw_gfx_model.gd)
 }
 
 // RenderingServer-Licht einer Instanz (G8a) mit dem zuletzt gesetzten Zustand
@@ -198,6 +201,7 @@ pub struct FwGfxManager {
     p2_pool: Vec<Gd<AudioStreamPlayer>>,
     players_made: i64,
     sounds_started: i64,
+    models_made: i64,
     #[init(val = Rng(0x9e37_79b9_7f4a_7c15))]
     rng: Rng,
 }
@@ -569,6 +573,12 @@ impl FwGfxManager {
                 self.tick_sounds(i, listener);
             }
         }
+        // S3d: Modelle aller lebenden Instanzen (Lage, Farbe, Aktion aus diesem Bild)
+        for i in 0..self.insts.len() {
+            if self.insts[i].live && !self.insts[i].models.is_empty() {
+                self.tick_models(i);
+            }
+        }
         if !self.warm_pending.is_empty() {
             let mut q = Quad::default();
             q.visible = true;
@@ -681,6 +691,20 @@ impl FwGfxManager {
             p.free();
         }
         self.emit = None;
+        for tm in self.templates.iter_mut() {
+            for pool in std::mem::take(&mut tm.model_pool) {
+                for mut n in pool {
+                    if n.is_instance_valid() {
+                        n.queue_free();
+                    }
+                }
+            }
+            for n in std::mem::take(&mut tm.model_protos).into_iter().flatten() {
+                if n.is_instance_valid() && !n.is_inside_tree() {
+                    n.free();
+                }
+            }
+        }
         self.templates.clear();
         self.by_hash.clear();
         self.insts.clear();
@@ -945,6 +969,69 @@ impl FwGfxManager {
         true
     }
 
+    /// Modell-Elemente (S3d) je Element, was die Anbindung für den Halter braucht (fw_gfx.gd _set_models): path, act, loops,
+    /// add, src_one, z_test, alpha_cmp, write_z, fade, index, layer
+    #[func]
+    fn model_infos(&mut self, path: GString) -> VarArray {
+        let mut out = VarArray::new();
+        if let Some(t) = self.template(&path.to_string()) {
+            for m in &self.templates[t].prog.models {
+                let mut d = VarDictionary::new();
+                d.set("path", &GString::from(&m.path));
+                d.set("act", &GString::from(&m.act));
+                d.set("loops", m.loops as i64);
+                d.set("add", m.has(crate::program::EL_BLEND_ADD));
+                d.set("src_one", m.has(crate::program::EL_SRC_ONE));
+                d.set("z_test", !m.has(crate::program::EL_NO_ZTEST));
+                d.set("alpha_cmp", m.mo(crate::program::MO_ALPHA_CMP));
+                d.set("write_z", m.mo(crate::program::MO_WRITE_Z));
+                d.set("fade", m.mo(crate::program::MO_FADE));
+                d.set("index", m.index as i64);
+                d.set("layer", m.layer as i64);
+                out.push(&d.to_variant());
+            }
+        }
+        out
+    }
+
+    /// Halter je Modell-Element setzen (Node3D außerhalb des Baums mit fw_gfx_model.gd, null = kein Modell); Kopien je Instanz
+    #[func]
+    fn set_models(&mut self, path: GString, protos: VarArray) -> bool {
+        let Some(t) = self.template(&path.to_string()) else {
+            return false;
+        };
+        let list: Vec<Option<Gd<Node3D>>> = protos.iter_shared().map(|v| v.try_to::<Gd<Node3D>>().ok()).collect();
+        let n = list.len();
+        for old in std::mem::replace(&mut self.templates[t].model_protos, list).into_iter().flatten() {
+            if old.is_instance_valid() && !old.is_inside_tree() {
+                old.free();
+            }
+        }
+        self.templates[t].model_pool = (0..n).map(|_| Vec::new()).collect();
+        true
+    }
+
+    /// Modell-Halter einer Instanz (Tests): je Modell-Element der Knoten oder null
+    #[func]
+    fn model_nodes(&self, h: i64) -> VarArray {
+        let mut out = VarArray::new();
+        if let Some(i) = self.slot(h) {
+            for m in &self.insts[i].models {
+                match m {
+                    Some(n) => out.push(&n.to_variant()),
+                    None => out.push(&Variant::nil()),
+                }
+            }
+        }
+        out
+    }
+
+    /// Angelegte Modell-Halter bisher (Vorrat-Test)
+    #[func]
+    fn models_made(&self) -> i64 {
+        self.models_made
+    }
+
     /// Klänge: [gerade spielende Spieler, je angelegte Spieler, je gestartete Klänge]
     #[func]
     fn sound_stats(&self) -> PackedInt64Array {
@@ -1023,6 +1110,7 @@ impl FwGfxManager {
             path: path.to_string(), hash: h, prog, end_ms, materials: None, elem_batch: Vec::new(), batch_quads: Vec::new(), in_use: 0,
             radius: 0.0, learned_ms: 0.0, learn_need, trail_step_ms, gpu: false, elem_pbatch: Vec::new(), prog_off: Vec::new(),
             reach_frame: u64::MAX, subs: None, dummy_elems, dummy_reach: 0.0, dummy_learned_ms: 0.0, sound_streams: Vec::new(),
+            model_protos: Vec::new(), model_pool: Vec::new(),
         });
         let t = self.templates.len() - 1;
         self.by_hash.insert(h, t);
@@ -1206,7 +1294,7 @@ impl FwGfxManager {
                     gen: 0, live: false, tpl: 0, time_ms: 0.0, speed: 1.0, alpha: 1.0, once: false, life: -1.0,
                     life_fade: 0.0, fading: None, bind: Bind::World, world: Transform3D::IDENTITY, shown: false,
                     lights: Vec::new(), check_in: 0.0, hist: Vec::new(), level: 0, kids: Vec::new(), dkids: Vec::new(),
-                    eff_alpha: 1.0, eff_fading: false, sounds: Vec::new(), shake: None,
+                    eff_alpha: 1.0, eff_fading: false, sounds: Vec::new(), shake: None, models: Vec::new(),
                 });
                 self.insts.len() - 1
             }
@@ -1224,9 +1312,15 @@ impl FwGfxManager {
             life_fade: 0.0, fading: None, bind, world, shown, lights,
             check_in: (i % 30) as f64 * CULL_REFRESH / 30.0, // Nachrechnen ausgelassener Instanzen über die Bilder verteilt
             hist: std::mem::take(&mut self.insts[i].hist), // Speicher wiederverwenden
-            level, kids: Vec::new(), dkids: Vec::new(), eff_alpha: 1.0, eff_fading: false, sounds, shake,
+            level, kids: Vec::new(), dkids: Vec::new(), eff_alpha: 1.0, eff_fading: false, sounds, shake, models: Vec::new(),
         };
         self.insts[i].hist.clear();
+        // S3d: Modell-Halter je Modell-Element (aus dem Vorrat der Vorlage, sonst Kopie des Halters von set_models)
+        let nm = self.templates[t].prog.models.len();
+        if nm > 0 {
+            let models: Vec<Option<Gd<Node3D>>> = (0..nm).map(|j| self.take_model(t, j)).collect();
+            self.insts[i].models = models;
+        }
         // Container: Unter-GFX als Kind-Instanzen (Lage, Zeit, Alpha setzt advance() aus der Eltern-Instanz)
         if !self.templates[t].prog.containers.is_empty() {
             let subs = self.subs_of(t);
@@ -1302,6 +1396,17 @@ impl FwGfxManager {
         }
         if let Some(mut sh) = self.insts[i].shake.take() {
             sh.stop();
+        }
+        let t_models = self.insts[i].tpl;
+        for (j, m) in std::mem::take(&mut self.insts[i].models).into_iter().enumerate() {
+            if let Some(mut n) = m {
+                if n.is_instance_valid() {
+                    n.set_visible(false);
+                    if let Some(pool) = self.templates[t_models].model_pool.get_mut(j) {
+                        pool.push(n);
+                    }
+                }
+            }
         }
         let inst = &mut self.insts[i];
         inst.live = false;
@@ -1499,6 +1604,57 @@ impl FwGfxManager {
             }
         }
         self.insts[i].sounds = slots;
+    }
+
+    // S3d: Halter für Modell-Element j der Vorlage t - aus dem Vorrat, sonst Kopie des Halters (Kind des Managers, versteckt;
+    // der Treiber baut das Modell in seinem _ready)
+    fn take_model(&mut self, t: usize, j: usize) -> Option<Gd<Node3D>> {
+        while let Some(n) = self.templates[t].model_pool.get_mut(j).and_then(|p| p.pop()) {
+            if n.is_instance_valid() {
+                return Some(n);
+            }
+        }
+        let proto = self.templates[t].model_protos.get(j).cloned().flatten()?;
+        let mut copy = proto.duplicate_node();
+        copy.set_visible(false);
+        self.base_mut().add_child(&copy.clone().upcast::<Node>());
+        self.models_made += 1;
+        Some(copy)
+    }
+
+    // S3d: Modelle einer Instanz wie gfx_model_160.gd apply_time: aktiv, Keypoint-Lage (BindEle), Scale, Farbe mal Alpha der
+    // GFX, Aktionszeit -> Halter (fw_apply), sonst versteckt
+    fn tick_models(&mut self, i: usize) {
+        let t = self.insts[i].tpl;
+        let inst = &self.insts[i];
+        let (time, world, alpha) = (inst.time_ms, inst.world, inst.eff_alpha);
+        let show = inst.shown && alpha > HIDE_ALPHA as f64;
+        let fading = inst.eff_fading;
+        let global_loop = if inst.once { NO_LOOP_MS } else { self.templates[t].prog.global_loop } as f64;
+        let nodes = std::mem::take(&mut self.insts[i].models);
+        for (j, slot) in nodes.iter().enumerate() {
+            let Some(n) = slot else {
+                continue;
+            };
+            if !n.is_instance_valid() {
+                continue;
+            }
+            let def = &self.templates[t].prog.models[j];
+            let st = if show && !(fading && def.has(EL_NO_FADE)) { model_state(def, time, global_loop) } else { None };
+            let mut n = n.clone();
+            match st {
+                Some((local, c, action_ms)) => {
+                    let color = Color::from_rgba(c[0], c[1], c[2], c[3] * alpha as f32);
+                    n.call("fw_apply", &[world.to_variant(), local.to_variant(), color.to_variant(), action_ms.to_variant()]);
+                }
+                None => {
+                    if n.is_visible() {
+                        n.set_visible(false);
+                    }
+                }
+            }
+        }
+        self.insts[i].models = nodes;
     }
 
     fn take_player(&mut self, two_d: bool) -> Player {
@@ -2041,6 +2197,56 @@ fn facing_basis(dir: Vector3) -> Basis {
         (x, z.cross(x))
     };
     Basis::from_cols(x, y, z)
+}
+
+// Modell 160 zur GFX-Zeit active (gfx_model_160.gd apply_time / _action_ms): (Lage im Raum der GFX = Scale * GetTranMatrix,
+// Keypoint-Farbe, Zeit der Aktion in ms); None = unsichtbar (vor StartTime, in der Pause, nach dem Ende, Scale 0, BindEle-Ziel
+// aus)
+pub(crate) fn model_state(m: &crate::program::Model, active: f64, global_loop: f64) -> Option<(Transform3D, [f32; 4], f64)> {
+    let (start, total) = (m.start as f64, m.total as f64);
+    let t = kpeval::element_time(active, global_loop, start, total, m.repeat as f64, m.delay as f64);
+    let endless = m.has(EL_ENDLESS);
+    if !(endless || (t >= start && t <= total)) || m.keypoints.is_empty() {
+        return None;
+    }
+    let mut st = kpeval::evaluate(&m.keypoints, (t - start).max(0.0));
+    if !crate::bind::apply(m.bind.as_deref(), &mut st, active, global_loop) {
+        return None;
+    }
+    let s = st.scale as f32;
+    if s.abs() < 0.000001 {
+        return None;
+    }
+    let d = st.dir;
+    let mut q = Quaternion::new(d[0] as f32, d[1] as f32, d[2] as f32, d[3] as f32);
+    if st.rad != 0.0 {
+        q = q * Quaternion::from_axis_angle(Vector3::BACK, st.rad as f32);
+    }
+    let basis = Basis::from_quaternion(q.normalized()).scaled(Vector3::new(s, s, s));
+    let local = Transform3D::new(basis, Vector3::new(st.pos[0] as f32, st.pos[1] as f32, st.pos[2] as f32));
+    // _action_ms: aktive Elementzeit seit dem GFX-Start (startet erst mit einem neuen Durchlauf neu, nicht bei RepeatCount)
+    let action = if total <= 0.0 {
+        (active - start).max(0.0)
+    } else {
+        let f_repeat = m.repeat as f64;
+        let t_global = if f_repeat >= 0.0 { active % global_loop.max(0.001) } else { active };
+        let since = t_global - start;
+        if since < 0.0 {
+            0.0
+        } else if endless {
+            since
+        } else {
+            let active_d = (total - start).max(0.001);
+            let full = active_d + (m.delay as f64).max(0.0);
+            let lp = (since / full).floor();
+            if f_repeat >= 0.0 && lp >= f_repeat {
+                f_repeat * active_d
+            } else {
+                lp * active_d + (since % full).min(active_d)
+            }
+        }
+    };
+    Some((local, st.color.map(|v| v as f32), action))
 }
 
 // Container zur GFX-Zeit active: Keypoint-Zustand und Zeit der Unter-GFX in Container-ms (vor PlaySpeed); None = inaktiv

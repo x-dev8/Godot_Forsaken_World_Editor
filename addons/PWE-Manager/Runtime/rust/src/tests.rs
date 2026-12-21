@@ -265,8 +265,8 @@ fn refuses_unsupported() {
     let warp = compile(&SAMPLE.replace("Warp: 0", "Warp: 1"));
     assert!(warp.problems.is_empty(), "{:?}", warp.problems);
     assert!(warp.program.decals.iter().any(|d| d.has(EL_WARP) && !d.has(EL_BLEND_ADD) && d.priority == -128));
-    let other = SAMPLE.replace("GFXELEMENTID: 101", "GFXELEMENTID: 160");
-    assert!(compile(&other).problems.iter().any(|p| p.contains("160")));
+    let other = SAMPLE.replace("GFXELEMENTID: 101", "GFXELEMENTID: 190");
+    assert!(compile(&other).problems.iter().any(|p| p.contains("190")));
 }
 
 #[test]
@@ -1404,4 +1404,68 @@ fn lightnings() {
     let mut late = 0;
     crate::ltn::lightning_quads(g, 2500.0, NO_LOOP_MS, [0.0, 5.0, 0.0], 1.0, 1.0, &mut Quad::default(), &mut |_q: &Quad| late += 1);
     assert_eq!(late, 0);
+}
+
+// Modell 160 (S3d): additiv, AlphaCmp, WriteZ, Aktion mit 2 Durchläufen, blendet über 105 aus, Rad_2D, bewegt sich (100)
+const MODEL: &str = "MOXTVersion: 60
+DedaultScale: 1.000000
+PlaySpeed: 1.000000
+DefaultAlpha: 1.000000
+GFXELEMENTCOUNT: 1
+GFXELEMENTID: 160
+Name: Klinge
+SrcBlend: 5
+DestBlend: 2
+RepeatCount: 1
+RepeatDelay: 0
+RenderLayer: 1
+ModelPath: 刀光模型2\\刀光模型2.SMD
+ModelActName: 动作1
+Loops: 2
+AlphaCmp: 1
+WriteZ: 1
+StartTime: 100
+KEYPOINTCOUNT: 1
+InterpolateMode: 0
+TimeSpan: 1000
+Position: 0.000000, 1.000000, 0.000000
+Color: -1
+Scale: 2.000000
+Direction: 0.000000, 0.000000, 0.000000, 1.000000
+Rad_2D: 1.570796
+CtrlMethodCount: 2
+CtrlType: 100
+StartTime: 0.000000
+EndTime: -1.000000
+Dir: 1.000000, 0.000000, 0.000000
+Vel: 2.000000
+Acc: 0.000000
+CtrlType: 105
+StartTime: 0.000000
+EndTime: -1.000000
+ColorDelta: 0, 0, 0, -255
+";
+
+#[test]
+fn models() {
+    let c = compile(MODEL);
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    let p = &c.program;
+    assert_eq!(p.models.len(), 1);
+    let m = &p.models[0];
+    assert_eq!((m.path.as_str(), m.act.as_str(), m.loops, m.index, m.layer), ("刀光模型2\\刀光模型2.SMD", "动作1", 2, 0, 1));
+    assert!(m.has(EL_BLEND_ADD) && m.mo(MO_ALPHA_CMP) && m.mo(MO_WRITE_Z) && m.mo(MO_FADE));
+    assert_eq!((m.start, m.total), (100.0, 1100.0));
+    assert_eq!(&pack::read_single(&pack::single(p)).expect("lesbar"), p);
+    // vor StartTime unsichtbar; bei 600 ms: 1 m nach +X, Scale 2, 90 Grad um Z, Alpha 0,5, Aktion 500 ms
+    assert!(crate::manager::model_state(m, 50.0, NO_LOOP_MS as f64).is_none());
+    let (xf, col, act) = crate::manager::model_state(m, 600.0, NO_LOOP_MS as f64).expect("sichtbar");
+    assert!((xf.origin.x - 1.0).abs() < 1e-4 && (xf.origin.y - 1.0).abs() < 1e-4, "{:?}", xf.origin);
+    let x = xf.basis.col_a();
+    assert!((x.length() - 2.0).abs() < 1e-4 && (x.y - 2.0).abs() < 1e-3, "X-Achse nach +Y gedreht und doppelt: {:?}", x);
+    assert!((col[3] - 0.5).abs() < 0.01 && (act - 500.0).abs() < 1e-6, "{:?} {}", col, act);
+    assert!(crate::manager::model_state(m, 1200.0, NO_LOOP_MS as f64).is_none(), "nach dem Ende");
+    // Pixel-Shader / FacingDir / Pfad bleiben Knoten
+    assert!(!compile(&MODEL.replace("WriteZ: 1", "WriteZ: 1\nShaderFile: 溶解.sdr")).problems.is_empty());
+    assert!(!compile(&MODEL.replace("WriteZ: 1", "WriteZ: 1\nFacingDir: 1")).problems.is_empty());
 }

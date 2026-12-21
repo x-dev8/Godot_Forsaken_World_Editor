@@ -48,6 +48,7 @@ const GROUPS = ["fertigkeiten", "uebrige"]
 const Parser = preload("../GFX/gfx_parser.gd")
 const Sources = preload("../GFX/gfx_sources.gd")
 const Slot = preload("fw_gfx_slot.gd")
+const ModelHolder = preload("fw_gfx_model.gd")
 const IMPORT_GFX_DIR = "res://ECM_Import/gfx/" # importierte GFX-Szenen (Karten-Effekte), wie gfx_refresh.gd
 const GFX_PATH_META = &"gfx_path" # CoGfx (ecm_cogfx.gd): GfxPath der GFX
 const PARAM_NODE = "CoGfx_Param" # Blitz-Endpunkte an Haken (ecm_cogfx_param.gd): bleibt Knoten-GFX
@@ -935,7 +936,7 @@ static func new_manager() -> Node3D:
 	return m
 
 static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures: Callable = Callable(), sounds: Callable = Callable(),
-		_busy: Dictionary = {}) -> bool:
+		models: Callable = Callable(), _busy: Dictionary = {}) -> bool:
 	if manager == null:
 		return false
 	var key = gfx_path.replace("\\", "/").to_lower()
@@ -947,7 +948,7 @@ static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures:
 		# Container 200: erst die Unter-GFX (Kind-Instanzen im Manager); geht eine nicht, bleibt die ganze GFX Knoten-Szene
 		_busy[key] = true
 		for sub in manager.sub_paths(gfx_path):
-			if not prepare(manager, sub, count, textures, sounds, _busy):
+			if not prepare(manager, sub, count, textures, sounds, models, _busy):
 				_busy.erase(key)
 				return false
 		_busy.erase(key)
@@ -957,15 +958,31 @@ static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures:
 			return false
 		manager.set_materials(gfx_path, mats)
 		_set_sounds(manager, gfx_path, sounds)
+		_set_models(manager, gfx_path, models)
 	elif count > 0:
 		for sub in manager.sub_paths(gfx_path):
 			if not _busy.has(sub.replace("\\", "/").to_lower()):
 				_busy[key] = true
-				prepare(manager, sub, count, textures, sounds, _busy)
+				prepare(manager, sub, count, textures, sounds, models, _busy)
 				_busy.erase(key)
 	if count > 0:
 		manager.reserve(gfx_path, count)
 	return true
+
+# Modelle 160 einer Vorlage (S3d): je Element ein Halter mit dem Modell-Treiber der Knoten (fw_gfx_model.gd); das Modell
+# kommt aus models (ModelPath -> PackedScene, im Client der Importer), sonst gfx_sources.gd
+static func _set_models(manager: Node3D, gfx_path: String, models: Callable) -> void:
+	if not manager.has_method("model_infos"):
+		return
+	var infos: Array = manager.model_infos(gfx_path)
+	if infos.is_empty():
+		return
+	var protos = []
+	for info in infos:
+		var path = str(info["path"])
+		var res = models.call(path) if models.is_valid() else Sources.model(path)
+		protos.append(ModelHolder.make(info, res))
+	manager.set_models(gfx_path, protos)
 
 # Klänge 170 einer Vorlage (S3a): je Element die gefundenen Dateien, auf den Loop-Schalter des Elements eingestellt
 static func _set_sounds(manager: Node3D, gfx_path: String, sounds: Callable) -> void:
