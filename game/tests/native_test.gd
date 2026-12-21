@@ -966,6 +966,33 @@ func _check_s3d() -> void:
 		old_ok.append([mp.get_file(), faces, acts])
 	_check("S3d: alte Modelle gelesen %s (Netz-Indizes, Aktionen)" % str(old_ok),
 		old_ok[0][1] > 0 and old_ok[1][1] > 0 and old_ok[1][2].size() == 2)
+	# Wie der exportierte Client ohne Spieldaten (Pfadverzeichnis P2f6): der Eispfeil-Frost 寒冰.gfx samt Unter-GFX nativ mit
+	# den umgewandelten Texturen und dem Modell 冰刺 (Leiste EXPORT, Schritt GFX-Pakete wandelt fehlende um)
+	var bare = load("res://addons/PWE-Manager/ECM/ecm_importer.gd").new("res://Stock-ohne-Spieldaten")
+	bare.runtime = true
+	var frost = "策划联入\\寒冰.gfx"
+	var grp = FwGfx.new_manager()
+	if grp == null or not grp.has(frost):
+		print("NATIV-TEST: Hinweis  S3d ohne Spieldaten übersprungen: ", frost, " nicht in den GFX-Paketen (Leiste EXPORT)")
+	else:
+		var conv_tex = 0
+		var all_tex = 0
+		for p in [frost] + Array(grp.sub_paths(frost)):
+			for info in grp.element_infos(p):
+				if str(info.get("texture", "")) != "":
+					all_tex += 1
+					var src = imp.find_game_file("gfx/textures/" + str(info["texture"]))
+					conv_tex += 1 if src != "" and imp.converted_texture(src) != "" else 0
+		if conv_tex < all_tex:
+			print("NATIV-TEST: Hinweis  S3d ohne Spieldaten übersprungen: %d von %d Texturen des Eispfeil-Frosts nicht umgewandelt (Leiste EXPORT)" % [all_tex - conv_tex, all_tex])
+		else:
+			var bare_ok = FwGfx.prepare(grp, frost, 0, Callable(bare, "source_texture"), Callable(), Callable(bare, "source_model"))
+			var ice = bare.source_model("冰刺\\冰刺.SMD")
+			_check("S3d: ohne Spieldaten (wie exportiert) Eispfeil-Frost nativ vorbereitet %s (%d Texturen umgewandelt geladen), Eiszapfen-Modell %s" % [
+				str(bare_ok), all_tex, str(ice != null)], bare_ok and ice != null)
+		grp.release()
+	if grp != null:
+		grp.free()
 	_check("S3d: Modell im Manager (vorbereitet %s): Halter sichtbar %s, Lage %s = Knoten %s, Aktion %.3f = %.3f s; nach dem Ende versteckt %s, wieder benutzt %s (angelegt %d)" % [
 		str(prepared), str(shown), str(m_pos), str(n_pos), m_anim, n_anim, str(hidden), str(reused), made],
 		prepared and shown and m_pos.distance_to(n_pos) < 0.001 and absf(m_anim - n_anim) < 0.001 and hidden and reused)

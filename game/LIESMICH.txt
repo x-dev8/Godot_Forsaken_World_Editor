@@ -131,7 +131,8 @@ Aufbau
                           Klang 170 wie der Knoten-Treiber (Wiederholung, Ort, Ende, Spieler-Vorrat), Loop-Kopie; S3b:
                           Kurve der Kurven-Partikel 125 wie gfx_curve_path.gd für alle Fertigkeits-GFX, Beispiele im
                           Manager; S3d: Modell 160 im Manager (Halter, Lage und Aktion wie der Knoten-Treiber, Vorrat),
-                          alte Modell-Dateien (.smd 5 / .bon 5 / .ski 8: Eiszapfen 冰刺, Aktionen von 狮子吼);
+                          alte Modell-Dateien (.smd 5 / .bon 5 / .ski 8: Eiszapfen 冰刺, Aktionen von 狮子吼),
+                          Eispfeil-Frost ohne Spieldaten wie im exportierten Client (umgewandelte Texturen + Modell);
                           ohne Server
   tests/native_compare.gd Bildvergleich Knoten-GFX <-> native Laufzeit (Performance-Fahrplan-3 N2), mit Fenster: 14 Decal-GFX
                           (dazu ein Zielring mit MatchSurface), 7 Partikel-GFX (C2a), 3 Warp-GFX vor einem Schachbrett und
