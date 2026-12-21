@@ -36,7 +36,8 @@ extends SceneTree
 # GFX ohne ungebundene Partikel führen keine Geschichte.
 # Container 200: für vier GFX mit Containern (verschachtelt, CtrlMethods, PlaySpeed, LoopFlag) stimmen Sichtbarkeit, Lage, Zeit
 # und Alpha jeder Unter-GFX (Kind-Instanz des Managers) zu 120 Zeiten mit dem Knoten-Container (gfx_container_200.gd) überein;
-# GFX, deren Unter-GFX fehlt, nimmt der Paketbau nicht auf; Ende der Eltern-Instanz beendet die Kinder.
+# GFX, deren Unter-GFX nicht nativ ist, nimmt der Paketbau nicht auf (fehlt sie in den Spieldaten, schon - S3e); Ende der
+# Eltern-Instanz beendet die Kinder.
 # DummyEle: für vier GFX stimmen Sichtbarkeit, Lage, Zeit und Alpha jeder Kopie (Kind-Instanz je Pool-Platz) zu 60 Zeiten mit
 # der Rechnung des Knoten-Treibers (gfx_dummy_particles.gd, Partikel aus gfx_particle_eval.gd) überein.
 # Bänder 110: eine Klingen-Spur (Bind 0) an einem bewegten Knoten bleibt über SegLife in der Welt zurück, an einem stehenden
@@ -132,6 +133,7 @@ func _run() -> void:
 		_check_s3a()
 		_check_s3b()
 		_check_s3d()
+		_check_s3e()
 	Sources.release()
 	Parser.release_decoder()
 	FwGfx.release()
@@ -649,13 +651,18 @@ func _check_containers() -> void:
 			and kids_before == 1 + pairs.size() and after == 0)
 	m.release()
 	m.free()
-	# fehlt eine Unter-GFX, kommt die GFX nicht ins Paket (sonst spielte der Manager sie ohne Teile)
+	# ist eine Unter-GFX nicht nativ, kommt die GFX nicht ins Paket (sonst spielte der Manager sie ohne Teile); gibt es sie in den
+	# Spieldaten gar nicht, zeigt sie wie bei den Knoten nichts und die GFX bleibt (S3e)
 	var top = CONTAINER_GFX[0].to_lower()
-	var cut = {top: texts[top]}
-	var r: Dictionary = ClassDB.class_call_static(CLASS, "build_pack", cut)
+	var broken = {}
+	for k in texts:
+		broken[k] = texts[k] if k == top else "MOXTVersion: 93\nGFXELEMENTCOUNT: 1\nGFXELEMENTID: 230\nName: E\n"
+	var r: Dictionary = ClassDB.class_call_static(CLASS, "build_pack", broken)
 	var why = PackedStringArray(r["skipped"].get(top, PackedStringArray()))
-	_check("Container ohne Unter-GFX im Paket: %d GFX, Grund %s" % [r["count"], " | ".join(why)],
-		int(r["count"]) == 0 and " ".join(why).contains("Container: Unter-GFX"))
+	var cut: Dictionary = ClassDB.class_call_static(CLASS, "build_pack", {top: texts[top]})
+	_check("Container mit nicht nativer Unter-GFX: %d GFX im Paket, Grund %s; Unter-GFX fehlt in den Daten: %d GFX im Paket" % [
+		r["count"], " | ".join(why), cut["count"]],
+		int(r["count"]) == 0 and " ".join(why).contains("Container: Unter-GFX") and int(cut["count"]) == 1)
 
 # S3a: Kopf-Schalter und Klänge im Manager gegen die Knoten
 func _check_s3a() -> void:
@@ -999,6 +1006,38 @@ func _check_s3d() -> void:
 	node.free()
 	mgr.release()
 	mgr.free()
+
+# S3e: GFX ohne Elemente und Container mit einer Unter-GFX, die es in den Spieldaten nicht gibt, laufen nativ wie die Knoten:
+# die leere zeichnet nichts und endet nicht von selbst; der Container legt für die fehlende Unter-GFX keine Kind-Instanz an
+# (Glückssegen-Treffer des Werwolf-Priesters 狼人_牧师幸运赐福击中.gfx: 人物\技能\狼人\狼人_圣光护甲圣光子效果.gfx fehlt)
+func _check_s3e() -> void:
+	var grp = FwGfx.new_manager()
+	if grp == null:
+		_check("S3e: Effekt-Manager fehlt", false)
+		return
+	root.add_child(grp)
+	grp.set_process(false)
+	var imp = Sources.importer()
+	var empty = "人物/技能/巨人/绝对反制子效果2.gfx"
+	var blizz = "人物/击中/狼人_牧师幸运赐福击中.gfx"
+	var missing = "人物\\技能\\狼人\\狼人_圣光护甲圣光子效果.gfx"
+	var in_pack = grp.has(empty) and grp.has(blizz)
+	var prep = in_pack and FwGfx.prepare(grp, empty, 0, Callable(imp, "source_texture"), Callable(), Callable(imp, "source_model")) \
+		and FwGfx.prepare(grp, blizz, 0, Callable(imp, "source_texture"), Callable(), Callable(imp, "source_model"))
+	var he = grp.play(empty, Transform3D.IDENTITY) if prep else -1
+	var hb = grp.play(blizz, Transform3D.IDENTITY) if prep else -1
+	grp.advance(0.2)
+	var kids: PackedInt64Array = grp.kids(hb) if hb >= 0 else PackedInt64Array()
+	for i in 50:
+		grp.advance(0.2)
+	var subs: PackedStringArray = grp.sub_paths(blizz) if in_pack else PackedStringArray()
+	var gap = subs.find(missing)
+	var no_kid = gap >= 0 and gap < kids.size() and kids[gap] == -1
+	_check("S3e: leere GFX im Paket %s, nach 10 s noch da %s; Glückssegen-Treffer mit fehlender Unter-GFX vorbereitet %s, Kinder %s (Unter-GFX %s)" % [
+		str(in_pack), str(he >= 0 and grp.alive(he)), str(prep), str(kids), str(subs)],
+		in_pack and prep and grp.alive(he) and no_kid and not grp.has(missing))
+	grp.release()
+	grp.free()
 
 func _find_script(n: Node, file: String) -> Node:
 	if n.get_script() != null and str(n.get_script().resource_path).ends_with(file):
