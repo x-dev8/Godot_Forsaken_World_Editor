@@ -1563,3 +1563,150 @@ Pos: 0.000000, 0.000000, 0.000000\nPos: 2.000000, 0.000000, 0.000000\nPos: 4.000
     assert!(two.problems.is_empty() && two.program.containers[0].keypoints[0].ctrls.is_empty());
 }
 
+
+// S3g Teil 2: Decal mit Pfad 110 in Keypoint 0 - Ort und Richtung wie das Original (kpeval), Farbe / Drehung weiter aus den
+// CtrlMethods; Paket hin und zurück samt Pfad-Block (Art 4)
+#[test]
+fn decal_pfad() {
+    let path = "CtrlMethodCount: 3\nCtrlType: 110\nStartTime: 0.000000\nEndTime: -1.000000\nCalcDir: 1\nCount: 3\n\
+Pos: 0.000000, 0.000000, 0.000000\nPos: 2.000000, 0.000000, 0.000000\nPos: 4.000000, 0.000000, 0.000000\nCtrlType: 101";
+    let src = SAMPLE.replacen("CtrlMethodCount: 2\nCtrlType: 101", path, 1);
+    let c = compile(&src);
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    let d = &c.program.decals[0];
+    assert_eq!(d.path.len(), 2, "alle Keypoints");
+    assert!(d.path[0].ctrls.iter().any(|x| x.ty == 110) && d.path[0].curves.len() == 1);
+    assert!(c.program.decals[1].path.is_empty(), "ohne Pfad: keine Pfad-Keypoints");
+    assert_eq!(&pack::read_single(&pack::single(&c.program)).expect("lesbar"), &c.program);
+    // halbe Keypoint-Dauer (StartTime 100 + 500 ms): Mitte des Pfads, Ecken wie ein Decal ohne Pfad an diesem Ort / dieser Richtung
+    let st = crate::kpeval::evaluate(&d.path, 500.0);
+    assert!((st.pos[0] - 2.0).abs() < 1e-3, "{:?}", st.pos);
+    let mut plain = d.clone();
+    plain.path.clear();
+    plain.kp0_pos = st.pos.map(|v| v as f32);
+    plain.kp0_dir = st.dir.map(|v| v as f32);
+    let (mut a, mut b) = (Quad::default(), Quad::default());
+    crate::eval::evaluate(d, 600.0, c.program.global_loop, [0.0, 0.0, 5.0], &mut a);
+    crate::eval::evaluate(&plain, 600.0, c.program.global_loop, [0.0, 0.0, 5.0], &mut b);
+    assert!(a.visible && b.visible);
+    for k in 0..4 {
+        for j in 0..3 {
+            assert!((a.pos[k][j] - b.pos[k][j]).abs() < 1e-4, "Ecke {}: {:?} {:?}", k, a.pos, b.pos);
+        }
+    }
+    assert_eq!(a.color, b.color);
+}
+
+// path_pose aus PARTICLE_SHADER (fw_gfx.gd) Zeile für Zeile über den Texeln von gpu.rs path_block (Prüfung des Aufbaus)
+fn path_pose_texels(t: &[[f32; 4]], b: usize, nk: usize, span_ms: f32) -> ([f32; 3], [f32; 4]) {
+    let v3 = |v: [f32; 4]| [v[0], v[1], v[2]];
+    let add = |a: [f32; 3], c: [f32; 3]| [a[0] + c[0], a[1] + c[1], a[2] + c[2]];
+    let sub = |a: [f32; 3], c: [f32; 3]| [a[0] - c[0], a[1] - c[1], a[2] - c[2]];
+    let mul = |a: [f32; 3], s: f32| [a[0] * s, a[1] * s, a[2] * s];
+    let mut pos = v3(t[b + 1]);
+    let mut dir = t[b + 2];
+    let mut axis_off = [0.0f32; 3];
+    let mut remaining = span_ms;
+    let mut kb = b;
+    for i in 0..nk {
+        let k0 = t[kb];
+        let ts = k0[0];
+        let infinite = ts < 0.0;
+        let inside = infinite || remaining < ts || i == nk - 1;
+        let t_in = if inside { remaining } else { ts };
+        let nc = k0[2] as usize;
+        let next = kb + 3 + nc * 3;
+        assert_eq!(k0[1], 0.0, "Test nur ohne Interp");
+        let kp_span = if infinite { 4294967.295 } else { ts / 1000.0 };
+        let tt = t_in / 1000.0;
+        let mut lin = [0.0f32; 3];
+        let mut jump = [0.0f32; 3];
+        let mut p_rel = pos;
+        for c in 0..nc {
+            let cb = kb + 3 + c * 3;
+            let (c0, a, bc) = (t[cb], t[cb + 1], t[cb + 2]);
+            let (s, e) = (c0[1], c0[2]);
+            if tt < s || (e >= 0.0 && s > e) {
+                continue;
+            }
+            let a1 = if e < 0.0 { tt } else { tt.min(e) };
+            let dist = c0[3] * (a1 - s) + 0.5 * a[3] * (a1 * a1 - s * s);
+            match c0[0] as u32 {
+                100 => lin = add(lin, mul(v3(a), dist)),
+                110 => {
+                    let n = bc[1] as usize;
+                    let cb = b + bc[0] as usize;
+                    let ratio = a1 / kp_span.max(0.000001);
+                    let mut cur = 0;
+                    for j in 0..n - 1 {
+                        if ratio <= t[cb + (j + 1) * 2][3] {
+                            break;
+                        }
+                        cur = j + 1;
+                    }
+                    let (np, q) = if cur + 1 >= n {
+                        (v3(t[cb + (n - 1) * 2]), t[cb + (n - 1) * 2 + 1])
+                    } else {
+                        let (pa, pb) = (t[cb + cur * 2], t[cb + cur * 2 + 2]);
+                        let f = (ratio - pa[3]) / (pb[3] - pa[3]).max(0.000001);
+                        (add(v3(pa), mul(sub(v3(pb), v3(pa)), f)), t[cb + cur * 2 + 1])
+                    };
+                    jump = add(jump, sub(np, add(p_rel, lin)));
+                    p_rel = sub(np, lin);
+                    if bc[2] != 0.0 {
+                        dir = q; // Test: Punkte auf einer Geraden, slerp zwischen gleichen Ausrichtungen
+                    }
+                }
+                _ => {}
+            }
+        }
+        pos = add(p_rel, lin);
+        axis_off = add(axis_off, add(lin, jump));
+        if inside {
+            break;
+        }
+        remaining -= ts;
+        kb = next;
+    }
+    let _ = axis_off;
+    (pos, dir)
+}
+
+// S3g Teil 3: Partikel-Emitter mit Pfad 110 - Emitter wie das Original auf der Kurve (Prozessor), derselbe Ort aus dem
+// GPU-Block (path_block / path_pose); 100 vor dem Pfad im selben Keypoint wirkt nicht (Pfad setzt den Ort absolut)
+#[test]
+fn partikel_pfad() {
+    let path = "CtrlMethodCount: 2\nCtrlType: 100\nStartTime: 0.000000\nEndTime: -1.000000\nDir: 0.000000, 1.000000, 0.000000\n\
+Vel: 5.000000\nAcc: 0.000000\nCtrlType: 110\nStartTime: 0.000000\nEndTime: -1.000000\nCalcDir: 1\nCount: 3\n\
+Pos: 0.000000, 0.000000, 0.000000\nPos: 2.000000, 0.000000, 0.000000\nPos: 4.000000, 0.000000, 0.000000\n";
+    let src = PARTICLE.replacen("Rad_2D: 0.000000\nCtrlMethodCount: 0\n", &format!("Rad_2D: 0.000000\n{}", path), 1);
+    let c = compile(&src);
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    let d = &c.program.particles[0];
+    assert_eq!(d.path.len(), 1);
+    assert_eq!(&pack::read_single(&pack::single(&c.program)).expect("lesbar"), &c.program);
+    // TimeSpan 2000: nach 1 s Mitte des Pfads, Ausrichtung entlang +X
+    let en = crate::peval::emitter_state(d, 1.0);
+    assert!((en.pos[0] - 2.0).abs() < 1e-3 && en.pos[1].abs() < 1e-4, "{:?}", en.pos);
+    let z = crate::eval::qrot_pub(en.rot, [0.0, 0.0, 1.0]);
+    assert!((z[0] - 1.0).abs() < 1e-4, "Ausrichtung {:?}", z);
+    // GPU-Block: Kopf 17.w = Keypoints, Block hinter Controllern, Bahnen, Affectors, Kurve 125 und BindEle-Tabelle
+    let blk = crate::gpu::particle_block(d);
+    assert_eq!(blk[17][3], 1.0);
+    let base = crate::gpu::P_HEAD + (d.ctrls.len() + d.affectors.len()) * crate::gpu::P_CTRL + d.orbits.len() * crate::gpu::P_ORBIT
+        + d.curve.len() + d.bind_table.len();
+    assert_eq!(blk[base], [2000.0, 0.0, 2.0, 0.0], "TimeSpan, Interp, CtrlMethods für den Ort (100, 110)");
+    for t in [0.0f32, 0.3, 1.0, 1.7, 2.5] {
+        let cpu = crate::peval::emitter_state(d, t);
+        let (gp, gq) = path_pose_texels(&blk, base, 1, t * 1000.0);
+        for j in 0..3 {
+            assert!((cpu.pos[j] - gp[j]).abs() < 1e-3, "t {}: {:?} {:?}", t, cpu.pos, gp);
+        }
+        let dq: f32 = (0..4).map(|j| cpu.rot[j] * gq[j]).sum::<f32>().abs();
+        assert!(dq > 0.9999, "t {}: {:?} {:?}", t, cpu.rot, gq);
+    }
+    // Kurven-Emitter 125: die CtrlMethod ohne Keypoint bleibt die Form der Kurve, der Pfad am Keypoint bewegt den Emitter
+    // (hier ohne den: keine Pfad-Keypoints)
+    let ok = compile(PARTICLE);
+    assert!(ok.program.particles[0].path.is_empty());
+}

@@ -110,6 +110,9 @@ pub struct Decal {
     pub ctrls: Vec<CtrlEntry>,
     pub orbits: Vec<OrbitEntry>,
     pub bind: Option<Box<BindTrack>>, // BindEle (S3b)
+    // S3g: alle Keypoints, wenn einer einen Pfad (CurveMove 110) hat - Ort und Richtung dann wie das Original über kpeval.rs
+    // (Farbe, Größe und Drehung bleiben bei ctrls / orbits); leer = ohne Pfad
+    pub path: Vec<KeyPoint>,
 }
 
 impl Decal {
@@ -195,6 +198,9 @@ pub struct Particle {
     pub avg_steps: f32,
     pub curve: Vec<[f32; 4]>,
     pub bind: Option<Box<BindTrack>>, // BindEle (S3b)
+    // S3g: Keypoints des Emitters, wenn einer einen Pfad (CurveMove 110) hat - Ort und Richtung des Emitters dann wie das
+    // Original über kpeval.rs (Prozessor) / path_pose (PARTICLE_SHADER); leer = ohne Pfad
+    pub path: Vec<KeyPoint>,
     // BindEle an ungebundenen Partikeln (IsBind 0): Lage des Ziels über die Uhr der Partikel (bind.rs emit_table, je Probe
     // (Ort, 0), Drehung; Abstand bind_dt ms) - aus bind abgeleitet (fill_table), nicht im Paket; Prozessor und Grafikkarte
     // lesen dieselben Proben

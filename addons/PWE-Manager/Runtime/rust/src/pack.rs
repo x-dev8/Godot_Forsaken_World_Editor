@@ -33,7 +33,9 @@
 //                      -1 = keine), dann die Keypoints. Pixel-Shader (Format 14, S3f): je Element mit einer .sdr ein Block
 //                      der Art 3 hinter den BindEle-Blöcken (zählt mit): Liste (BL_*), Platz, .sdr (TEXT_SDR), ShaderTex
 //                      (TEXT_TEXTURE oder -1), Anzahl PSConst, je PSConst Index, Durchläufe, Startwert 4, Anzahl Ziele, je
-//                      Ziel Intervall und Wert 4.
+//                      Ziel Intervall und Wert 4. Pfad-Keypoints (Format 16, S3g): je Decal / Partikel-Emitter mit einem
+//                      Pfad 110 ein Block der Art 4 hinter den Pixel-Shadern (zählt mit): Liste (BL_DECAL / BL_PARTICLE),
+//                      Platz, dann alle Keypoints wie bei den Lichtern.
 // Die Laufzeit liest die Datei einmal ein; open() prüft nur Kopf und Verzeichnisse (keine GFX), eine GFX wird erst beim
 // ersten Abspielen aus ihrem festen Block gelesen (program(), kein Text, keine Suche). Eine andere Formatversion lehnt
 // open() mit klarer Meldung ab (kein Umbau zur Laufzeit); eine andere Prüfsumme des Übersetzers lädt, meldet aber, dass
@@ -44,10 +46,10 @@ use std::collections::HashMap;
 use crate::program::*;
 
 pub const MAGIC: &[u8; 4] = b"FWGX";
-pub const FORMAT: u32 = 15; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
+pub const FORMAT: u32 = 16; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
                             // (G8a), 5 = Container, 6 = DummyEle, 7 = Bänder, 8 = Gitter, 9 = Klänge / Kopf-Werte (S3a),
                             // 10 = Kurven-Partikel (S3b), 11 = BindEle, 12 = Blitze (S3c), 13 = Modelle (S3d), 14 = Pixel-
-                            // Shader (S3f); nicht mehr gelesen
+                            // Shader (S3f), 15 = Pfade an Keypoints (S3g); nicht mehr gelesen
 
 pub const TEXT_PATH: u32 = 0; // Pfad eines Eintrags
 pub const TEXT_TEXTURE: u32 = 1;
@@ -59,6 +61,8 @@ pub const TEXT_SDR: u32 = 6; // ShaderFile eines Pixel-Shaders (S3f)
 const KIND_HEAD: u32 = 1; // Block mit den Kopf-Werten (HeadExtra)
 const KIND_BIND: u32 = 2; // Block mit der Bahn des Ziels eines gebundenen Elements (BindTrack)
 const KIND_PS: u32 = 3; // Block mit dem Pixel-Shader eines Elements (PixelShader, S3f)
+const KIND_PATH: u32 = 4; // Block mit den Pfad-Keypoints eines Decals / Partikel-Emitters (Decal / Particle path, S3g)
+const PATH_HEAD: usize = 5; // Art 4, Länge, Liste, Platz, Anzahl Keypoints (dann die Keypoints)
 const PS_HEAD: usize = 7; // Art 3, Länge, Liste, Platz, .sdr, ShaderTex, Anzahl PSConst
 const PS_CONST_WORDS: usize = 7; // je PSConst: Index, Durchläufe, Startwert 4, Anzahl Ziele (dann je Ziel 5 Wörter)
 const BIND_HEAD: usize = 5; // Art 2, Länge, Liste, Platz, Anzahl Glieder
@@ -533,7 +537,7 @@ fn write_gfx(w: &mut W, p: &Program, strings: &mut Strings) {
     let binds = binds_of(p);
     w.u((p.decals.len() + p.particles.len() + p.rings.len() + p.lights.len() + p.containers.len() + p.ribbons.len()
         + p.grids.len() + p.lightnings.len() + p.models.len() + p.sounds.len() + needs_head_block(p) as usize + binds.len()
-        + p.shaders.len()) as u32);
+        + p.shaders.len() + paths_of(p).len()) as u32);
     w.u(p.head_flags);
     w.fs(&[p.global_loop, p.play_speed, p.default_alpha, p.default_scale, p.length_ms(), 0.0]);
     if needs_head_block(p) {
@@ -603,6 +607,32 @@ fn write_gfx(w: &mut W, p: &Program, strings: &mut Strings) {
     for d in &p.shaders {
         write_ps(w, d, strings);
     }
+    for (list, index, kps) in paths_of(p) {
+        let start = w.0.len();
+        w.u(KIND_PATH);
+        w.u(0); // Länge, unten gesetzt
+        w.u(list);
+        w.u(index as u32);
+        write_keypoints(w, kps);
+        let words = (w.0.len() - start) / 4;
+        w.set_u(start + 4, words as u32);
+    }
+}
+
+// Decals / Partikel mit Pfad-Keypoints (S3g): (Liste, Platz, Keypoints)
+fn paths_of(p: &Program) -> Vec<(u32, usize, &[KeyPoint])> {
+    let mut v: Vec<(u32, usize, &[KeyPoint])> = Vec::new();
+    for (i, d) in p.decals.iter().enumerate() {
+        if !d.path.is_empty() {
+            v.push((BL_DECAL, i, &d.path));
+        }
+    }
+    for (i, d) in p.particles.iter().enumerate() {
+        if !d.path.is_empty() {
+            v.push((BL_PARTICLE, i, &d.path));
+        }
+    }
+    v
 }
 
 // Paket aus (Pfad, Programm); doppelte Pfade (gleich nach norm_path): der erste zählt
@@ -824,11 +854,17 @@ impl Pack {
         p.default_scale = h[3];
         let mut local: HashMap<i32, i32> = HashMap::new();
         let mut binds: Vec<(u32, usize, BindTrack)> = Vec::new();
+        let mut paths: Vec<(u32, usize, Vec<KeyPoint>)> = Vec::new();
         for _ in 0..n {
             let el_start = r.at;
             let kind = r.u()?;
             let words = r.u()? as usize;
-            let min_words = if kind == KIND_PS { PS_HEAD } else { P_HEAD.min(EL_HEAD) }; // Pixel-Shader ohne PSConst: 7 Wörter
+            // Pixel-Shader ohne PSConst: 7 Wörter, Pfad-Keypoints: 5 + Keypoints
+            let min_words = match kind {
+                KIND_PS => PS_HEAD,
+                KIND_PATH => PATH_HEAD,
+                _ => P_HEAD.min(EL_HEAD),
+            };
             if words < min_words || el_start + words * 4 > end {
                 return Err(format!("Element-Block mit {} Wörtern passt nicht", words));
             }
@@ -852,6 +888,12 @@ impl Pack {
             if kind == KIND_PS {
                 let d = self.read_ps(&mut r, words)?;
                 p.shaders.push(d);
+                continue;
+            }
+            if kind == KIND_PATH {
+                let list = r.u()?;
+                let index = r.u()? as usize;
+                paths.push((list, index, read_keypoints(&mut r, words, PATH_HEAD)?));
                 continue;
             }
             if kind == 170 {
@@ -960,6 +1002,17 @@ impl Pack {
             }
             if list == BL_PARTICLE {
                 crate::bind::fill_table(&mut p.particles[i]);
+            }
+        }
+        for (list, i, kps) in paths {
+            let slot = match list {
+                BL_DECAL => p.decals.get_mut(i).map(|d| &mut d.path),
+                BL_PARTICLE => p.particles.get_mut(i).map(|d| &mut d.path),
+                _ => None,
+            };
+            match slot {
+                Some(s) => *s = kps,
+                None => return Err(format!("Element {} in Liste {} mit Pfad gibt es nicht", i, list)),
             }
         }
         for d in &p.particles {

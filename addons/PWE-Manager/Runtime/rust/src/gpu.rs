@@ -67,7 +67,8 @@ pub fn particle_block(p: &Particle) -> Vec<T4> {
     o.push([p.speed1, p.speed2, f(p.ctrls.len() as u32), f(p.orbits.len() as u32)]); // 16
     // 17: Affectors; BindEle an ungebundenen Partikeln: Proben und Abstand (ms) der Tabelle hinter der Kurve (bind.rs emit_table)
     let n_tab = (p.bind_table.len() / 2) as f32;
-    o.push([f(p.affectors.len() as u32), n_tab, if n_tab > 0.0 { p.bind_dt } else { 0.0 }, 0.0]); // 17
+    // 17.w: Keypoints mit Pfad 110 (S3g, path_block hinter der Tabelle)
+    o.push([f(p.affectors.len() as u32), n_tab, if n_tab > 0.0 { p.bind_dt } else { 0.0 }, f(p.path.len() as u32)]); // 17
     o.push([p.radius, f((p.curve.len() / 2) as u32), p.avg_seg, p.avg_steps]); // 18: Kurven-Emitter 125
     for c in &p.ctrls {
         ctrl_texels(&mut o, c);
@@ -83,7 +84,44 @@ pub fn particle_block(p: &Particle) -> Vec<T4> {
     }
     o.extend_from_slice(&p.curve); // 125: je Kurvenpunkt (Ort, Anteil), (Richtung, 0)
     o.extend_from_slice(&p.bind_table); // BindEle, IsBind 0: je Probe (Ort, 0), Drehung
+    path_block(&mut o, &p.path);
     o
+}
+
+// S3g: Pfad-Keypoints des Emitters für path_pose (PARTICLE_SHADER) wie kpeval.rs evaluate, nur Ort und Richtung: je Keypoint
+// (TimeSpan ms, Interp, Anzahl CtrlMethods, 0), (Ort, 0), Richtung, je CtrlMethod für den Ort (100, 102 - 104, 110 in der
+// Reihenfolge der Datei) (Art, Start, Ende, Vel), (a.xyz, Acc), b (110: Platz der Kurve ab dem Block, Punkte, CalcDir, 0);
+// dahinter die Kurven, je Punkt (Ort, Anteil der Bogenlänge), Ausrichtung
+fn path_block(o: &mut Vec<T4>, kps: &[KeyPoint]) {
+    let moves = |c: &&CtrlEntry| matches!(c.ty, 100 | 102 | 103 | 104 | 110);
+    let head: usize = kps.iter().map(|k| 3 + k.ctrls.iter().filter(moves).count() * 3).sum();
+    let mut curves: Vec<T4> = Vec::new();
+    for k in kps {
+        let n = k.ctrls.iter().filter(moves).count();
+        o.push([k.span, f(k.interp), f(n as u32), 0.0]);
+        o.push([k.pos[0], k.pos[1], k.pos[2], 0.0]);
+        o.push(k.dir);
+        for c in k.ctrls.iter().filter(moves) {
+            o.push([f(c.ty), c.start, c.end, c.vel]);
+            o.push([c.a[0], c.a[1], c.a[2], c.acc]);
+            let mut b = c.b;
+            if c.ty == 110 {
+                match k.curves.get(c.b[0] as usize) {
+                    Some(cv) => {
+                        b = [f((head + curves.len()) as u32), f(cv.points.len() as u32), c.b[2], 0.0];
+                        for j in 0..cv.points.len() {
+                            let pt = cv.points[j];
+                            curves.push([pt[0], pt[1], pt[2], cv.ratios.get(j).copied().unwrap_or(0.0)]);
+                            curves.push(cv.quats.get(j).copied().unwrap_or([0.0, 0.0, 0.0, 1.0]));
+                        }
+                    }
+                    None => b = [0.0; 4],
+                }
+            }
+            o.push(b);
+        }
+    }
+    o.extend_from_slice(&curves);
 }
 
 // Wachsende RGBA32F-Textur aus Texeln (W je Zeile); die ImageTexture behält ihre RID, solange die Größe gleich bleibt

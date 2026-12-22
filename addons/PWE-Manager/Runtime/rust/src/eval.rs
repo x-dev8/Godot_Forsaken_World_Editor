@@ -295,8 +295,17 @@ pub fn evaluate(d: &Decal, active: f32, global_loop: f32, cam: V3, out: &mut Qua
         }
     }
 
-    // BindEle: Ort und Richtung des Ziels ersetzen die eigenen samt Bewegung und Bahnen (GetCurKeyPoint)
+    // Pfad 110 (S3g): Ort und Richtung aus den Keypoints wie das Original (kpeval.rs, Position absolut auf der Kurve) statt
+    // Keypoint 0 mit Bewegungen und Bahnen; Farbe, Größe und Drehung bleiben oben
     let mut q0 = d.kp0_dir;
+    if !d.path.is_empty() {
+        let st = crate::kpeval::evaluate(&d.path, (cur - d.start).max(0.0) as f64);
+        target = st.pos.map(|v| v as f32);
+        offset = [0.0; 3];
+        orbit_rot.clear();
+        q0 = st.dir.map(|v| v as f32);
+    }
+    // BindEle: Ort und Richtung des Ziels ersetzen die eigenen samt Bewegung und Bahnen (GetCurKeyPoint)
     if let Some(b) = bound {
         target = b.pos;
         offset = [0.0; 3];

@@ -372,10 +372,9 @@ fn compile_decal(e: &Element, idx: usize, p: &mut Program, label: &str, problems
         return None;
     }
     let ctrls: Vec<&Ctrl> = e.all_ctrls();
+    // CurveMove 110 (S3g): path_keypoints - Ort und Richtung dann wie das Original (kpeval.rs)
     for c in &ctrls {
-        if c.ctype == 110 {
-            problems.push(format!("{}: CtrlType 110 (Pfad) noch nicht nativ", label));
-        } else if !CTRL_TYPES.contains(&c.ctype) && c.ctype != 102 && c.ctype != 103 {
+        if !CTRL_TYPES.contains(&c.ctype) && c.ctype != 102 && c.ctype != 103 {
             notes.push(format!("{}: CtrlType {} wird wie bei den Knoten nicht ausgewertet", label, c.ctype));
         }
     }
@@ -496,6 +495,7 @@ fn compile_decal(e: &Element, idx: usize, p: &mut Program, label: &str, problems
     let (ctrls_e, orbits_e, _) = keypoint_ctrls(e, &ctrls);
     d.ctrls = ctrls_e;
     d.orbits = orbits_e;
+    d.path = path_keypoints(e, &ctrls);
     Some(d)
 }
 
@@ -1059,7 +1059,22 @@ fn keypoints_of(e: &Element) -> Vec<KeyPoint> {
 
 // curves = false: CurveMove 110 auslassen (Blitze: der Pfad in Keypoint 0 formt die Kurve, S3c)
 fn keypoints_ex(e: &Element, curves: bool) -> Vec<KeyPoint> {
-    let ctrls: Vec<&Ctrl> = e.all_ctrls();
+    keypoints_with(e, &e.all_ctrls(), curves)
+}
+
+// Pfad-Keypoints (S3g) eines Decals / Partikel-Emitters: alle Keypoints, wenn einer einen Pfad 110 hat (sonst leer). ctrls wie
+// beim Element (Kurven-Emitter 125: nur die der Keypoints, die CtrlMethods ohne Keypoint formen dort die Kurve)
+fn path_keypoints(e: &Element, ctrls: &[&Ctrl]) -> Vec<KeyPoint> {
+    let kps = keypoints_with(e, ctrls, true);
+    if kps.iter().any(|k| k.ctrls.iter().any(|c| c.ty == 110)) {
+        kps
+    } else {
+        Vec::new()
+    }
+}
+
+// Keypoints mit den CtrlMethods aus ctrls (Zählung über CtrlMethodCount wie create_id_100.gd)
+fn keypoints_with(e: &Element, ctrls: &[&Ctrl], curves: bool) -> Vec<KeyPoint> {
     let mut kps: Vec<KeyPoint> = Vec::new();
     let mut ci = 0;
     for kp in &e.keypoints {
@@ -1795,8 +1810,10 @@ fn compile_particle(e: &Element, idx: usize, p: &mut Program, label: &str, probl
     } else {
         e.all_ctrls()
     };
-    if ctrls.iter().any(|c| c.ctype == 110) || e.affectors.iter().any(|c| c.ctype == 110) {
-        problems.push(format!("{}: CtrlType 110 (Pfad) noch nicht nativ", label));
+    // CurveMove 110 am Emitter (S3g): path_keypoints - Ort und Richtung des Emitters dann wie das Original (kpeval.rs). Als
+    // Affector kommt er in den Daten nicht vor (die Knoten setzten die Partikel auf den letzten Punkt)
+    if e.affectors.iter().any(|c| c.ctype == 110) {
+        problems.push(format!("{}: CtrlType 110 (Pfad) als Affector noch nicht nativ", label));
     }
     if problems.len() > n_before {
         return None;
@@ -1985,6 +2002,7 @@ fn compile_particle(e: &Element, idx: usize, p: &mut Program, label: &str, probl
             }
         }
     }
+    d.path = path_keypoints(e, &ctrls);
     if curve_owner {
         compile_curve_emitter(e, &mut d, label, notes);
     }

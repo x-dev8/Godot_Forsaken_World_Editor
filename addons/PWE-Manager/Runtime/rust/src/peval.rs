@@ -253,6 +253,12 @@ pub fn emitter_state(p: &Particle, t_elem: f32) -> Emitter {
         }
     }
     e.pos = add(e.pos, offset);
+    // Pfad 110 (S3g): Ort und Richtung des Emitters aus den Keypoints wie das Original (kpeval.rs, wie path_pose im Shader)
+    if !p.path.is_empty() {
+        let st = crate::kpeval::evaluate(&p.path, (t_elem * 1000.0) as f64);
+        e.pos = st.pos.map(|v| v as f32);
+        e.rot = st.dir.map(|v| v as f32);
+    }
     e
 }
 

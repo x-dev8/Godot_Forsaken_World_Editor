@@ -199,6 +199,125 @@ bool stage_value(int cb, vec4 A, vec4 B, float t_ms, out vec4 v) {
 	return cnt > 0;
 }
 
+// Godot Quaternion.slerp (kpeval.rs slerp)
+vec4 qslerp(vec4 a, vec4 b, float w) {
+	float cosom = dot(a, b);
+	vec4 to = b;
+	if (cosom < 0.0) {
+		cosom = -cosom;
+		to = -b;
+	}
+	float s0 = 1.0 - w;
+	float s1 = w;
+	if (1.0 - cosom > 0.00001) {
+		float omega = acos(min(cosom, 1.0));
+		float sinom = sin(omega);
+		s0 = sin((1.0 - w) * omega) / sinom;
+		s1 = sin(w * omega) / sinom;
+	}
+	return s0 * a + s1 * to;
+}
+
+// A3DGFXCtrlCurveMove::GetInterpPoint (kpeval.rs curve_point): Abschnitt nach dem Anteil der Bogenlänge, Ort linear,
+// Ausrichtung slerp, nach dem letzten Punkt dieser; Kurve ab cb je Punkt (Ort, Anteil), Ausrichtung
+vec3 path_point(int cb, int n, float ratio, out vec4 q) {
+	int cur = 0;
+	for (int i = 0; i < n - 1; i++) {
+		if (ratio <= pg(cb + (i + 1) * 2).w) break;
+		cur = i + 1;
+	}
+	if (cur + 1 >= n) {
+		q = pg(cb + (n - 1) * 2 + 1);
+		return pg(cb + (n - 1) * 2).xyz;
+	}
+	vec4 a = pg(cb + cur * 2);
+	vec4 b = pg(cb + cur * 2 + 2);
+	float f = (ratio - a.w) / max(b.w - a.w, 0.000001);
+	q = qslerp(pg(cb + cur * 2 + 1), pg(cb + cur * 2 + 3), f);
+	return mix(a.xyz, b.xyz, f);
+}
+
+// S3g: Ort und Richtung des Emitters aus seinen Keypoints mit Pfad 110 wie das Original (kpeval.rs evaluate / process_ctrls,
+// nur Ort und Richtung; Block gpu.rs path_block ab B, nk Keypoints), span_ms = Zeit seit StartTime
+void path_pose(int B, int nk, float span_ms, out vec3 pos, out vec4 dir) {
+	pos = pg(B + 1).xyz;
+	dir = pg(B + 2);
+	vec3 axis_off = vec3(0.0);
+	float remaining = span_ms;
+	int kb = B;
+	for (int i = 0; i < nk; i++) {
+		vec4 k0 = pg(kb);
+		float ts = k0.x;
+		bool infinite = ts < 0.0;
+		bool last = i == nk - 1;
+		bool inside = infinite || remaining < ts || last;
+		float t_in = inside ? remaining : ts;
+		int nc = int(k0.z);
+		int next = kb + 3 + nc * 3;
+		if (k0.y != 0.0) {
+			// A3DGFXKeyPointSet::Interpolate (Richtung nur bei enumInterpAll = 1)
+			if (last) {
+				pos = pg(kb + 1).xyz;
+				dir = pg(kb + 2);
+			} else {
+				float portion = infinite ? 0.0 : clamp(t_in / max(ts, 0.001), 0.0, 1.0);
+				pos = mix(pg(kb + 1).xyz, pg(next + 1).xyz, portion);
+				if (int(k0.y) == 1) dir = qslerp(pg(kb + 2), pg(next + 2), portion);
+			}
+		} else {
+			float kp_span = infinite ? 4294967.295 : ts / 1000.0;
+			float t = t_in / 1000.0;
+			vec3 lin = vec3(0.0);
+			vec3 jump = vec3(0.0);
+			vec3 p_rel = pos;
+			for (int c = 0; c < nc; c++) {
+				int cb = kb + 3 + c * 3;
+				vec4 c0 = pg(cb);
+				vec4 A = pg(cb + 1);
+				vec4 Bc = pg(cb + 2);
+				float s = c0.y;
+				float e = c0.z;
+				if (t < s || (e >= 0.0 && s > e)) continue;
+				float a1 = e < 0.0 ? t : min(t, e);
+				float dist = c0.w * (a1 - s) + 0.5 * A.w * (a1 * a1 - s * s);
+				int ty = int(c0.x);
+				if (ty == 100) {
+					lin += A.xyz * dist;
+				} else if (ty == 102 || ty == 103) {
+					if (length(Bc.xyz) > 0.000001 && dist != 0.0) {
+						vec4 q = qaxis(Bc.xyz, dist);
+						vec3 ctr = A.xyz + axis_off + jump;
+						p_rel = qrot(q, p_rel - ctr) + ctr;
+						if (ty == 102) dir = normalize(qmul(q, dir));
+					}
+				} else if (ty == 104) {
+					if (c0.w != 0.0) {
+						vec3 ctr = A.xyz + axis_off + jump;
+						vec3 r = p_rel - ctr;
+						float rl = length(r);
+						if (rl > 0.000001) p_rel = ctr + r * (max(rl + dist, 0.0) / rl);
+					}
+				} else if (ty == 110) {
+					// CurveMove: Ort absolut auf den Pfad (Anteil = Zeit / Keypoint-Dauer), CalcDir: Ausrichtung des Pfads
+					int n = int(Bc.y);
+					if (n > 0) {
+						vec4 q;
+						vec3 np = path_point(B + int(Bc.x), n, a1 / max(kp_span, 0.000001), q);
+						jump += np - (p_rel + lin);
+						p_rel = np - lin;
+						if (Bc.z != 0.0) dir = q;
+					}
+				}
+			}
+			pos = p_rel + lin;
+			axis_off += lin + jump;
+		}
+		if (inside) break;
+		remaining -= ts;
+		kb = next;
+	}
+}
+
 // GetCurKeyPoint: KeyPoint 0 + CtrlMethods zur Element-Zeit t (s) (peval.rs emitter_state)
 void emitter_state(int P, float t, out vec3 e_pos, out vec4 e_rot, out float e_scale, out float e_rad, out float e_alpha) {
 	vec4 h0 = pg(P);
@@ -263,6 +382,13 @@ void emitter_state(int P, float t, out vec3 e_pos, out vec4 e_rot, out float e_s
 		if (int(o0.x) == 102) e_rot = qmul(q, e_rot);
 	}
 	e_pos += offset;
+	// Pfad 110 (S3g): Ort und Richtung aus den Keypoints (Block hinter der BindEle-Tabelle, Kopf-Texel 17.w Keypoints)
+	vec4 h17 = pg(P + 17);
+	int npk = int(h17.w);
+	if (npk > 0) {
+		int pb = P + PHEAD + (nc + int(h17.x)) * PCTRL + no * PORBIT + int(pg(P + 18).y) * 2 + int(h17.y) * 2;
+		path_pose(pb, npk, t * 1000.0, e_pos, e_rot);
+	}
 }
 
 // A3DParticleEmitter::GenDirection
