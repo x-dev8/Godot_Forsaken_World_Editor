@@ -129,6 +129,7 @@ const MirrorView = preload("mirror_view.gd")
 const Pate = preload("pate.gd") # Kopf-Texte (Schrift, feste Bildschirmgröße)
 const FIGURE_SHADOW_RANGE = 30.0 # m zur Kamera: nur so nahe NPCs / Figuren werfen Schatten (CECObject::IsNearbyCamera)
 const FIGURE_SHADOW_EVERY = 0.2 # s zwischen zwei Prüfungen
+const MATERIAL_GUARD = "res://addons/PWE-Manager/MAP/angelica_material_guard.gd"
 const TILES_NODE = "Kacheln" # Kachel-Knoten der Map (angelica_tiles.gd, P5-C / D); ältere Importe ohne
 const TELEPORT_TILE_RADIUS = 48.0 # m: nach einem Teleport hält die Figur, bis die Kacheln so weit um das Ziel da sind
 const TILE_STAGE_US = 4000 # µs je Bild für das Einhängen nachgeladener Kacheln (angelica_tiles.gd Stage_Budget_Us)
@@ -2058,6 +2059,8 @@ func _build_model(ecm: String) -> PackedScene:
 # besuchten Map fest (Vulkan: s9 -> s31 -> s1 -> s9 von 2,4 auf 5,9 GB). Die Shader der vorigen Welt zu behalten (gemeinsame
 # GFX) brachte keine Zeit und mehr Speicher (7,8 GB). Beim ersten Betreten ohne Wirkung.
 func _release_world_caches() -> void:
+	if ResourceLoader.exists(MATERIAL_GUARD):
+		load(MATERIAL_GUARD).flush() # frische Materialien nie ungezeichnet freigeben (Hänger in Godot)
 	if _gfx_parser != null:
 		_gfx_parser.release_shader_pool()
 	for path in GFX_CACHES:
@@ -4385,6 +4388,7 @@ func quit_game() -> void:
 	session.close()
 	if _restart_to != "":
 		Renderer.relaunch(_restart_to) # neu mit der gewählten Grafik-Schnittstelle (B28)
+	await login.tiles_idle() # kein Lade-Thread mehr mitten in einer Kachel
 	get_tree().quit()
 
 # Einstellungen: andere Grafik-Schnittstelle, jetzt neu starten (abmelden, neu starten, beenden)

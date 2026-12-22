@@ -21,6 +21,7 @@ extends Node
 # (CECGameRun::PlayLoginMusic), in der Welt wählt world_screen.gd die Gebietsmusik (B28).
 # ====================================================
 
+const TILE_LOADER = "res://addons/PWE-Manager/MAP/angelica_tile_loader.gd"
 const Proto = preload("../common/protocol.gd")
 const Settings = preload("../common/settings.gd")
 const Session = preload("session.gd")
@@ -284,6 +285,9 @@ var transmit_graph = {} # Teleport-Netz des Servers (transmit_graph), einmal je 
 # Weltwechsel (Teleport in eine andere Welt, Bug-Fahrplan B31c): der Server hat die Figur schon aus der alten Welt genommen;
 # alte Welt weg, neue Map mit Ladebildschirm laden und world_ready melden - ohne neue Anmeldung
 func change_world(info: Dictionary) -> void:
+	await tiles_idle()
+	if state != State.IN_WORLD:
+		return # inzwischen getrennt
 	if world != null:
 		if world.left_world.is_connected(_on_left_world):
 			world.left_world.disconnect(_on_left_world)
@@ -295,7 +299,14 @@ func change_world(info: Dictionary) -> void:
 	world.left_world.connect(_on_left_world)
 	world.start(self, info, true)
 
+# Die Lade-Threads der Kacheln müssen stillstehen, bevor eine Welt frei wird (Hänger in Godot, angelica_tile_loader.gd idle).
+# Lädt gerade nichts, geht es sofort weiter
+func tiles_idle() -> void:
+	if world != null and ResourceLoader.exists(TILE_LOADER):
+		await load(TILE_LOADER).idle(get_tree())
+
 func _on_left_world() -> void:
+	await tiles_idle()
 	if state == State.IN_WORLD:
 		set_state(State.SELECT_CHAR)
 
@@ -311,6 +322,9 @@ func _on_back_to_login() -> void:
 
 # Verbindung weg, während angemeldet (andere Anmeldung, Server beendet ...)
 func _on_disconnected(code: int) -> void:
+	if _busy:
+		return
+	await tiles_idle()
 	if (state == State.SELECT_CHAR or state == State.IN_WORLD) and not _busy:
 		set_state(State.LOGIN)
 		await _message(_error_text(code))

@@ -26,6 +26,7 @@ const Bot = preload("tests/bot.gd")
 const Smoke = preload("tests/smoke.gd")
 const Renderer = preload("client/renderer.gd")
 const VulkanGuard = preload("client/vulkan_guard.gd")
+const MATERIAL_GUARD = "res://addons/PWE-Manager/MAP/angelica_material_guard.gd"
 const TEXTURE_ARRAY = "res://addons/PWE-Manager/MAP/angelica_texture_array.gd"
 const Audio = preload("client/audio.gd")
 const ResourceMonitor = preload("client/resource_monitor.gd")
@@ -80,6 +81,9 @@ func _ready() -> void:
 			# Gelände-Arrays: Bilder nach dem Aufbau freigeben (angelica_texture_array.gd keep_images, P7 F)
 			if ResourceLoader.exists(TEXTURE_ARRAY):
 				load(TEXTURE_ARRAY).keep_images = false
+			# Schutz vor einem Hänger in Godot beim Freigeben frischer Materialien (angelica_material_guard.gd)
+			if ResourceLoader.exists(MATERIAL_GUARD):
+				load(MATERIAL_GUARD).of.call_deferred(get_tree())
 			_add(Audio.new(), "Klang")
 			_add(ResourceMonitor.new(), "Ressourcenmonitor") # an / aus im Einstellungsfenster (Einstellung resmon)
 			_add(Net.new(), "Net")
