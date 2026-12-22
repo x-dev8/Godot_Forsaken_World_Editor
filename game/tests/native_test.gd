@@ -57,6 +57,9 @@ extends SceneTree
 # und Decal 100 mit 3D-Warp, Decal 101 auf dem Bildschirm, Ring und Blitze mit "Warp: 1" normal - nativ (element_info) und bei
 # den Knoten (Shader-Text, Zeichenrang); Warp-Shader ohne Nebel; die Textur normalmap\气连续03.dds (5 von 10 Mipmap-Stufen)
 # lädt, das fallende Wasser des Wolfsbrunnens ist mit strengen Texturen nativ.
+# Zaubern (attack_fx.gd launch / resolve, 2026-12-22): Naturwut und Segen des Lebens mit den Zeiten des Servers, nativ und als
+# Knoten-Szene - der Effekt am Ziel läuft je Zaubern nur einmal, die beiden Zahlen der Naturwut kommen mit ihren Blitzen, der Tod
+# des Ziels nicht vorher; ein abgebrochenes und ein wiederholtes Zaubern halten nichts zurück.
 # Aufrufe über ClassDB: fehlt die Erweiterung, meldet der Test das, statt am Klassennamen zu scheitern.
 # Ende: "NATIV-TEST OK" (Exit 0) oder "NATIV-TEST FEHLER" (Exit 1).
 # ====================================================
@@ -116,6 +119,14 @@ const PATH_RIBBON_GFX = ["人物/击中/封魔射击击中子效果.gfx", "人�
 const CURVE_GFX = ["人物/技能/刺客/刺客奇袭_第3次攻击击打出的效果.gfx", "人物/技能/战士/战士_拦截_刀锋.gfx",
 	"怪物/技能/毁灭战神_技能攻击4_刀光02.gfx", "怪物/技能/npc露西技能攻击1_刀光.gfx", "人物/技能/刺客/刺客_终结技_二段刀光火.gfx"]
 
+# Zaubern: Aktion -> Angriffspunkt (Menschen-ECM) und .att
+const AttackFx = preload("res://game/client/attack_fx.gd")
+# (Test_Schlag: ein Punkt bei 300 ms ohne Flug - der 2. Treffer kommt dort vor der Landung des ersten)
+const CAST_POINTS = {"Test_Schlag": [[300, "人物\\圣光祝福.att"]], "法师_雷鸣术": [[350, "人物\\法师_雷鸣术.att"]], "牧师_圣光祝福": [[200, "人物\\圣光祝福.att"]]}
+const WRATH_GFX = "人物\\击中\\雷鸣术_击中.gfx"
+const CAST_HITCH = 700 # ms: künstliches langes Bild im Zauber-Test
+const WRATH_BOLTS = [2087.5, 2487.5] # ms ab dem Start der GFX: Unter-GFX bei 2050 / 2450, ihre Blitze ab 75 ms mit Tempo 2
+
 var checks = 0
 var failures = 0
 
@@ -162,11 +173,97 @@ func _run() -> void:
 		_check_s3g2()
 		_check_s3g_ribbons()
 		_check_warp_original()
+		await _check_cast()
 	Sources.release()
 	Parser.release_decoder()
 	FwGfx.release()
 	print("NATIV-TEST %s (%d Prüfungen)" % ["OK" if failures == 0 else "FEHLER", checks])
 	quit(0 if failures == 0 else 1)
+
+# Zaubern mit den Zeiten des Servers (Naturwut: Treffer nach 2,0 und 2,5 s, Segen des Lebens nach 2,7 s) - beide Wege zugleich
+func _check_cast() -> void:
+	var runs = []
+	for kind in ["nativ", "Knoten"]:
+		var a = AttackFx.new()
+		root.add_child(a)
+		var err = a.setup(Sources.data_root())
+		if err != "" or (kind == "nativ" and not a.native(WRATH_GFX)):
+			print("NATIV-TEST: Hinweis  Zaubern (%s) übersprungen: %s" % [kind, err if err != "" else WRATH_GFX + " nicht nativ (Leiste EXPORT)"])
+			a.free()
+			continue
+		if kind == "Knoten" and a.fx != null:
+			a.fx.free()
+			a.fx = null
+		var figs = []
+		for i in 3: # Magier, Monster, Priester
+			var f = Node3D.new()
+			root.add_child(f)
+			f.position = Vector3(4.0 * i, 0.0, 0.0)
+			figs.append(f)
+		var model = Node3D.new()
+		model.set_meta("attack_points", CAST_POINTS)
+		figs[0].add_child(model)
+		a.prewarm(model, CAST_POINTS.keys())
+		runs.append({"kind": kind, "fx": a, "figs": figs, "model": model, "log": {}, "bound": []})
+	await process_frame
+	await process_frame
+	for r in runs:
+		_cast_run(r)
+	if runs.is_empty():
+		return
+	# mittendrin ein langes Bild (Godot kürzt seine Zeit, alle Effekte bleiben zurück): die Zahlen bleiben auf den Blitzen
+	create_timer(1.0).timeout.connect(OS.delay_msec.bind(CAST_HITCH))
+	await create_timer(3.6).timeout
+	for r in runs:
+		var a = r["fx"]
+		var l: Dictionary = r["log"]
+		var want = {"Zahl 1": 350.0 + WRATH_BOLTS[0], "Zahl 2": 350.0 + WRATH_BOLTS[1], "Tod": 350.0 + WRATH_BOLTS[1], "Segen": 2700.0}
+		var ok = r["bound"] == [true, true, true] and a.on_target_plays == 2
+		for k in want: # nie vor dem Einschlag, höchstens wenige Bilder danach
+			ok = ok and l.has(k) and float(l[k]) >= want[k] - 2.0 and float(l[k]) <= want[k] + 120.0
+		_check("Zaubern (%s): Treffer gebunden %s, Effekte am Ziel gespielt %d (2), Zeiten %s (erwartet %s), langes Bild: Effekte %d ms hinter der Wanduhr" % [
+			r["kind"], str(r["bound"]), a.on_target_plays, str(l), str(want), r.get("wall", 0)], ok and float(r.get("wall", 0)) > CAST_HITCH * 0.5)
+		# Abgebrochen vor dem Abschuss, zweimal begonnen: nichts bleibt offen, ein verspäteter Treffer findet keinen Abschuss
+		var f: Array = r["figs"]
+		var n0 = a.on_target_plays
+		a.launch(f[0], r["model"], "法师_雷鸣术", f[1], 798, 3000)
+		a.launch(f[0], r["model"], "法师_雷鸣术", f[1], 798, 3000)
+		var twice = a.pending(f[1])
+		a.stop_events(f[0])
+		var open = a.pending(f[1])
+		_check("Zaubern (%s) neu begonnen: %d ausstehend (1), abgebrochen: %d (0), danach gebunden %s" % [r["kind"], twice, open,
+			str(a.resolve(f[0], 798, f[1], Callable()))], twice == 1 and open == 0 and a.on_target_plays == n0
+			and not a.resolve(f[0], 798, f[1], Callable()))
+		# zweiter Treffer vor der Landung des ersten: seine Zahl sofort, der Tod erst nach der ersten
+		var order = []
+		a.launch(f[0], r["model"], "Test_Schlag", f[1], 1, 600)
+		a.resolve(f[0], 1, f[1], func(): order.append("1"), 1)
+		a.resolve(f[0], 1, f[1], func(): order.append("2"), 2)
+		a.after_impacts(f[1], func(): order.append("Tod"))
+		await create_timer(0.5).timeout
+		_check("Zaubern (%s), zwei Treffer vor der Landung: Reihenfolge %s, ausstehend %d" % [r["kind"], str(order), a.pending(f[1])],
+			order == ["2", "1", "Tod"] and a.pending(f[1]) == 0)
+		for x in f:
+			x.free()
+		if a.fx != null:
+			a.fx.release()
+		a.free()
+
+func _cast_run(r: Dictionary) -> void:
+	var a = r["fx"]
+	var f: Array = r["figs"]
+	var t0 = a.clock_ms
+	var t_wall = Time.get_ticks_msec()
+	var note = func(k):
+		r["log"][k] = roundf(a.clock_ms - t0) # Uhr der Effekte
+		r["wall"] = Time.get_ticks_msec() - t_wall - (a.clock_ms - t0) # so weit läuft sie der Wanduhr nach
+	a.launch(f[0], r["model"], "法师_雷鸣术", f[1], 798, 3000)
+	a.launch(f[2], r["model"], "牧师_圣光祝福", f[2], 168, 3000)
+	create_timer(2.0).timeout.connect(func(): r["bound"].append(a.resolve(f[0], 798, f[1], note.bind("Zahl 1"), 1)))
+	create_timer(2.5).timeout.connect(func():
+		r["bound"].append(a.resolve(f[0], 798, f[1], note.bind("Zahl 2"), 2))
+		a.after_impacts(f[1], note.bind("Tod")))
+	create_timer(2.7).timeout.connect(func(): r["bound"].append(a.resolve(f[2], 168, f[2], note.bind("Segen"), 1)))
 
 # N2: Übersetzer und Abspieler
 func _check_compiler() -> void:
