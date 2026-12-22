@@ -214,7 +214,7 @@ func _fly_over(m: String) -> void:
 			_check("Flug: Wechsel nach %s" % m, false)
 			return
 		w_old.ready_in_world = false
-		ls.change_world(r["data"]["enter"])
+		await ls.change_world(r["data"]["enter"])
 		if not await _until(func(): return ls.world != null and ls.world.get_instance_id() != old_id and ls.world.ready_in_world, 120.0):
 			_check("Flug: Welt %s geladen" % m, false)
 			return
@@ -311,7 +311,7 @@ func _world_changes(first_map: String, _first_ms: int) -> void:
 			w_old.ready_in_world = false
 			if w_old.player != null:
 				w_old.player.input_enabled = false
-			ls.change_world(r["data"]["enter"])
+			await ls.change_world(r["data"]["enter"])
 			ok = await _until(func(): return ls.world != null and ls.world.get_instance_id() != old_id and ls.world.ready_in_world, 120.0)
 		var ms = Time.get_ticks_msec() - t
 		_check("Weltwechsel %d nach %s (%d ms, Grenze %d ms)" % [n, m, ms, CHANGE_LIMIT_MS], ok and ms <= CHANGE_LIMIT_MS)

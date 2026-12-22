@@ -196,7 +196,7 @@ func _run(game: Node) -> void:
 	if w_old.player != null:
 		w_old.player.input_enabled = false
 	var added0 = census.added
-	ls.change_world(r["data"]["enter"])
+	await ls.change_world(r["data"]["enter"])
 	if not await _until(func(): return ls.world != null and ls.world.get_instance_id() != old_id and ls.world.ready_in_world, 240.0):
 		_end("Weltwechsel")
 		return
