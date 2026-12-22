@@ -82,10 +82,13 @@ Aufbau
   client/attack_fx.gd     Angriffs-Effekte: Angriffspunkte der Aktionen, Flug- und Treffer-GFX (.att), Wirkung
                           (Zahl, Leben) erst beim Einschlag; Fertigkeiten mit Zauberzeit starten ihren Angriff schon mit
                           der Aktion (launch, das Geschoss fliegt mit der Bewegung), der Treffer des Servers wird daran
-                          gebunden (resolve, Bug-Fahrplan B30); Flugarten wie A3DSkillGfxEvent: gerade, Parabel, eigene
+                          gebunden (resolve, Bug-Fahrplan B30; bis 2 s nach dem Zaubern - der Effekt läuft je Zaubern nur
+                          einmal, auch wenn der Treffer spät kommt); Flugarten wie A3DSkillGfxEvent: gerade, Parabel, eigene
                           Parabel (10, Sinus-Bogen, z.B. Normalangriff des Werwolf-Priesters), "auf dem Ziel" (7 folgt dem
                           Ziel, 13 bleibt stehen: das Flug-GFX steht für seine Flugzeit am Ziel, z.B. die Gewitterwolke der
-                          Naturwut); weitere Wirkungen derselben Fertigkeit (perform 2 ...) zeigen nur Zahl und Leben
+                          Naturwut); weitere Wirkungen derselben Fertigkeit (perform 2 ...) zeigen nur Zahl und Leben;
+                          stecken die Einschläge als spätere Unter-GFX in diesem Effekt (Naturwut: zwei Blitze), kommen
+                          Zahl, Leben und Tod des n-ten Treffers mit dem n-ten Einschlag (_strikes, Uhr clock_ms)
   client/item_data.gd     Gegenstände im Client: Name, Symbol (Atlanten iconlist_ivtr), Modell der Ausrüstung,
                           Tooltip
   client/quest_data.gd    Quests im Client: tasks.data der Sprache (Index), Quest-Dienste der NPCs,
@@ -147,7 +150,8 @@ Aufbau
                           Warp wie das Original: Bildschirm-Warp der 2D-Partikel (Treibwind) und des Decals 101, 3D-Warp
                           (Meditation, Decal 100 mit 0,5), Ring / Blitze mit "Warp: 1" normal - nativ und bei den Knoten,
                           Warp-Shader ohne Nebel, Warp-Textur mit kurzer Mipmap-Kette (fallendes Wasser in s31) nativ;
-                          ohne Server
+                          Zaubern (attack_fx.gd launch / resolve) nativ und mit Knoten: Naturwut und Segen des Lebens laufen
+                          nur einmal, Zahlen und Tod mit den Blitzen, auch nach einem 700-ms-Ruckler; ohne Server
   tests/native_compare.gd Bildvergleich Knoten-GFX <-> native Laufzeit (Performance-Fahrplan-3 N2), mit Fenster: 14 Decal-GFX
                           (dazu ein Zielring mit MatchSurface), 7 Partikel-GFX (C2a), 3 Warp-GFX vor einem Schachbrett und
                           2 Ring-GFX (G8a), 7 Band-GFX (110), 6 Gitter-GFX (210), 5 Kurven-Partikel-GFX (125, S3b; eine davon

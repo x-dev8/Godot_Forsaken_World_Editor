@@ -107,6 +107,10 @@ an editor plugin that reads the original game data, plus a playable client/serve
 **Skills**
 - Skills with several strikes take effect once per strike, like the original. Nature's Wrath now hits twice, half a
   second apart, out of its thunder cloud (mana and cooldown only once). Talents that count strikes count along.
+- The damage numbers of Nature's Wrath appear together with its lightning strikes (health bar and death included), also
+  after a stutter.
+- Skill effects that start with the cast no longer play a second time when the hit arrives late, e.g. the book of the
+  priest's Blessing of Life and the lightning of Nature's Wrath.
 - Auras recast their skill on every tick. The priest's Angel's Harmony now heals every 2 s for its 10 s and drains its
   mana per tick.
 - The check whether there is enough free memory for keeping all skill effects in video memory now uses the memory Linux
