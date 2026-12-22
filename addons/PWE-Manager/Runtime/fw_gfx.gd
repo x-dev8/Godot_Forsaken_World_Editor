@@ -74,7 +74,7 @@ void fragment() {
 """
 const COLOR_OUT = "\ttex_color *= vec4(COLOR.rgb * UV2.x, COLOR.a);\n\tALBEDO = tex_color.rgb;\n\tALPHA = tex_color.a;\n"
 
-# GPU-Partikel und -Gitter des Effekt-Managers (Performance-Fahrplan 4, G3 / G5): Marken {BLEND} {ZOFF} {WARP} {OUT} (GLSL nutzt
+# GPU-Partikel, -Gitter und -Bänder des Effekt-Managers (Performance-Fahrplan 4, G3 / G5): Marken {BLEND} {ZOFF} {WARP} {OUT} (GLSL nutzt
 # selbst %); {TL0} - {TL3}: Stärke des Warps (2D-Partikel auf dem Bildschirm, sonst Alpha), ohne Warp leer
 const PARTICLE_SHADER = """shader_type spatial;
 render_mode {BLEND}, depth_draw_opaque, cull_disabled, unshaded, skip_vertex_transform{ZOFF};
@@ -767,6 +767,59 @@ vec3 grid_vertex(int R, int P, int slot, vec2 corner, out vec4 color, out vec2 u
 	return xfp(em(R + 2), em(R + 3), em(R + 4), p);
 }
 
+float sstep(float e0, float e1, float x) {
+	float t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
+	return t * t * (3.0 - 2.0 * t);
+}
+
+// Band 110 (G5, gpu.rs ribbon_block / ribbon_row; Vergleichsrechnung ribbon.rs ribbon_quads): Ecke des Streifens slot, je
+// Segment des gezeigten Stücks drei; geschnitten wird nur am Kopf und am Schwanz
+vec3 ribbon_vertex(int R, int P, int slot, vec2 corner, out vec4 color, out vec2 uv) {
+	vec4 h = pg(P); // Dauer, SegLife, weiches Ende, UVExchg
+	vec4 sh = pg(P + 1); // Versatz, Texel je Querschnitt
+	vec4 r1 = em(R + 1);
+	vec4 win = em(R + 5); // von, bis, Schwanz, Kopf
+	vec4 uvm = em(R + 6);
+	vec4 e7 = em(R + 7);
+	int stride = int(sh.w);
+	int n = slot / 3 + int(corner.y + 0.5);
+	float y = (float(slot % 3) + 1.0 - corner.x) / 3.0;
+	float col_w = h.x / 97.0;
+	int i;
+	float w = 0.0;
+	float s;
+	if (n == 0 || n > int(e7.y)) {
+		s = n == 0 ? win.x : win.y;
+		float f = clamp(s / col_w, 0.0, 97.0);
+		i = min(int(floor(f)), 96);
+		w = f - float(i);
+	} else {
+		i = int(e7.x) + n - 1;
+		s = float(i) * col_w;
+	}
+	int A = P + 3 + i * stride;
+	vec3 p = mix(pg(A).xyz, pg(A + 1).xyz, y);
+	vec4 c = stride > 2 ? pg(A + 2) : pg(P + 2);
+	int tb = r1.z < 0.0 ? -1 : int(em(0).x) + int(r1.z);
+	int tn = int(r1.w);
+	vec4 t_rot;
+	vec3 t_off;
+	trail_at(tb, tn, win.w - float(i) * col_w, t_rot, t_off);
+	p = qrot(t_rot, p) + t_off;
+	if (w > 0.0) {
+		int B = A + stride;
+		vec3 q = mix(pg(B).xyz, pg(B + 1).xyz, y);
+		trail_at(tb, tn, win.w - float(i + 1) * col_w, t_rot, t_off);
+		p = mix(p, qrot(t_rot, q) + t_off, w);
+		if (stride > 2) c = mix(c, pg(B + 2), w);
+	}
+	float mask = sstep(win.z, win.z + h.z, s) * sstep(win.w, win.w - h.z, s);
+	color = vec4(max(c.rgb, vec3(0.0)), clamp(c.a * mask * r1.y, 0.0, 1.0));
+	uv = vec2(y, clamp((s - win.z) / h.y, 0.0, 1.0)) * uvm.xz + uvm.yw;
+	if (h.w > 0.5) uv = uv.yx;
+	return xfp(em(R + 2), em(R + 3), em(R + 4), p + sh.xyz);
+}
+
 void vertex() {
 	v_alive = 0.0;
 	v_dis_t = 0.0;
@@ -785,40 +838,141 @@ void vertex() {
 	int R = 1 + (fw_first + lo) * EROW;
 	vec4 r0 = em(R);
 	vec4 r1 = em(R + 1);
-	float slot = float(inst - int(r0.x));
+	int si = inst - int(r0.x);
 	int P = int(r0.y);
-	float pool = r0.z;
-	vec4 h2 = pg(P + 2);
-	float e_last = r1.z;
-	if (r0.w < -1.5) {
-		if (fw_rows > 0 && slot >= 0.0 && slot < pool) {
-			world = grid_vertex(R, P, int(slot), UV, v_color, v_uv);
+	bool used = fw_rows > 0 && si >= 0 && float(si) < r0.z;
+	bool band = r0.w < -3.5; // Bänder an Partikeln (ptrail.rs): Partikel-Element im Block des Bands
+	if (r0.w < -1.5 && !band) {
+		if (used) {
+			if (r0.w < -2.5) world = ribbon_vertex(R, P, si, UV, v_color, v_uv);
+			else world = grid_vertex(R, P, si, UV, v_color, v_uv);
 			v_dis_t = r1.x;{TL3}
 			v_alive = 1.0;
 		}
-	} else if (fw_rows > 0 && slot >= 0.0 && slot < pool && e_last >= slot) {
+	} else if (used) {
+		vec4 e5 = em(R + 5);
+		vec4 e6 = em(R + 6);
+		vec4 e7 = em(R + 7);
+		float slot = float(si);
+		float t_now = r1.y;
+		float e_last = r1.z;
+		int tb = r0.w < 0.0 ? -1 : int(em(0).x) + int(r0.w);
+		int tn = int(e7.w);
+		int RB = P;
+		vec4 rb0 = vec4(0.0);
+		float st = 1.0;
+		int piece = 0;
+		if (band) {
+			rb0 = pg(RB);
+			vec4 rb3 = pg(RB + 3);
+			P = int(rb0.x);
+			t_now = r1.x;
+			e_last = r1.y;
+			tb = e7.z < 0.0 ? -1 : int(em(0).x) + int(e7.z);
+			bool fine = tn > 1 || bit(rb0.y, 4);
+			st = fine ? rb3.x : rb3.z;
+			int per = max(int(fine ? rb3.y : rb3.w), 1);
+			slot = float(si / per);
+			piece = si % per;
+		}
+		vec4 h2 = pg(P + 2);
+		float pool = h2.x;
 		// + 0,5 / pool wie create_id_120.gd: die Grafikkarte teilt z.B. 3 / 3 zu 0,99999994 (Partikel im falschen Durchlauf)
 		float e_idx = slot + pool * floor((e_last - slot) / pool + 0.5 / pool);
 		float t_emit = (e_idx + 1.0) / h2.y;
-		float age = r1.y - t_emit;
-		if (age >= 0.0 && age < h2.z) {
+		float age = t_now - t_emit;
+		if (e_last >= slot && age >= 0.0 && age < h2.z) {
 			vec4 w0 = em(R + 2);
 			vec4 w1 = em(R + 3);
 			vec4 w2 = em(R + 4);
-			vec4 e5 = em(R + 5);
-			vec4 e6 = em(R + 6);
-			vec4 e7 = em(R + 7);
-			int tb = r0.w < 0.0 ? -1 : int(em(0).x) + int(r0.w);
-			int tn = int(e7.w);
+			vec4 h0 = pg(P);
+			float pf = h0.z;
+			// Emitter und Alter, für die der Partikel gerechnet wird: jetzt - bei einem Band das Alter seines Stücks
+			vec3 ep = e5.xyz; vec4 er = e6; float es = e5.w; float erad = e7.x; float ea = e7.y;
+			float at_age = age;
+			float back = 0.0;
+			bool draw = true;
+			if (band) {
+				// Stücke im festen Abstand st des Partikel-Alters von max(Alter - SegLife, 0) bis jetzt; Vierecke dahinter sind leer
+				float from = max(age - rb0.z, 0.0);
+				float k0 = floor(from / st) + 1.0;
+				if (k0 * st <= from + 0.0005) k0 += 1.0;
+				draw = age - from >= 0.0001 && (piece == 0 || (k0 + float(piece - 1)) * st < age - 0.0005);
+				int m = piece + int(UV.y + 0.5);
+				at_age = m == 0 ? from : (k0 + float(m - 1)) * st;
+				if (at_age >= age - 0.0005) at_age = age;
+				back = age - at_age;
+				if (draw && back > 0.0 && !bit(rb0.y, 8)) emitter_state(P, t_now - back, ep, er, es, erad, ea);
+				if (tn > 1 && bit(pf, 32) && !bit(pf, 1)) {
+					// Drag zieht zum Emitter von damals: seine Lage im Raum der GFX zur Emission
+					float ds = bit(pf, 2) || abs(es) < 0.000001 ? 1.0 : es;
+					vec4 q_e; vec3 o_e; vec4 q_b; vec3 o_b;
+					trail_at(tb, tn, age, q_e, o_e);
+					trail_at(tb, tn, back, q_b, o_b);
+					ep = qrot(vec4(-q_e.xyz, q_e.w), qrot(q_b, ep * ds) + o_b - o_e) / ds;
+				}
+			}
+			int tb1 = band ? -1 : tb;
+			int tn1 = band ? 0 : tn;
 			vec3 pos; vec3 mv; vec3 axx; vec3 axy; float size; float prad; vec4 col;
-			eval_particle(P, e_idx, age, t_emit, e5.xyz, e6, e5.w, e7.x, false, tb, tn, pos, mv, axx, axy, size, prad, col);
-			float alpha = col.a * e7.y;
-			if (alpha * 255.0 >= 5.0) {
-				vec4 h0 = pg(P);
+			eval_particle(P, e_idx, at_age, t_emit, ep, er, es, erad, false, tb1, tn1, pos, mv, axx, axy, size, prad, col);
+			float alpha = col.a * ea;
+			if (!band) draw = alpha * 255.0 >= 5.0;
+			// Flugrichtung: Weg der letzten 20 ms (3D-Partikel und Bänder mit Facing)
+			vec3 md = mv;
+			if (draw && bit(pf, 8) && (band || bit(pf, 4))) {
+				float age_prev = max(at_age - 0.02, 0.0);
+				float ea0 = ea;
+				// der Emitter vor 20 ms; mit BindEle (PA_BIND_ELE) und bei Bändern der von eben (peval.rs particle_quads, ptrail.rs)
+				if (!band && !bit(pf, 32768)) emitter_state(P, t_emit + age_prev, ep, er, es, erad, ea0);
+				vec3 o_pos; vec3 o_mv; vec3 o_x; vec3 o_y; float o_s; float o_r; vec4 o_c;
+				eval_particle(P, e_idx, age_prev, t_emit, ep, er, es, erad, true, tb1, tn1, o_pos, o_mv, o_x, o_y, o_s, o_r, o_c);
+				if (length(o_pos - pos) >= 0.000001) md = pos - o_pos;
+			}
+			if (draw && band) {
+				// ein Stück am Band eines Partikels: Ecke OrgPos1 (UV.x 1) oder OrgPos2
+				vec4 rb1 = pg(RB + 1);
+				vec4 rb2 = pg(RB + 2);
+				vec3 v = rb1.xyz + rb2.xyz * (UV.x > 0.5 ? -size : size);
+				vec3 bx; vec3 by; vec3 bz;
+				if (bit(pf, 8)) {
+					// Lage aus der Flugrichtung (manager.rs facing_basis): +Z entlang
+					bx = vec3(1.0, 0.0, 0.0);
+					by = vec3(0.0, 1.0, 0.0);
+					bz = vec3(0.0, 0.0, 1.0);
+					if (length(md) >= 0.000001) {
+						bz = normalize(md);
+						if (abs(bz.y) > 0.999) {
+							by = normalize(cross(bz, vec3(1.0, 0.0, 0.0)));
+							bx = cross(by, bz);
+						} else {
+							bx = normalize(cross(vec3(0.0, 1.0, 0.0), bz));
+							by = cross(bz, bx);
+						}
+					}
+					bx *= size * es;
+					by *= size * es;
+					bz *= size * es;
+				} else {
+					float bs = bit(pf, 1) ? size : size / r1.w;
+					float l = length(axx);
+					bz = l > 0.000001 ? cross(axx, axy) * (bs / l) : vec3(0.0);
+					bx = axx * bs;
+					by = axy * bs;
+				}
+				vec4 t_rot;
+				vec3 t_off;
+				trail_at(tb, tn, bit(pf, 1) ? back : age, t_rot, t_off);
+				world = xfp(w0, w1, w2, qrot(t_rot, pos + bx * v.x + by * v.y + bz * v.z) + t_off);
+				float portion = clamp((rb0.z - back) / rb0.z, 0.0, 1.0);
+				v_uv = vec2(UV.x > 0.5 ? rb1.w : rb2.w, (bit(rb0.y, 2) ? 1.0 - portion : portion) * rb0.w);
+				if (bit(rb0.y, 1)) v_uv = v_uv.yx;
+				v_color = vec4(col.rgb, clamp(alpha * r1.z, 0.0, 1.0) * portion * r1.z);{TL3}
+				v_alive = 1.0;
+			} else if (draw) {
 				vec4 h14 = pg(P + 14);
 				vec4 h15 = pg(P + 15);
 				vec4 h16 = pg(P + 16);
-				float pf = h0.z;
 				float g_scale = e7.z;
 				float w_co = 1.0 - 2.0 * h14.z;
 				float h_co = 1.0 - 2.0 * h14.w;
@@ -843,18 +997,10 @@ void vertex() {
 					cell = vec2(0.5 + 0.5 * cn.x, 0.5 - 0.5 * cn.y);
 				} else if (bit(pf, 8)) {
 					// 3D entlang der Flugrichtung, zur Kamera gedreht
-					float age_prev = max(age - 0.02, 0.0);
-					vec3 ep = e5.xyz; vec4 er = e6; float es = e5.w; float erad = e7.x; float ea;
-					// BindEle (PA_BIND_ELE): der Emitter vor 20 ms ist der jetzige (peval.rs particle_quads)
-					if (!bit(pf, 32768)) emitter_state(P, t_emit + age_prev, ep, er, es, erad, ea);
-					vec3 o_pos; vec3 o_mv; vec3 o_x; vec3 o_y; float o_s; float o_r; vec4 o_c;
-					eval_particle(P, e_idx, age_prev, t_emit, ep, er, es, erad, true, tb, tn, o_pos, o_mv, o_x, o_y, o_s, o_r, o_c);
-					vec3 md = o_pos - pos;
-					if (length(md) < 0.000001) md = -mv;
 					float fw = (ns1 ? h14.x : h14.x * size) * e5.w * g_scale;
 					float fh = (ns2 ? h14.y : h14.y * size) * e5.w * g_scale;
 					vec3 c = xfp(w0, w1, w2, pos);
-					vec3 md_w = nrm(xfd(w0, w1, w2, md));
+					vec3 md_w = nrm(xfd(w0, w1, w2, -md));
 					vec3 up = cross(c - cam_pos, md_w);
 					up = length(up) > 0.000001 ? normalize(up) : cam_up;
 					world = c + md_w * fw * (cn.x + w_co) + up * fh * (cn.y + h_co);
@@ -1050,7 +1196,7 @@ static func _dress(player: Node3D, key: String, textures: Callable) -> Node3D:
 # Material über alle GFX (C3: der Manager zeichnet je Material ein Bündel). Eine Textur, die es in den Spieldaten nicht gibt
 # (49 Dateien, 132 GFX), hält nichts auf: das Original zeichnet dann weiß mal Farbe (A3DGFXRenderSlotMan::RegisterSlot PS_NO_TEX,
 # m_pNoTex) wie die Knoten. strict: lädt eine vorhandene nicht, [] (der Manager spielt die GFX dann nicht)
-# gpu_particles (G3 / G5, Effekt-Manager): Partikel (120 - 125) und Gitter (element_info "gpu") bekommen den GPU-Shader
+# gpu_particles (G3 / G5, Effekt-Manager): Partikel (120 - 125), Gitter und Bänder (element_info "gpu") bekommen den GPU-Shader
 # (PARTICLE_SHADER)
 static func element_materials(infos: Array, textures: Callable = Callable(), strict: bool = false,
 		gpu_particles: bool = false) -> Array:

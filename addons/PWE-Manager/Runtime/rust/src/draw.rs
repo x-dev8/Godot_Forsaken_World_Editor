@@ -58,6 +58,15 @@ pub fn own_ribbon_quads(r: &Ribbon, active: f32, global_loop: f32, g_scale: f32,
     }
 }
 
+// Rechnet der Effekt-Manager das Band in seinem Partikel-Shader (G5)? 180 und 220 bleiben auf dem Prozessor (je < 40 GFX)
+pub fn ribbon_on_gpu(p: &Program, r: &Ribbon) -> bool {
+    if r.rflags & RB_DUMMY != 0 {
+        p.particles.get(r.emitter as usize).map(crate::ptrail::on_gpu).unwrap_or(false)
+    } else {
+        crate::ribbon::on_gpu(r)
+    }
+}
+
 // Länge der Lage-Geschichte für ein Band mit Bind 0 in s: SegLife, beim Blitz-Schweif dazu die Kette vor dem ältesten Punkt
 pub fn ribbon_history_s(r: &Ribbon) -> f32 {
     let chain = if r.rflags & RB_LTN != 0 { crate::ltrail::CHAIN as f32 * crate::ltrail::TICK_MS } else { 0.0 };

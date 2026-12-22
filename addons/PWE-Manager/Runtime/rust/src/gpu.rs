@@ -16,6 +16,10 @@
 //       Ort und Farbe, bei einer Grid-Animation je Schlüssel), Zeile grid_row; ein Platz ist ein Feld des Gitters. Erkennung:
 //       Texel 0.w = GRID_MARK. Albtraum-Essenz (噩梦精华.gfx: je Monster ~50 Kopien einer Unter-GFX mit 5 Gittern zu 25 Feldern)
 //       kostete auf dem Prozessor 0,4 ms je Monster und Bild.
+//   Bänder 110 (G5) ebenso: Block ribbon_block (alle Querschnitte), Zeile ribbon_row (RIBBON_MARK), ein Platz ist ein Streifen
+//       eines Segments im gezeigten Stück. Bänder an Partikeln (ptrail.rs): Block trail_block mit Verweis auf den Block des
+//       Partikel-Elements, Zeile trail_row (TRAIL_MARK), ein Platz ist ein Stück am Band eines Partikels - seine Bahn rechnet
+//       eval_particle des Shaders. 神族水之乐章地面风.gfx kostete auf dem Prozessor 3,1 ms je Bild.
 // Prozessor je Bild: eine Zeile je Emitter statt je Partikel - unabhängig von der Pool-Größe.
 
 use godot::classes::image::Format as ImgFormat;
@@ -32,6 +36,8 @@ pub const P_HEAD: usize = 19; // Kopf eines Programm-Blocks (17: Affectors, Prob
 pub const P_CTRL: usize = 10; // je CtrlMethod / Affector
 pub const P_ORBIT: usize = 4; // je Bahn
 pub const GRID_MARK: f32 = -2.0; // Zeile eines Gitters (Texel 0.w; Partikel: Versatz der Lage-Geschichte oder -1)
+pub const RIBBON_MARK: f32 = -3.0; // Zeile eines Bands 110
+pub const TRAIL_MARK: f32 = -4.0; // Zeile der Bänder an den Partikeln eines Elements
 const MIN_INSTANCES: usize = 256;
 
 type T4 = [f32; 4];
@@ -97,6 +103,103 @@ pub fn grid_sphere(g: &Grid) -> (Vector3, f32) {
         hi = hi.coord_max(v);
     }
     ((lo + hi) * 0.5, (hi - lo).length() * 0.5)
+}
+
+// Kugel um Punkte (Mitte, Radius)
+fn sphere(points: impl Iterator<Item = [f32; 3]>) -> (Vector3, f32) {
+    let (mut lo, mut hi) = (Vector3::splat(f32::MAX), Vector3::splat(f32::MIN));
+    for p in points {
+        let v = Vector3::new(p[0], p[1], p[2]);
+        lo = lo.coord_min(v);
+        hi = hi.coord_max(v);
+    }
+    if lo.x > hi.x {
+        return (Vector3::ZERO, 0.0);
+    }
+    ((lo + hi) * 0.5, (hi - lo).length() * 0.5)
+}
+
+// G5: Block eines Bands 110 und die Kugel um alle Querschnitte: (Dauer s, SegLife s, weiches Ende s, 1 = UVExchg),
+// (Versatz shift, Texel je Querschnitt), Farbe, dann je Querschnitt (Ecke unten, 0), (Ecke oben, 0), bei wechselnder Farbe auch
+// (Farbe). None: es zeichnet nie etwas
+pub fn ribbon_block(r: &Ribbon, global_loop: f32) -> Option<(Vec<T4>, Vector3, f32)> {
+    let secs = crate::ribbon::sections(r, global_loop);
+    let first = secs.first()?.1;
+    let plain = secs.iter().all(|s| s.1 == first);
+    let seg = (r.seg_life / 1000.0).max(0.001);
+    let stride = if plain { 2 } else { 3 };
+    let mut o: Vec<T4> = Vec::with_capacity(3 + secs.len() * stride);
+    o.push([crate::ribbon::duration(r), seg, (r.fade_len * seg).max(0.001), if r.has(EL_UV_EXCHG) { 1.0 } else { 0.0 }]);
+    o.push([r.shift[0], r.shift[1], r.shift[2], stride as f32]);
+    o.push(first);
+    for ([a, b], c) in &secs {
+        o.push([a[0], a[1], a[2], 0.0]);
+        o.push([b[0], b[1], b[2], 0.0]);
+        if !plain {
+            o.push(*c);
+        }
+    }
+    let (c, rad) = sphere(secs.iter().flat_map(|s| s.0));
+    Some((o, c, rad + 0.05))
+}
+
+// G5: Zeile eines Bands: 0 (erster Platz, Versatz des Blocks, Vierecke, RIBBON_MARK), 1 (Elementzeit ms, Alpha der GFX,
+// Versatz und Proben der Lage-Geschichte), 2 - 4 Lage in der Welt, 5 (gezeigtes Stück von / bis, Schwanz, Kopf in s),
+// 6 Bildkoordinaten (u * x + y, v * z + w), 7 (erster Querschnitt im Stück, wie viele, 0, 0)
+pub fn ribbon_row(w: &crate::ribbon::Window, uv: T4, slots: usize, quads: usize, off: i32, gfx_alpha: f32, trail: (f32, f32),
+                  world: &Transform3D) -> [T4; EMIT_ROW] {
+    let r = world.basis.rows;
+    let o = world.origin;
+    [
+        [slots as f32, off as f32, quads as f32, RIBBON_MARK],
+        [w.t_el, gfx_alpha, trail.0, trail.1],
+        [r[0].x, r[0].y, r[0].z, o.x],
+        [r[1].x, r[1].y, r[1].z, o.y],
+        [r[2].x, r[2].y, r[2].z, o.z],
+        [w.lo, w.hi, w.tail, w.head],
+        uv,
+        [w.first as f32, w.inner as f32, 0.0, 0.0],
+    ]
+}
+
+// G5: Block der Bänder an Partikeln (ptrail.rs): 0 (Versatz des Partikel-Blocks, Schalter: 1 UVExchg / 2 V rückwärts / 4 immer
+// fein / 8 Emitter steht, SegLife s, Bildhöhe), 1 (Mitte, U an OrgPos1), 2 (halbe Breite, U an OrgPos2), 3 (Abstand der Stücke
+// fein, Stücke je Partikel fein, Abstand grob, Stücke grob)
+pub fn trail_block(rb: &Ribbon, p: &Particle, prog_off: i32) -> Vec<T4> {
+    use crate::ptrail::{bends, fixed, pieces, step};
+    let (cols, rows) = (rb.tex_col.max(1.0), rb.tex_row.max(1.0));
+    let (tw, th) = if rb.has(EL_TILE) { (cols, rows) } else { (1.0 / cols, 1.0 / rows) };
+    let (us, ue) = if rb.has(EL_U_REV) { (tw, 0.0) } else { (0.0, tw) };
+    let flags = if rb.has(EL_UV_EXCHG) { 1.0 } else { 0.0 } + if rb.has(EL_V_REV) { 2.0 } else { 0.0 }
+        + if bends(p) { 4.0 } else { 0.0 } + if fixed(p) { 8.0 } else { 0.0 };
+    let mid = |k: usize| (rb.org1[k] + rb.org2[k]) * 0.5;
+    let half = |k: usize| (rb.org2[k] - rb.org1[k]) * 0.5;
+    vec![
+        [prog_off as f32, flags, (rb.seg_life * 0.001).max(0.001), th],
+        [mid(0), mid(1), mid(2), us],
+        [half(0), half(1), half(2), ue],
+        [step(rb, p, true), pieces(rb, p, true) as f32, step(rb, p, false), pieces(rb, p, false) as f32],
+    ]
+}
+
+// G5: Zeile der Bänder an Partikeln: 0 (erster Platz, Versatz des Blocks, Vierecke, TRAIL_MARK), 1 (Zeit seit StartTime s, letzte
+// Emission, Alpha der GFX, Maßstab der GFX), 2 - 4 Lage in der Welt, 5 (Emitter jetzt: Ort, Scale), 6 Drehung, 7 (Rad_2D, Alpha,
+// Versatz und Proben der Lage-Geschichte)
+#[allow(clippy::too_many_arguments)]
+pub fn trail_row(t_now: f32, emitted: f32, en: &crate::peval::Emitter, slots: usize, quads: usize, off: i32, gfx_alpha: f32,
+                 g_scale: f32, trail: (f32, f32), world: &Transform3D) -> [T4; EMIT_ROW] {
+    let r = world.basis.rows;
+    let o = world.origin;
+    [
+        [slots as f32, off as f32, quads as f32, TRAIL_MARK],
+        [t_now, emitted - 1.0, gfx_alpha, if g_scale.abs() > 0.000001 { g_scale } else { 1.0 }],
+        [r[0].x, r[0].y, r[0].z, o.x],
+        [r[1].x, r[1].y, r[1].z, o.y],
+        [r[2].x, r[2].y, r[2].z, o.z],
+        [en.pos[0], en.pos[1], en.pos[2], en.scale],
+        en.rot,
+        [en.rad, en.alpha, trail.0, trail.1],
+    ]
 }
 
 // G1: Block eines Partikel-Elements (Aufbau muss PARTICLE_SHADER in fw_gfx.gd entsprechen)

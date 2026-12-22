@@ -11,6 +11,8 @@
 //   - Alpha: Partikel * Keypoint * GFX, mal Rest der SegLife, mal GFX noch einmal (FillVertexBuffer); V läuft mit dem Rest
 //     der SegLife (Kopf 1), U über die Breite. Dummys ticken nicht: Bildfolge / Kacheln stehen auf dem ersten Feld.
 // Die Knoten-GFX (gfx_dummy_particles.gd) zeichnen hier eingefrorene Kopien ohne Ausdehnung, also nichts.
+// Der Effekt-Manager lässt sie seinen Partikel-Shader rechnen (on_gpu, gpu.rs trail_block / trail_row; fw_gfx.gd PARTICLE_SHADER):
+// die Bahn des Partikels kennt der schon. trail_quads bleibt für den Abspieler, BindEle am Emitter und als Vergleichsrechnung.
 // Stücke liegen im festen Abstand des Partikel-Alters (nicht der Bilder): das Band schwimmt nicht, wenn es weiterwächst.
 
 use godot::prelude::Vector3;
@@ -51,7 +53,7 @@ fn qinv(q: Q) -> Q {
 }
 
 // Abstand der Stücke (s): krumm = fein
-fn step(rb: &Ribbon, p: &Particle, fine: bool) -> f32 {
+pub fn step(rb: &Ribbon, p: &Particle, fine: bool) -> f32 {
     let len = (rb.seg_life * 0.001).max(0.001).min(p.ttl.max(0.001));
     if fine {
         STEP_FINE.max(len / MAX_FINE)
@@ -61,22 +63,32 @@ fn step(rb: &Ribbon, p: &Particle, fine: bool) -> f32 {
 }
 
 // Kräfte, die den Partikel oder seinen Emitter von der Geraden abbringen
-fn bends(p: &Particle) -> bool {
+pub fn bends(p: &Particle) -> bool {
     p.affectors.iter().any(|c| matches!(c.ty, 102 | 103 | 104))
         || (p.pa(PA_BIND) && !fixed(p))
         || (p.pa(PA_DRAG) && !p.pa(PA_BIND))
 }
 
 // Emitter steht still (nichts an den Keypoints ändert ihn)
-fn fixed(p: &Particle) -> bool {
+pub fn fixed(p: &Particle) -> bool {
     p.ctrls.is_empty() && p.orbits.is_empty() && p.path.is_empty() && p.bind.is_none()
 }
 
 // Höchstens so viele Vierecke je Instanz (Platz im Bündel)
 pub fn max_quads(rb: &Ribbon, p: &Particle) -> usize {
-    let len = (rb.seg_life * 0.001).max(0.001).min(p.ttl.max(0.001));
     // eine bewegte GFX mit Lage-Geschichte rechnet fein
-    p.pool as usize * ((len / step(rb, p, true)).ceil() as usize + 1)
+    p.pool as usize * pieces(rb, p, true)
+}
+
+// Höchstens so viele Vierecke je Partikel
+pub fn pieces(rb: &Ribbon, p: &Particle, fine: bool) -> usize {
+    let len = (rb.seg_life * 0.001).max(0.001).min(p.ttl.max(0.001));
+    (len / step(rb, p, fine)).ceil() as usize + 1
+}
+
+// Über die Grafikkarte? Nicht mit BindEle am Emitter: dessen Lage zu früheren Zeiten kennt der Shader nicht
+pub fn on_gpu(p: &Particle) -> bool {
+    p.bind.is_none()
 }
 
 // Vierecke aller Bänder zur GFX-Zeit active (ms) im Raum der GFX (Farbe je Ecke); g_scale = Maßstab der GFX in der Welt,

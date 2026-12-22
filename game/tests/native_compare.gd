@@ -241,6 +241,22 @@ const ART_COPY_LIST = [
 	"怪物/击中/冰封击中.gfx", # Modelle (Eis) an Partikeln
 	"人物/技能/人类男火把动作.gfx", # ECModel 230: Fackel; ihre Flammen (CoGfx) laufen auf eigener Uhr (Aktion und Ereignisse: native_test.gd)
 ]
+# Bänder 110 im Shader des Effekt-Managers (G5) gegen dieselbe Rechnung auf dem Prozessor (zweiter Manager ohne gpu_particles), ohne
+# die Knoten: [GFX, bewegt (die GFX fährt dabei und dreht sich: Bind 0 bleibt in der Welt zurück), Bildausschnitt 0 .. 1 der Hülle]
+const RIBBON_LIST = [
+	["人物/技能/诗人/神族水之乐章地面风.gfx", false], # Bänder an Partikeln (auf dem Prozessor 3,1 ms je Bild)
+	["人物/技能/诗人/水之乐章地面风.gfx", true],
+	["人物/武器效果/火枪07-03_轨迹旋转子效果.gfx", false],
+	["人物/技能/狼人/狼人_残影子效果.gfx", true], # an Kurven-Partikeln
+	["人物/技能/牧师/天堂之光_轨迹a.gfx", false, 0.06], # 13 Bänder, 19 Container
+	["怪物/怪物身上效果/法师技能导师骷髅.gfx", true], # 12 Bänder
+	["怪物/怪物身上效果/npc威尼斯卫兵刀光1.gfx", true], # Klingen-Spur (Bind 0)
+	["人物/武器效果/怪物_人类女战士巨剑怪物_03_光.gfx", true], # Pfad 110, Farbe 105, Kacheln
+	["人物/技能/诗人/诗人_光痕幻想曲地面子效果2.gfx", false], # Bahn 102, Tausch
+	["策划联入/眩晕.gfx", false], # Bänder an Decals (BindEle)
+	["人物/技能/法师/冥想_手效果.gfx", true], # Warp-Band
+	["怪物/击中/噩梦击中子.gfx", false], # Bänder auf Pfaden
+]
 # Einträge der GFX_LIST, die mit Absicht anders laufen als die Knoten (wie das Original): Abspieler gegen Manager, die Knoten
 # nur zur Auskunft - Band auf einem Pfad (S3g); Warp-Band (S3j) nur im gezeigten Stück, die Knoten zeichnen das ganze Netz
 # deckend und überdecken dort das andere Band
@@ -375,6 +391,10 @@ func _run() -> void:
 			await _compare(base + j, it[0], true, it[1])
 		else:
 			await _compare_container(base + j, ART_COPY_LIST[k - ART_MODEL_LIST.size() - ART_INFO_LIST.size()], "Modell", true)
+	base += ART_LIST.size() + ART_MODEL_LIST.size() + ART_INFO_LIST.size() + ART_COPY_LIST.size()
+	for j in RIBBON_LIST.size():
+		if not _skip(base + j):
+			await _compare_ribbons(base + j, RIBBON_LIST[j][0], RIBBON_LIST[j][1], RIBBON_LIST[j][2] if RIBBON_LIST[j].size() > 2 else 0.35)
 	if bench:
 		await _bench(GFX_LIST[BENCH_GFX])
 	await _finish()
@@ -581,16 +601,7 @@ func _compare(idx: int, path: String, bound := false, why := "BindEle wie das Or
 # Container: Knoten (wie der Importer: oberste GFX nicht in der Verschachtelung) gegen den Manager
 # info: die Knoten zeigen dort mit Absicht etwas anderes - nur prüfen, dass der Manager etwas zeigt
 func _compare_container(idx: int, path: String, what := "Container", info := false) -> void:
-	var texts = {}
-	var todo = [path]
-	while not todo.is_empty():
-		var p = str(todo.pop_back())
-		var key = p.replace("\\", "/").to_lower()
-		if texts.has(key) or Sources.gfx_file(p) == "":
-			continue
-		texts[key] = GfxPacks.new().with_data("\n".join(Parser._decoder().read_lines(Sources.gfx_file(p))), Sources.gfx_file(p), Sources.importer())
-		todo.append_array(Array(ClassDB.class_call_static("FwGfxRuntime", "compile_gfx", texts[key])["subs"]))
-	var built: Dictionary = ClassDB.class_call_static("FwGfxRuntime", "build_pack", texts)
+	var built = _pack_of(path)
 	var node = _build_node_file(Sources.gfx_file(path))
 	var mgr: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
 	mgr.add_pack(FwGfx.open_pack(built["data"]))
@@ -696,6 +707,96 @@ func _compare_container(idx: int, path: String, what := "Container", info := fal
 	ref.queue_free()
 	if light != null:
 		light.queue_free()
+	await _frames(1)
+
+# Paket aus einer GFX und allen ihren Unter-GFX
+func _pack_of(path: String) -> Dictionary:
+	var texts = {}
+	var todo = [path]
+	while not todo.is_empty():
+		var p = str(todo.pop_back())
+		var key = p.replace("\\", "/").to_lower()
+		if texts.has(key) or Sources.gfx_file(p) == "":
+			continue
+		texts[key] = GfxPacks.new().with_data("\n".join(Parser._decoder().read_lines(Sources.gfx_file(p))), Sources.gfx_file(p), Sources.importer())
+		todo.append_array(Array(ClassDB.class_call_static("FwGfxRuntime", "compile_gfx", texts[key])["subs"]))
+	return ClassDB.class_call_static("FwGfxRuntime", "build_pack", texts)
+
+# G5: Bänder im Shader = Bänder auf dem Prozessor, Bild für Bild; moving: die GFX fährt und dreht sich (Lage-Geschichte)
+func _compare_ribbons(idx: int, path: String, moving: bool, zoom: float) -> void:
+	var built = _pack_of(path)
+	var key = path.to_lower()
+	var mgrs = []
+	var hs = []
+	for gpu in [true, false]:
+		var m: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
+		m.gpu_particles = gpu
+		m.add_pack(FwGfx.open_pack(built["data"]))
+		root.add_child(m)
+		m.set_process(false)
+		if not FwGfx.prepare(m, key):
+			_check("%d %s: vorbereitet" % [idx, path], false)
+			m.queue_free()
+			for x in mgrs:
+				x.queue_free()
+			return
+		mgrs.append(m)
+		hs.append(m.play(key, Transform3D.IDENTITY))
+	var length = maxf(1000.0, float(mgrs[0].loop_length_ms(key)) * float(mgrs[0].file_speed(key)))
+	var place = func(t: float) -> Transform3D:
+		if not moving:
+			return Transform3D.IDENTITY
+		return Transform3D(Basis(Vector3.UP, t * 0.0015), Vector3(sin(t * 0.002) * 1.5, 0.0, t * 0.0005))
+	cam.position = Vector3(0.0, 2.0, 30.0)
+	cam.look_at(Vector3.ZERO)
+	var steps = int(ceil(length / 33.3))
+	var spheres = []
+	for s in steps + 1:
+		for k in 2:
+			mgrs[k].place(hs[k], place.call(s * 33.3))
+			mgrs[k].set_time(hs[k], s * 33.3)
+			mgrs[k].advance(0.0)
+		if s % 4 == 0:
+			_collect_spheres(mgrs[1], hs[1], spheres)
+	var box = AABB()
+	for k in spheres.size():
+		var b = AABB(spheres[k][0] - Vector3.ONE * spheres[k][1], Vector3.ONE * spheres[k][1] * 2.0)
+		box = b if k == 0 else box.merge(b)
+	# näher als die volle Hülle: die Kugeln sind großzügig
+	cam.position = box.get_center() + Vector3(0.0, 0.35, 1.0).normalized() * maxf(0.5, box.size.length() * zoom) / tan(deg_to_rad(cam.fov * 0.5))
+	cam.look_at(box.get_center())
+	var shots_at = {}
+	for f in FRACTIONS:
+		shots_at[int(steps * f)] = true
+	var worst = 0.0
+	var pixels = 0
+	var usec = [0, 0]
+	for s in steps + 1:
+		for k in 2:
+			mgrs[k].place(hs[k], place.call(s * 33.3))
+			mgrs[k].set_time(hs[k], s * 33.3)
+			mgrs[k].set_alpha(hs[k], 1.0)
+			mgrs[k].advance(0.0)
+			usec[k] += int(mgrs[k].last_update_usec())
+		if not shots_at.has(s):
+			continue
+		var imgs = []
+		for k in 2:
+			mgrs[k].set_alpha(hs[k], 1.0)
+			mgrs[1 - k].set_alpha(hs[1 - k], 0.0)
+			mgrs[0].advance(0.0)
+			mgrs[1].advance(0.0)
+			imgs.append(await _shot())
+			if shots != "":
+				imgs[k].save_png(shots.path_join("%s_%02d_%03d_%s.png" % [tag, idx, s, ["karte", "prozessor"][k]]))
+		var d: PackedFloat64Array = ClassDB.class_call_static("FwGfxRuntime", "image_diff", imgs[1].get_data(), imgs[0].get_data(), FLOOR, BIG)
+		worst = maxf(worst, d[0])
+		pixels += int(d[3])
+	_check("%d %s%s: Bänder Grafikkarte = Prozessor, Abweichung Mittel bis %.3f, Effekt-Pixel %d, Prozessor-Zeit je Bild %.0f statt %.0f µs" % [
+		idx, path, ", bewegt" if moving else "", worst, pixels, float(usec[0]) / (steps + 1), float(usec[1]) / (steps + 1)],
+		worst <= GPU_MAX_MEAN and pixels > 0)
+	for m in mgrs:
+		m.queue_free()
 	await _frames(1)
 
 func _rebuild_models(n: Node) -> void:
