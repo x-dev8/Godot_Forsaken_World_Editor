@@ -212,6 +212,7 @@ func _run(game: Node) -> void:
 	_gfx_refresh(w)
 	_shader_pool(w)
 	await _fog_and_sight(w)
+	await _fps_limit(w)
 	await _light(w)
 	await _settings_and_music(w)
 	await _ui_settings(w)
@@ -1697,6 +1698,47 @@ func _in_gfx(node: Node, stop: Node) -> bool:
 		p = p.get_parent()
 	return false
 
+# Regler FPS-Limit unter V-Sync (60 / 120 / 144 / Aus): wirkt sofort, Verwerfen stellt zurück, Übernehmen speichert
+func _fps_limit(w) -> void:
+	var h = w.hud
+	var windowed = DisplayServer.get_name() != "headless"
+	var before = Engine.max_fps
+	h.open_settings()
+	await _frames(1)
+	var d = h.dlg(h.SETTINGS)
+	var sl = d.item("Slider_FpsLimit") if d != null else null
+	if sl == null:
+		_check("Regler FPS-Limit im Einstellungsfenster", false)
+		return
+	var seen = []
+	for i in Settings.FPS_LIMITS.size():
+		sl.value = i
+		await _frames(1)
+		seen.append([h.settings_values()["fps_limit"], Engine.max_fps, d.item("Lab_FpsLimitValue").text])
+	sl.value = 0
+	await _frames(1)
+	_press(d, "Btn_Exit")
+	await _frames(2)
+	var back = [Engine.max_fps, Settings.new("client").value("fps_limit")]
+	h.open_settings()
+	await _frames(1)
+	sl.value = Settings.FPS_LIMITS.find(120)
+	await _frames(1)
+	_press(d, "Btn_Apply")
+	await _frames(2)
+	var saved = [Engine.max_fps, Settings.new("client").value("fps_limit")]
+	sl.value = Settings.FPS_LIMITS.find(0)
+	await _frames(1)
+	_press(d, "Btn_Apply")
+	await _frames(2)
+	h.close_settings(false)
+	await _frames(1)
+	var want = Settings.FPS_LIMITS.map(func(f): return [f, (f if f > 0 else before) if windowed else before, str(f) if f > 0 else h.texts()["off"]])
+	_check("Regler FPS-Limit: Stufen [Wert, Obergrenze, Anzeige] %s; Verwerfen -> Obergrenze %d, gespeichert %s; Übernehmen mit 120 -> %d, gespeichert %s; danach wieder Aus %s" % [
+		str(seen), back[0], str(back[1]), saved[0], str(saved[1]), str(Settings.new("client").value("fps_limit"))],
+		seen == want and back == [before, 0] and saved == [120 if windowed else before, 120]
+		and Settings.new("client").value("fps_limit") == 0 and Engine.max_fps == before)
+
 # (Faktor 0,8): Tiefennebel 40 - 160 m, Hintergrund = Nebelfarbe, Kamera 1.000 m, Gebäude und Effekte / Modelle bis 120 + 64 m;
 # der Regler Sichtweite auf 4 wirkt sofort (Nebel 50 - 200 m, Weiten 160 + 64 m), Verwerfen stellt Stufe 3 wieder her
 func _fog_and_sight(w) -> void:
@@ -1770,6 +1812,13 @@ func _fog_and_sight(w) -> void:
 	await _until(func(): return ResourceMonitor.text().contains("Draw-Calls"), 3.0)
 	var det_text = ResourceMonitor.text()
 	var det_saved = Settings.new("client").value("resmon_detail")
+	# Diagramm der Bildzeiten: ein künstlicher Hänger von 180 ms ist ein Ausreißer mit Aufteilung
+	await _frames(20)
+	OS.delay_msec(180)
+	await _frames(4)
+	var graph = ResourceMonitor.graph()
+	var gr_big: Array = graph.biggest() if graph != null else []
+	var gr_text = graph.summary(Time.get_ticks_usec()) if graph != null else ""
 	await _shot("7a_monitor_detail")
 	ResourceMonitor.instance._input(f11)
 	await _until(func(): return not ResourceMonitor.text().contains("Draw-Calls"), 3.0)
@@ -1778,6 +1827,10 @@ func _fog_and_sight(w) -> void:
 		det_text.replace("\n", " | "), str(det_off)], det_saved == true and det_text.split("\n").size() == 6 and det_text.contains("längstes")
 		and det_text.contains("Takt") and det_text.contains("Draw-Calls") and det_text.contains("Texturen")
 		and det_text.contains("Animationen") and det_text.contains("mit Skript") and det_text.contains("Skripte:") and det_off)
+	_check("F11-Diagramm: Hänger 180 ms -> größter Ausreißer %.0f ms, Zeile '%s'; nach F11 weg %s" % [
+		float(gr_big[1]) if gr_big.size() > 1 else 0.0, gr_text, str(ResourceMonitor.graph() == null)],
+		graph != null and gr_big.size() > 1 and float(gr_big[1]) >= 175.0 and gr_text.contains("Ausreißer") and gr_text.contains("Takt")
+		and ResourceMonitor.graph() == null)
 	# Knoten- und Skript-Zähler (Performance-Fahrplan 4 A1): drei Knoten mit einem Skript ohne Datei, zwei davon takten;
 	# Hauptthread-Aufteilung misst Bilder
 	var cen = NodeCensus.new()
