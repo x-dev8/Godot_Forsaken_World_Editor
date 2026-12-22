@@ -3,17 +3,21 @@
 //   unterer Radius = Radius + Height/2 * tan(Pitch), oberer = Radius - Height/2 * tan(Pitch) (tan auf ±Radius / (Height/2)
 //   begrenzt), Y von -Height/2 bis +Height/2 (OrgAtCenter) bzw. 0 bis Height; Welt = Scale(RadScale, HeiScale, RadScale),
 //   gedreht um Keypoint-Richtung * Rad_2D um Y, plus Keypoint-Position. Textur: U einmal um den Ring, V oben 0 / unten 1.
+// Paraboloid 190 (S3i, RI_PARABOLOID, wie create_id_190.gd): n Ringe zu 24 Feldern, Ring i bei z = i * Höhe / n mit Radius
+// sqrt(Coeff * z), Rad_2D um Z; Textur radial von oben (Mitte = Bildmitte).
 // Je Segment ein Viereck im Raum der GFX; die Diagonale wie im Netz der Knoten (unten i+1 - oben i), damit die Textur auf
 // den Trapezen eines Kegels genauso verzerrt.
 
 use crate::eval::Quad;
 use crate::kpeval;
-use crate::program::{Ring, EL_ENDLESS, EL_TILE, RI_NO_HEI_SCALE, RI_NO_RAD_SCALE, RI_ORG_CENTER};
+use crate::program::{Ring, EL_ENDLESS, EL_TILE, PARABOLOID_SEGS, RI_NO_HEI_SCALE, RI_NO_RAD_SCALE, RI_ORG_CENTER, RI_PARABOLOID};
 
 pub const DEFAULT_SECTS: u32 = 36; // _default_sects in A3DGFXRing.cpp
 
-// Vierecke des Rings zur GFX-Zeit active (ms); out bekommt jedes Viereck (Raum der GFX, Farbe schon mal gfx_alpha)
-pub fn ring_quads(r: &Ring, active: f32, global_loop: f32, gfx_alpha: f32, q: &mut Quad, out: &mut dyn FnMut(&Quad)) {
+// Vierecke des Rings zur GFX-Zeit active (ms); out bekommt jedes Viereck (Raum der GFX, Farbe schon mal gfx_alpha und tint -
+// der Farbe des Partikels, an dem der Ring als Kopie hängt, sonst weiß)
+pub fn ring_quads(r: &Ring, active: f32, global_loop: f32, gfx_alpha: f32, tint: [f32; 3], q: &mut Quad,
+                  out: &mut dyn FnMut(&Quad)) {
     q.warp_tl = false; // das Viereck teilt sich der Manager mit den Decals (eval.rs Quad.warp_tl)
     if r.keypoints.is_empty() {
         return;
@@ -29,7 +33,7 @@ pub fn ring_quads(r: &Ring, active: f32, global_loop: f32, gfx_alpha: f32, q: &m
     if !crate::bind::apply(r.bind.as_deref(), &mut st, active as f64, global_loop as f64) {
         return; // BindEle: Ziel nicht aktiv
     }
-    let color = [st.color[0] as f32, st.color[1] as f32, st.color[2] as f32, st.color[3] as f32 * gfx_alpha];
+    let color = [st.color[0] as f32 * tint[0], st.color[1] as f32 * tint[1], st.color[2] as f32 * tint[2], st.color[3] as f32 * gfx_alpha];
 
     // Form
     let half_h = 0.5 * r.height;
@@ -41,9 +45,10 @@ pub fn ring_quads(r: &Ring, active: f32, global_loop: f32, gfx_alpha: f32, q: &m
     let k_scale = st.scale as f32;
     let rs = if r.rflags & RI_NO_RAD_SCALE != 0 { 1.0 } else { k_scale };
     let hs = if r.rflags & RI_NO_HEI_SCALE != 0 { 1.0 } else { k_scale };
-    // Drehung: Keypoint-Richtung * (Rad_2D um Y)
+    // Drehung: Keypoint-Richtung * (Rad_2D um Y, Paraboloid um Z)
+    let shell = r.rflags & RI_PARABOLOID != 0;
     let (sr, cr) = (st.rad * 0.5).sin_cos();
-    let qy = [0.0, sr, 0.0, cr];
+    let qy = if shell { [0.0, 0.0, sr, cr] } else { [0.0, sr, 0.0, cr] };
     let d = st.dir;
     let rot = [
         d[3] * qy[0] + d[0] * qy[3] + d[1] * qy[2] - d[2] * qy[1],
@@ -77,6 +82,32 @@ pub fn ring_quads(r: &Ring, active: f32, global_loop: f32, gfx_alpha: f32, q: &m
     q.visible = true;
     q.corners = 4;
     q.color = color;
+    if shell {
+        let n = (sects / PARABOLOID_SEGS).max(1);
+        let ang = |j: u32| std::f32::consts::TAU / PARABOLOID_SEGS as f32 * (j % PARABOLOID_SEGS) as f32;
+        // (Ecke im Raum der GFX, Bildkoordinate); verschiedene Vorzeichen von Coeff und Höhe: Radius 0 (wie die Knoten)
+        let at = |i: u32, j: u32| -> ([f32; 3], [f32; 2]) {
+            let part = i as f32 / n as f32;
+            let z = r.height * part;
+            let rad = (r.radius * z).max(0.0).sqrt();
+            let (s, c) = ang(j).sin_cos();
+            let w = kpeval::qrot(rot, [(rad * c * k_scale) as f64, (rad * s * k_scale) as f64, (z * k_scale) as f64]);
+            ([(w[0] + st.pos[0]) as f32, (w[1] + st.pos[1]) as f32, (w[2] + st.pos[2]) as f32],
+                uv_of(0.5 + 0.5 * part * c, 0.5 - 0.5 * part * s))
+        };
+        for i in 0..n {
+            for j in 0..PARABOLOID_SEGS {
+                // Diagonale außen j - innen j + 1 wie im Netz der Knoten
+                for (k, (a, b)) in [(i + 1, j), (i + 1, j + 1), (i, j + 1), (i, j)].iter().enumerate() {
+                    let (p, uv) = at(*a, *b);
+                    q.pos[k] = p;
+                    q.uv[k] = uv;
+                }
+                out(q);
+            }
+        }
+        return;
+    }
     for i in 0..sects {
         let u0 = i as f32 / sects as f32;
         let u1 = (i + 1) as f32 / sects as f32;

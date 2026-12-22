@@ -97,6 +97,9 @@ Rad_2D: 0.000000
 CtrlMethodCount: 0
 ";
 
+// Rechts und Oben der Kamera im Raum der GFX (grid.rs cam_axes) für die Tests
+const AXES: [[f32; 3]; 2] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+
 #[test]
 fn compiles_sample() {
     let c = compile(SAMPLE);
@@ -316,8 +319,8 @@ fn refuses_unsupported() {
     assert!(wring.problems.is_empty(), "{:?}", wring.problems);
     let (a, b) = (&wring.program.rings[0], &nring.program.rings[0]);
     assert!(!a.has(EL_WARP) && a.flags == b.flags && a.priority == b.priority && a.has(EL_BLEND_ADD));
-    let other = SAMPLE.replace("GFXELEMENTID: 101", "GFXELEMENTID: 190");
-    assert!(compile(&other).problems.iter().any(|p| p.contains("190")));
+    let other = SAMPLE.replace("GFXELEMENTID: 101", "GFXELEMENTID: 151");
+    assert!(compile(&other).problems.iter().any(|p| p.contains("151")), "{:?}", compile(&other).problems);
 }
 
 #[test]
@@ -365,7 +368,7 @@ fn dump_all() {
             for gd in &back.grids {
                 for step in 0..20 {
                     let mut k = 0;
-                    crate::grid::grid_quads(gd, step as f32 * 97.0, back.global_loop, [1.0, 2.0, 8.0], 1.0, &mut q, &mut |qd: &Quad| {
+                    crate::grid::grid_quads(gd, step as f32 * 97.0, back.global_loop, [1.0, 2.0, 8.0], &AXES, 1.0, &mut q, &mut |qd: &Quad| {
                         k += 1;
                         assert!(qd.pos.iter().take(4).all(|v| v.iter().all(|x| x.is_finite())), "{:?}", f);
                     });
@@ -373,10 +376,10 @@ fn dump_all() {
                 }
             }
             for rb in &back.ribbons {
-                let lim = crate::ribbon::max_quads(rb);
+                let lim = crate::draw::ribbon_cap(&back, rb);
                 for step in 0..60 {
                     let mut k = 0;
-                    crate::ribbon::ribbon_quads(rb, step as f32 * 37.0, back.global_loop, 1.0, None, &mut q, &mut |qd: &Quad| {
+                    crate::draw::any_ribbon_quads(&back, rb, step as f32 * 37.0, back.global_loop, &AXES, 1.0, &mut q, &mut |qd: &Quad| {
                         k += 1;
                         assert!(qd.pos.iter().take(4).all(|v| v.iter().all(|x| x.is_finite())), "{:?}", f);
                     });
@@ -643,7 +646,7 @@ fn lights_and_rings() {
     let r = &p.rings[0];
     let mut q = Quad::default();
     let mut n = 0;
-    crate::ring::ring_quads(r, 500.0, p.global_loop, 1.0, &mut q, &mut |qd: &Quad| {
+    crate::ring::ring_quads(r, 500.0, p.global_loop, 1.0, [1.0; 3], &mut q, &mut |qd: &Quad| {
         n += 1;
         let b = qd.pos[0];
         assert!(((b[0] * b[0] + b[2] * b[2]).sqrt() - 2.0).abs() < 1e-5 && (b[1] + 0.5).abs() < 1e-6, "{:?}", b);
@@ -651,7 +654,7 @@ fn lights_and_rings() {
     });
     assert_eq!(n, 8);
     let mut late = 0;
-    crate::ring::ring_quads(r, 1500.0, 1.0e9, 1.0, &mut q, &mut |_q: &Quad| late += 1);
+    crate::ring::ring_quads(r, 1500.0, 1.0e9, 1.0, [1.0; 3], &mut q, &mut |_q: &Quad| late += 1);
     assert_eq!(late, 0);
     // jedes Byte des Pakets verfälscht oder abgeschnitten: Fehler oder gültig, nie ein Absturz
     let bytes = pack::single(p);
@@ -808,8 +811,9 @@ CtrlMethodCount: 0
     assert!(first.problems.is_empty() && first.program.particles[0].dummy == 0, "{:?}", first.problems);
     let empty = compile(&src.replace("GfxPath: 场景\\K.gfx", "GfxPath: "));
     assert!(empty.problems.is_empty() && empty.program.particles[0].dummy == -1 && empty.program.containers.is_empty());
-    let decal = compile(&src.replace("GFXELEMENTID: 200\nName: D", "GFXELEMENTID: 100\nName: D"));
-    assert!(decal.problems.iter().any(|x| x.contains("DummyEle mit Element-Art 100")), "{:?}", decal.problems);
+    let decal = compile(&src.replace("GFXELEMENTID: 200\nName: D", "GFXELEMENTID: 100\nName: D\nWidth: 1\nHeight: 1"));
+    // S3h: ein Decal kennt kein m_pDummy (nur Partikelsysteme reichen es weiter) - die Partikel zeigen nichts
+    assert!(decal.problems.is_empty() && decal.program.particles[0].dummy == -1, "{:?}", decal.problems);
     // Schließen: ohne die Unter-GFX fällt die GFX heraus
     let mut keep = vec![true];
     assert_eq!(crate::compile::close_programs(&[("a.gfx", p)], &mut keep, None).len(), 1);
@@ -1015,7 +1019,7 @@ fn grids() {
     assert_eq!(&pack::read_single(&pack::single(p)).expect("lesbar"), p);
     let mut q = Quad::default();
     let mut quads = Vec::new();
-    crate::grid::grid_quads(g, 500.0, p.global_loop, [0.0, 0.0, 10.0], 1.0, &mut q, &mut |qd: &Quad| {
+    crate::grid::grid_quads(g, 500.0, p.global_loop, [0.0, 0.0, 10.0], &AXES, 1.0, &mut q, &mut |qd: &Quad| {
         quads.push((qd.pos, qd.ccol, qd.uv))
     });
     assert_eq!(quads.len(), 1);
@@ -1034,7 +1038,7 @@ fn grids() {
     // Keypoint-Alpha unter 5: nichts
     let dark = compile(&src.replace("Color: -1\nScale", "Color: 50331647\nScale"));
     let mut n = 0;
-    crate::grid::grid_quads(&dark.program.grids[0], 500.0, 3000.0, [0.0; 3], 1.0, &mut q, &mut |_q: &Quad| n += 1);
+    crate::grid::grid_quads(&dark.program.grids[0], 500.0, 3000.0, [0.0; 3], &AXES, 1.0, &mut q, &mut |_q: &Quad| n += 1);
     assert_eq!(n, 0);
 }
 
@@ -1576,7 +1580,9 @@ fn models() {
     let hl = compile(&MODEL.replace("WriteZ: 1", "WriteZ: 1\nShaderFile: 高光.sdr"));
     assert!(hl.problems.is_empty() && hl.program.shaders.len() == 1 && hl.program.shaders[0].tex.is_empty(), "{:?}", hl.problems);
     assert_eq!(&pack::read_single(&pack::single(&hl.program)).expect("lesbar"), &hl.program);
-    assert!(!compile(&MODEL.replace("WriteZ: 1", "WriteZ: 1\nFacingDir: 1")).problems.is_empty());
+    // FacingDir (S3k): nur ohne eigene Aktion dreht die Bewegung das Modell
+    let fc = compile(&MODEL.replace("WriteZ: 1", "WriteZ: 1\nFacingDir: 1"));
+    assert!(fc.problems.is_empty() && fc.program.models[0].mo(MO_FACING) == fc.program.models[0].act.is_empty(), "{:?}", fc.problems);
 }
 
 // S3e: GFX ohne Elemente (nur Kopf, z.B. 人物/技能/巨人/绝对反制子效果2.gfx) läuft nativ - zeichnet nichts, endet nicht von
@@ -1805,4 +1811,143 @@ Pos: 0.000000, 0.000000, 0.000000\nPos: 2.000000, 0.000000, 0.000000\nPos: 4.000
     // (hier ohne den: keine Pfad-Keypoints)
     let ok = compile(PARTICLE);
     assert!(ok.program.particles[0].path.is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------------------- S3h - S3k
+
+const PHYS: &str = "MOXTVersion: 60
+DedaultScale: 1.000000
+PlaySpeed: 1.000000
+DefaultAlpha: 1.000000
+GFXELEMENTCOUNT: 1
+GFXELEMENTID: 220
+Name: Steine
+SrcBlend: 5
+DestBlend: 6
+RepeatCount: 1
+RepeatDelay: 0
+TexFile: 物体\\石块2.dds
+ZEnable: 1
+PhysDesc: Fluid
+PhysParams: 1000, 0.36, 0.012, 0, 0, 0, 0, 0.09, 0.09, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0, 2, 0.25, 0.25, 0.05, 0.05, 0.05, 360, 5, 8, 20, 3, 1
+ParHeight: 0.200000
+ParWidth: 0.200000
+ScaleMax: 1.000000
+ScaleMin: 0.300000
+RotMax: 360.000000
+RotMin: 0.000000
+ColorMax: -16229
+ColorMin: -5927
+IsFaceToView: 1
+StartTime: 100
+KEYPOINTCOUNT: 1
+InterpolateMode: 0
+TimeSpan: 2000
+Position: 0.000000, 0.000000, 0.000000
+Color: -1
+Scale: 1.000000
+Direction: 0.000000, 0.000000, 0.000000, 1.000000
+Rad_2D: 0.000000
+CtrlMethodCount: 0
+";
+
+fn middles(p: &Program, at: f32, scale: f32) -> Vec<[f32; 3]> {
+    let mut out = Vec::new();
+    crate::draw::own_ribbon_quads(&p.ribbons[0], at, p.global_loop, scale, &AXES, 1.0, None, &mut Quad::default(), &mut |q: &Quad| {
+        assert!(q.pos.iter().take(4).all(|v| v.iter().all(|x| x.is_finite())));
+        let mut m = [0.0f32; 3];
+        for k in 0..4 {
+            for a in 0..3 {
+                m[a] += q.pos[k][a] * 0.25;
+            }
+        }
+        out.push(m);
+    });
+    out
+}
+
+#[test]
+fn physik_partikel() {
+    let c = compile(PHYS);
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    let p = &c.program;
+    assert!(p.ribbons.len() == 1 && p.ribbons[0].rflags & RB_PHYS != 0);
+    assert_eq!(&pack::read_single(&pack::single(p)).expect("lesbar"), p);
+    assert_eq!(crate::draw::ribbon_cap(p, &p.ribbons[0]), 8);
+    assert!(middles(p, 50.0, 1.0).is_empty() && middles(p, 2200.0, 1.0).is_empty(), "nur zwischen Start und Ende");
+    // 20 / s ab StartTime 100: nach 0,25 s (15 Schritte) fünf, nach 0,5 s alle 8 (Emitter_Max), sie bleiben bis zum Ende
+    assert_eq!(middles(p, 100.0 + 250.0, 1.0).len(), 5);
+    assert_eq!(middles(p, 100.0 + 500.0, 1.0).len(), 8);
+    let late = middles(p, 2050.0, 1.0);
+    assert_eq!(late.len(), 8);
+    assert!(late.iter().all(|m| m[1] >= 0.0119), "über dem Boden: {:?}", late);
+    assert!(late.iter().filter(|m| m[1] < 0.2).count() >= 4, "die meisten liegen: {:?}", late);
+    // Maßstab 2: dieselben m in der Welt, also halbe Wege im Raum der GFX (Start in der Pose 1 m über dem Ursprung)
+    let (a, b) = (middles(p, 700.0, 1.0), middles(p, 700.0, 2.0));
+    for (x, y) in a.iter().zip(b.iter()) {
+        for k in 0..3 {
+            assert!((x[k] - y[k] * 2.0).abs() < 0.0001, "{:?} {:?}", x, y);
+        }
+    }
+    assert!(compile(&PHYS.replace("PhysParams", "Phys")).problems.iter().any(|x| x.contains("PhysParams")));
+}
+
+#[test]
+fn blitz_schweif() {
+    let src = PHYS.replace("GFXELEMENTID: 220", "GFXELEMENTID: 180").replace("StartTime: 100", "Bind: 1\nSegLife: 400\nAmp: 0.05\nAmp: 0.08\nPos: 0, 0, 0\nPos: 0, 1, 0\nStartTime: 0")
+        .replace("CtrlMethodCount: 0", "CtrlMethodCount: 1\nCtrlType: 100\nStartTime: 0\nEndTime: -1\nDir: 0, 0, 1\nVel: 2\nAcc: 0");
+    let c = compile(&src);
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    let p = &c.program;
+    assert!(p.ribbons[0].rflags & RB_LTN != 0 && p.ribbons[0].extra[..2] == [0.05, 0.08]);
+    assert_eq!(&pack::read_single(&pack::single(p)).expect("lesbar"), p);
+    let cap = crate::draw::ribbon_cap(p, &p.ribbons[0]);
+    let m = middles(p, 1000.0, 1.0);
+    assert!(m.len() > 5 && m.len() <= cap, "{} {}", m.len(), cap);
+    // Bewegung 2 m/s entlang Z: der Schweif reicht vom Kopf (2 m) höchstens SegLife zurück, quer nur im Ausschlag je Schritt
+    assert!((m[0][2] - 2.0).abs() < 0.2 && m.iter().all(|v| v[2] > 1.0 && v[2] < 2.1), "{:?}", m);
+    assert_eq!(m, middles(p, 1000.0, 1.0), "gleiches Bild zur gleichen Zeit");
+}
+
+#[test]
+fn flaechen_emitter() {
+    let base = PARTICLE.replace("GFXELEMENTID: 123", "GFXELEMENTID: 122");
+    assert!(compile(&base).problems.iter().any(|x| x.contains("Referenzmodell")), "{:?}", compile(&base).problems);
+    let src = base.replace("IsBind: 1\n", "IsBind: 1\nRefModel: A\\B.mox\nRefPoint: 1, 2, 3, 0, 1, 0\nRefPoint: 4, 5, 6, 0, 1, 0\nUseNormal: 0\n");
+    let c = compile(&src);
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    let p = &c.program;
+    assert_eq!(p.particles[0].kind, 122);
+    assert_eq!(p.particles[0].curve.len(), 4);
+    assert_eq!(p.particles[0].curve[2][..3], [4.0, 5.0, 6.0]);
+    assert_eq!(&pack::read_single(&pack::single(p)).expect("lesbar"), p);
+}
+
+#[test]
+fn ecmodel_230() {
+    let src = "MOXTVersion: 60
+DedaultScale: 1.000000
+GFXELEMENTCOUNT: 1
+GFXELEMENTID: 230
+Name: Fackel
+ECMPath: Models\\A\\火把.ecm
+ECMActName: 站立
+StartTime: 0
+KEYPOINTCOUNT: 1
+InterpolateMode: 0
+TimeSpan: -1
+Position: 0, 1, 0
+Color: -1
+Scale: 2.000000
+Direction: 0, 0, 0, 1
+Rad_2D: 0.000000
+CtrlMethodCount: 0
+";
+    let c = compile(src);
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    let m = &c.program.models[0];
+    assert!(m.mo(MO_ECM) && m.mo(MO_WRITE_Z) && !m.mo(MO_FACING) && m.path == "Models\\A\\火把.ecm" && m.act == "站立");
+    assert_eq!(pack::read_single(&pack::single(&c.program)).expect("lesbar"), c.program);
+    let f = compile(&src.replace("GFXELEMENTID: 230", "GFXELEMENTID: 160").replace("ECMPath", "FacingDir: 1\nModelPath").replace("ECMActName: 站立", "ModelActName: "));
+    assert!(f.problems.is_empty() && f.program.models[0].mo(MO_FACING), "{:?}", f.problems);
 }

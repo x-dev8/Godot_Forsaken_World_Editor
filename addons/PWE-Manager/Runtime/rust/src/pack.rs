@@ -46,11 +46,11 @@ use std::collections::HashMap;
 use crate::program::*;
 
 pub const MAGIC: &[u8; 4] = b"FWGX";
-pub const FORMAT: u32 = 17; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
+pub const FORMAT: u32 = 18; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
                             // (G8a), 5 = Container, 6 = DummyEle, 7 = Bänder, 8 = Gitter, 9 = Klänge / Kopf-Werte (S3a),
                             // 10 = Kurven-Partikel (S3b), 11 = BindEle, 12 = Blitze (S3c), 13 = Modelle (S3d), 14 = Pixel-
                             // Shader (S3f), 15 = Pfade an Keypoints (S3g), 16 = Pfade an Decals /
-                            // Partikeln, Bänder noch mit Pfad-Punkten; nicht mehr gelesen
+                            // Partikeln, Bänder noch mit Pfad-Punkten, 18 = Bänder an Partikeln (S3h); ältere nicht mehr gelesen
 
 pub const TEXT_PATH: u32 = 0; // Pfad eines Eintrags
 pub const TEXT_TEXTURE: u32 = 1;
@@ -84,15 +84,15 @@ const KP_WORDS: usize = 17; // Keypoint: TimeSpan, Interp, Pos 3, Richtung 4, Fa
 const CURVE_PT_WORDS: usize = 8;
 const R_HEAD: usize = 20; // Ring (G8a): Art 140, Länge, Bits, Zeichenrang, Textur, Form-Bits, Zeiten 4, Radius, Height, Pitch,
                           // Sects, Bildfolge 3, TexSpeed 2, Keypoints
-const B_HEAD: usize = 40; // Band: Art 110, Länge, Bits, Zeichenrang, Textur, Band-Bits, Zeiten 4, SegLife, FadeLength,
+const B_HEAD: usize = 42; // Band: Art 110, Länge, Bits, Zeichenrang, Textur, Band-Bits, Zeiten 4, SegLife, FadeLength,
                           // OrgPos1 / 2, Bildfolge 3, TexSpeed 2, Keypoint 0 (Farbe 4, Richtung 4, Pos 3, Scale), Versatz 3,
-                          // Anzahl Controller / Bahnen
+                          // Partikel-Element (RB_DUMMY), Anzahl Controller / Bahnen / Sonderwerte
 const G_HEAD: usize = 18; // Gitter: Art 210, Länge, Bits, Zeichenrang, Textur, Gitter-Bits, Zeiten 4, Bildfolge 3, TexSpeed 2,
                           // w, h, Anzahl Schlüssel
 const C_HEAD: usize = 11; // Container: Art 200, Länge, Bits, Container-Bits, GfxPath (Text), Zeiten 4, PlaySpeed, Keypoints
 const S_HEAD: usize = 15; // Klang (S3a): Art 170, Länge, Bits, Anzahl Pfade, Zeiten 4, Lautstärke 2, Tonhöhe 2, Abstand 2,
                           // Keypoints; danach die Pfade (je ein Text), dann die Keypoints
-const LT_HEAD: usize = 47; // Blitz (S3c): Art, Länge, Bits, Zeichenrang, Textur, Blitz-Bits, Zeiten 4, Bildfolge 3, TexSpeed 2,
+const LT_HEAD: usize = 48; // Blitz (S3c): Art, Länge, Bits, Zeichenrang, Textur, Blitz-Bits, Name, Zeiten 4, Bildfolge 3, TexSpeed 2,
                            // Zufall, Segs, LightNum, Filter, renderside, Rauschen 5, StartPos 3, EndPos 3, WaveLen, Interval,
                            // Breite 3, Alpha 3, Amplitude, Normal 3, vertslife, TimeSpan Keypoint 0, Kurvenlänge, Anzahl
                            // Kurven-Einträge
@@ -372,14 +372,17 @@ fn write_ribbon(w: &mut W, p: &Program, d: &Ribbon, strings: &mut Strings) {
     w.fs(&d.kp0_pos);
     w.f(d.kp0_scale);
     w.fs(&d.shift);
+    w.i(d.emitter);
     w.u(d.ctrls.len() as u32);
     w.u(d.orbits.len() as u32);
+    w.u(d.extra.len() as u32);
     for c in &d.ctrls {
         write_ctrl(w, c);
     }
     for o in &d.orbits {
         write_orbit(w, o);
     }
+    w.fs(&d.extra);
     let words = (w.0.len() - start) / 4;
     w.set_u(start + 4, words as u32);
 }
@@ -426,6 +429,7 @@ fn write_lightning(w: &mut W, p: &Program, d: &Lightning, strings: &mut Strings)
     w.i(d.priority);
     w.i(tex);
     w.u(d.lflags);
+    w.u(d.name);
     w.fs(&[d.start, d.total, d.repeat, d.delay, d.tex_row, d.tex_col, d.tex_interval, d.speed1, d.speed2]);
     w.u(d.seed);
     w.u(d.segs);
@@ -1024,6 +1028,11 @@ impl Pack {
                 return Err(format!("Dummy-Container {} gibt es nicht", d.dummy));
             }
         }
+        for d in p.ribbons.iter().filter(|d| d.rflags & RB_DUMMY != 0) {
+            if d.emitter < 0 || d.emitter as usize >= p.particles.len() {
+                return Err(format!("Band an Partikel-Element {}, das es nicht gibt", d.emitter));
+            }
+        }
         Ok(p)
     }
 
@@ -1186,9 +1195,11 @@ impl Pack {
         d.kp0_pos = r.fa()?;
         d.kp0_scale = r.f()?;
         d.shift = r.fa()?;
+        d.emitter = r.i()?;
         let nc = r.u()? as usize;
         let no = r.u()? as usize;
-        if B_HEAD + nc * CTRL_WORDS + no * ORBIT_WORDS != words {
+        let nx = r.u()? as usize;
+        if B_HEAD + nc * CTRL_WORDS + no * ORBIT_WORDS + nx != words {
             return Err("Band-Block hat eine falsche Länge".to_string());
         }
         for _ in 0..nc {
@@ -1196,6 +1207,9 @@ impl Pack {
         }
         for _ in 0..no {
             d.orbits.push(read_orbit(r)?);
+        }
+        for _ in 0..nx {
+            d.extra.push(r.f()?);
         }
         Ok(d)
     }
@@ -1251,6 +1265,7 @@ impl Pack {
         let tex = r.i()?;
         d.tex = self.texture_of(tex, p, local)?;
         d.lflags = r.u()?;
+        d.name = r.u()?;
         let v: [f32; 9] = r.fa()?;
         d.start = v[0];
         d.total = v[1];
@@ -1459,10 +1474,11 @@ pub fn single(p: &Program) -> Vec<u8> {
 
 pub fn read_single(bytes: &[u8]) -> Result<Program, String> {
     let pack = Pack::open(bytes.to_vec())?;
-    if pack.count() == 0 {
-        return Err("Kompilat ist leer".to_string());
+    // Kopien an Partikeln ("#n") stehen als eigene Einträge daneben
+    match (0..pack.count()).find(|i| !crate::compile::is_sub(&pack.path(*i))) {
+        Some(i) => pack.program(i),
+        None => Err("Kompilat ist leer".to_string()),
     }
-    pack.program(0)
 }
 
 // Keypoints am Ende eines Blocks mit head Wörtern Kopf (Anzahl als letztes Wort des Kopfs); Länge geprüft

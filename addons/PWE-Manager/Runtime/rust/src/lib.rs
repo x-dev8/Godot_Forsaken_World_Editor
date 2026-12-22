@@ -31,12 +31,15 @@ pub mod grid;
 pub mod head;
 pub mod kpeval;
 pub mod ltn;
+pub mod ltrail;
+mod phys;
 pub mod manager;
 pub mod model;
 pub mod peval;
 pub mod pack;
 pub mod player;
 pub mod program;
+pub mod ptrail;
 pub mod ribbon;
 pub mod ring;
 pub mod sound;
@@ -84,9 +87,10 @@ impl FwGfxPack {
         self.error.clone()
     }
 
+    /// GFX im Paket (ohne die Kopien von Ringen / Modellen an Partikeln, "<GFX>#n")
     #[func]
     fn count(&self) -> i64 {
-        self.pack.as_ref().map(|p| p.count() as i64).unwrap_or(0)
+        self.pack.as_ref().map(|p| (0..p.count()).filter(|i| !compile::is_sub(&p.path(*i))).count() as i64).unwrap_or(0)
     }
 
     #[func]
@@ -110,7 +114,10 @@ impl FwGfxPack {
         let mut out = PackedStringArray::new();
         if let Some(p) = &self.pack {
             for i in 0..p.count() {
-                out.push(&GString::from(&p.path(i)));
+                let path = p.path(i);
+                if !compile::is_sub(&path) {
+                    out.push(&GString::from(&path));
+                }
             }
         }
         out
@@ -199,8 +206,12 @@ pub fn close_builders(builders: &mut [Gd<FwGfxPackBuilder>]) -> VarDictionary {
         }
         let mut g = b.bind_mut();
         let set: std::collections::HashSet<usize> = drop[k].iter().copied().collect();
+        let gone: std::collections::HashSet<String> = drop[k].iter().map(|i| g.progs[*i].0.clone()).collect();
         let old = std::mem::take(&mut g.progs);
-        g.progs = old.into_iter().enumerate().filter(|(i, _)| !set.contains(i)).map(|(_, x)| x).collect();
+        // mit einer GFX fallen auch die Kopien ihrer Elemente heraus ("<GFX>#n")
+        g.progs = old.into_iter().enumerate()
+            .filter(|(i, (p, _))| !set.contains(i) && !(compile::is_sub(p) && gone.contains(p.split('#').next().unwrap_or(""))))
+            .map(|(_, x)| x).collect();
         g.seen = g.progs.iter().map(|(p, _)| pack::path_hash(p)).collect();
     }
     out
@@ -223,15 +234,19 @@ impl FwGfxPackBuilder {
         if !c.problems.is_empty() {
             return c.problems.iter().map(GString::from).collect();
         }
-        self.seen.insert(pack::path_hash(&path));
-        self.progs.push((path, c.program));
+        for (p, prog) in compile::with_subs(&path, c) {
+            let h = pack::path_hash(&p);
+            self.seen.insert(h);
+            self.known.insert(h);
+            self.progs.push((p, prog));
+        }
         PackedStringArray::new()
     }
 
     /// GFX im Paket bisher
     #[func]
     fn count(&self) -> i64 {
-        self.progs.len() as i64
+        self.progs.iter().filter(|(p, _)| !compile::is_sub(p)).count() as i64
     }
 
     /// Container-Verweise über diese Bauer schließen (alle Gruppen eines Exports, vor finish): GFX, deren Unter-GFX in
@@ -288,7 +303,7 @@ impl FwGfxRuntime {
         match model::from_dictionary(&model) {
             Ok(g) => compiled_dict(compile::compile_parsed(&g)),
             Err(e) => compiled_dict(compile::Compiled { program: Default::default(), problems: vec![format!("Modell: {}", e)],
-                notes: vec![] }),
+                notes: vec![], subs: vec![] }),
         }
     }
 
@@ -360,7 +375,7 @@ impl FwGfxRuntime {
             known.insert(pack::path_hash(&path));
             let c = compile::compile(&v.to_string());
             if c.problems.is_empty() {
-                progs.push((path, c.program));
+                progs.extend(compile::with_subs(&path, c)); // mit den Kopien an Partikeln ("<Pfad>#n")
             } else {
                 player::put(&mut skipped, &path, c.problems.iter().map(GString::from).collect::<PackedStringArray>());
             }
@@ -379,7 +394,7 @@ impl FwGfxRuntime {
         let refs: Vec<(&str, &program::Program)> = progs.iter().map(|(p, g)| (p.as_str(), g)).collect();
         let mut d = VarDictionary::new();
         player::put(&mut d, "data", PackedByteArray::from(pack::write(&refs)));
-        player::put(&mut d, "count", progs.len() as i64);
+        player::put(&mut d, "count", progs.iter().filter(|(p, _)| !compile::is_sub(p)).count() as i64);
         player::put(&mut d, "skipped", skipped);
         d
     }
@@ -493,14 +508,19 @@ impl FwGfxRuntime {
 fn compiled_dict(c: compile::Compiled) -> VarDictionary {
     let mut d = VarDictionary::new();
     let ok = c.problems.is_empty();
-    let data = if ok { PackedByteArray::from(pack::single(&c.program)) } else { PackedByteArray::new() };
     player::put(&mut d, "ok", ok);
-    player::put(&mut d, "data", data);
     player::put(&mut d, "problems", c.problems.iter().map(GString::from).collect::<PackedStringArray>());
     player::put(&mut d, "notes", c.notes.iter().map(GString::from).collect::<PackedStringArray>());
     player::put(&mut d, "elements", (c.program.decals.len() + c.program.particles.len()) as i64);
     // Container 200: Unter-GFX (laufen nur im Manager, als Kind-Instanzen; FwGfxPlayer zeigt sie nicht)
     player::put(&mut d, "subs", c.program.containers.iter().map(|x| GString::from(&x.path)).collect::<PackedStringArray>());
+    let data = if ok {
+        let list = compile::with_subs("", c); // mit den Kopien von Ringen / Modellen an Partikeln ("#n")
+        PackedByteArray::from(pack::write(&list.iter().map(|(p, g)| (p.as_str(), g)).collect::<Vec<_>>()))
+    } else {
+        PackedByteArray::new()
+    };
+    player::put(&mut d, "data", data);
     d
 }
 

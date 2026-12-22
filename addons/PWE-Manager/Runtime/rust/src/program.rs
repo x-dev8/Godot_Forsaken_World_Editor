@@ -326,6 +326,10 @@ pub struct Light {
 pub const RI_ORG_CENTER: u32 = 1; // OrgAtCenter: Y von -Height/2 bis +Height/2 (sonst 0 bis Height)
 pub const RI_NO_RAD_SCALE: u32 = 2;
 pub const RI_NO_HEI_SCALE: u32 = 4;
+// Paraboloid 190 (S3i, A3DParaboloid wie create_id_190.gd): Schale entlang +Z statt des Bands - radius = Coeff, height, sects =
+// Ringe * PARABOLOID_SEGS; Rad_2D dreht um Z
+pub const RI_PARABOLOID: u32 = 8;
+pub const PARABOLOID_SEGS: u32 = 24;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ring {
@@ -368,6 +372,9 @@ pub const CO_OUT_COLOR: u32 = 2; // OutColor (Tönung durch die Keypoint-Farbe; 
 // eine Kopie der Unter-GFX (Lage / Größe / Flugrichtung des Partikels, Zeit = Alter * PlaySpeed, Alpha = Partikel-Alpha)
 pub const CO_DUMMY: u32 = 4;
 pub const CO_GSCALE: u32 = 8; // DummyUseGScale: Kopie zusätzlich mit dem Maßstab der GFX
+// Kopien eines Elements derselben GFX (Ring, Modell) statt einer Unter-GFX: path ist eine beim Übersetzen angelegte GFX
+// "<GFX>#<Elementnummer>" nur mit diesem Element; Lage samt aller Achsen und die Farbe des Partikels gehen an die Kopie
+pub const CO_ELEMENT: u32 = 16;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Container {
@@ -388,6 +395,9 @@ pub struct Container {
 // OrgPos1 und OrgPos2; gezeigt wird das Stück der letzten SegLife ms (weich ein- und ausgeblendet über FadeLength). Bind 0:
 // jeder Querschnitt dort, wo die GFX zu seiner Geburt war (Lage-Geschichte des Managers).
 pub const RB_WORLD: u32 = 1; // Bind 0
+pub const RB_DUMMY: u32 = 2; // Band an jedem Partikel des Elements emitter (DummyEle, ptrail.rs), selbst nicht gezeichnet
+pub const RB_PHYS: u32 = 8; // Physik-Partikel 220 (phys.rs): extra = Werte, path = Keypoints
+pub const RB_LTN: u32 = 4; // Blitz-Schweif 180 (ltrail.rs): org1 / org2 = Pos / Pos_2, extra = [Amp, Amp_2, Zufall], path = Keypoints
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ribbon {
@@ -418,6 +428,8 @@ pub struct Ribbon {
     // Pfad 110 (S3g): alle Keypoints, wenn einer einen Pfad hat (sonst leer) - Ort und Richtung jedes Querschnitts dann wie
     // im Original aus kpeval.rs (Bezier-Kurve absolut, CalcDir), Farbe / Breite / Drehung 101 wie bisher
     pub path: Vec<KeyPoint>,
+    pub emitter: i32, // RB_DUMMY: Partikel-Element, an dessen Partikeln das Band hängt (sonst 0)
+    pub extra: Vec<f32>, // Werte der Sonderformen (RB_LTN, RB_PHYS)
     pub bind: Option<Box<BindTrack>>, // BindEle (S3b)
 }
 
@@ -426,6 +438,7 @@ pub struct Ribbon {
 // (Punktfarbe * Keypoint-Farbe) >> 8, Bildfolge / Kacheln, Grid-Animation (bis 5 Schlüssel, höchstens 100 Punkte).
 pub const GR_ROT_FROM_VIEW: u32 = 1;
 pub const GR_AFF_BY_SCL: u32 = 2; // Keypoint-Scale auch auf die Lage
+pub const GR_SCREEN: u32 = 4; // Gitter 211: flach zum Bildschirm (Fill_Verts_2D), nur Ort und Rad_2D des Keypoints
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Grid {
@@ -503,6 +516,7 @@ pub const LT_TAIL_FADE: u32 = 64; // tailfadeout (152)
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lightning {
     pub kind: u32, // 150 / 152
+    pub name: u32, // Name des Elements als Godot-Hash (Endpunkte vom Spiel: FwGfxManager.set_lightning_end, S3k)
     pub priority: i32,
     pub tex: i32,
     pub flags: u32,  // EL_* (Mischen, SrcBlend ONE, endlos, Kacheln, Spiegeln, Tausch, CanDoFadeOut, ohne Dauer, Tiefentest; Warp kennt der Blitz nicht)
@@ -560,6 +574,8 @@ impl Lightning {
 // Instanz (Runtime/fw_gfx_model.gd); Lage, Farbe, Alpha und Aktionszeit rechnet der Manager je Bild aus den Keypoints.
 pub const MO_ALPHA_CMP: u32 = 1; // AlphaCmp: Alpha-Test 84
 pub const MO_WRITE_Z: u32 = 2; // WriteZ
+pub const MO_FACING: u32 = 8; // FacingDir ohne Aktion: Z-Achse in Bewegungsrichtung (S3k, gfx_model_160.gd _movement_dir)
+pub const MO_ECM: u32 = 16; // ECModel 230 (S3k): path = ECMPath (relativ zum Spielordner), act = kombinierte Aktion der .ecm
 pub const MO_FADE: u32 = 4; // Keypoint-Farbe kann unter Alpha 1 fallen (gfx_model_160.gd _can_fade: Material im Alpha-Durchgang)
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -715,7 +731,7 @@ impl Program {
         for d in &self.rings {
             end = end.max(d.end_ms());
         }
-        for d in &self.ribbons {
+        for d in self.ribbons.iter().filter(|r| r.rflags & RB_DUMMY == 0) {
             end = end.max(d.end_ms());
         }
         for d in &self.grids {
@@ -761,7 +777,7 @@ impl Program {
                 end = end.max(d.total);
             }
         }
-        for d in &self.ribbons {
+        for d in self.ribbons.iter().filter(|r| r.rflags & RB_DUMMY == 0) {
             if !d.has(EL_ENDLESS) {
                 end = end.max(d.total);
             }

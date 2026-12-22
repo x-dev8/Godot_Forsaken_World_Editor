@@ -14,7 +14,7 @@ use godot::prelude::*;
 
 use crate::eval::{self, Quad};
 use crate::peval::{self, Cam};
-use crate::program::{Program, EL_NO_FADE};
+use crate::program::{Program, Ribbon, EL_NO_FADE, RB_DUMMY, RB_LTN, RB_PHYS};
 
 pub const HIDE_ALPHA: f32 = 0.05;
 
@@ -31,6 +31,52 @@ pub struct Layout {
     pub ok: bool, // Aufbau wie erwartet (Position f32 x 3, Farbe RGBA8, UV / UV2 f32 x 2), sonst wird die Fläche nicht beschrieben
 }
 
+// Platz eines Bands in Vierecken: das Stück eines Bands bzw. die Bänder aller Partikel (RB_DUMMY)
+pub fn ribbon_cap(p: &Program, r: &Ribbon) -> usize {
+    if r.rflags & RB_DUMMY != 0 {
+        p.particles.get(r.emitter as usize).map(|q| crate::ptrail::max_quads(r, q)).unwrap_or(0)
+    } else if r.rflags & RB_LTN != 0 {
+        crate::ltrail::max_quads(r)
+    } else if r.rflags & RB_PHYS != 0 {
+        crate::phys::max_quads(r)
+    } else {
+        crate::ribbon::max_quads(r)
+    }
+}
+
+// Vierecke eines Bands, das selbst zeichnet: 110 (ribbon.rs), Blitz-Schweif 180 (ltrail.rs) oder Physik-Partikel 220 (phys.rs,
+// axes = Rechts und Oben der Kamera im Raum der GFX, grid.rs cam_axes)
+#[allow(clippy::too_many_arguments)]
+pub fn own_ribbon_quads(r: &Ribbon, active: f32, global_loop: f32, g_scale: f32, axes: &[[f32; 3]; 2], gfx_alpha: f32,
+                        trail: Option<&crate::peval::Trail>, q: &mut Quad, out: &mut dyn FnMut(&Quad)) {
+    if r.rflags & RB_LTN != 0 {
+        crate::ltrail::ltn_trail_quads(r, active, global_loop, g_scale, gfx_alpha, trail, q, out);
+    } else if r.rflags & RB_PHYS != 0 {
+        crate::phys::phys_quads(r, active, global_loop, g_scale, axes, gfx_alpha, q, out);
+    } else {
+        crate::ribbon::ribbon_quads(r, active, global_loop, gfx_alpha, trail, q, out);
+    }
+}
+
+// Länge der Lage-Geschichte für ein Band mit Bind 0 in s: SegLife, beim Blitz-Schweif dazu die Kette vor dem ältesten Punkt
+pub fn ribbon_history_s(r: &Ribbon) -> f32 {
+    let chain = if r.rflags & RB_LTN != 0 { crate::ltrail::CHAIN as f32 * crate::ltrail::TICK_MS } else { 0.0 };
+    (r.seg_life + chain) / 1000.0
+}
+
+// Vierecke eines Bands ohne Lage-Geschichte, auch der Bänder an Partikeln (Maßstab der GFX 1)
+#[allow(clippy::too_many_arguments)]
+pub fn any_ribbon_quads(p: &Program, r: &Ribbon, active: f32, global_loop: f32, axes: &[[f32; 3]; 2], gfx_alpha: f32, q: &mut Quad,
+                        out: &mut dyn FnMut(&Quad)) {
+    if r.rflags & RB_DUMMY != 0 {
+        if let Some(part) = p.particles.get(r.emitter as usize) {
+            crate::ptrail::trail_quads(r, part, active, global_loop, 1.0, gfx_alpha, None, q, out);
+        }
+    } else {
+        own_ribbon_quads(r, active, global_loop, 1.0, axes, gfx_alpha, None, q, out);
+    }
+}
+
 // Netz mit einer Fläche je Decal und je Partikel-Element (Pool-Größe Vierecke) -> (Netz, Aufbau je Fläche, Fehler oder "")
 pub fn build_mesh(p: &Program) -> (Gd<ArrayMesh>, Vec<Layout>, String) {
     let mut mesh = ArrayMesh::new_gd();
@@ -40,7 +86,7 @@ pub fn build_mesh(p: &Program) -> (Gd<ArrayMesh>, Vec<Layout>, String) {
     let sizes: Vec<usize> = p.decals.iter().map(|d| if d.kind == 102 { 8 } else { 4 })
         .chain(p.particles.iter().map(|q| (q.pool.max(1) as usize) * 4))
         .chain(p.rings.iter().map(|r| (if r.sects == 0 { crate::ring::DEFAULT_SECTS } else { r.sects }) as usize * 4))
-        .chain(p.ribbons.iter().map(|r| crate::ribbon::max_quads(r) * 4))
+        .chain(p.ribbons.iter().map(|r| ribbon_cap(p, r).max(1) * 4))
         .chain(p.grids.iter().map(|g| crate::grid::max_quads(g).max(1) * 4))
         .chain(p.lightnings.iter().map(|l| crate::ltn::max_quads(l).max(1) * 4))
         .collect();
@@ -244,7 +290,7 @@ impl Writer {
             if !hidden && !(f.fading && ring.has(EL_NO_FADE)) {
                 let (vbuf, abuf) = (&mut self.vbuf, &mut self.abuf);
                 let mut q = Quad::default();
-                crate::ring::ring_quads(ring, f.active, f.global_loop, f.gfx_alpha, &mut q, &mut |qd: &Quad| {
+                crate::ring::ring_quads(ring, f.active, f.global_loop, f.gfx_alpha, [1.0; 3], &mut q, &mut |qd: &Quad| {
                     if n >= cap {
                         return;
                     }
@@ -265,8 +311,9 @@ impl Writer {
                         abuf[ao + l.color_off..ao + l.color_off + 4].copy_from_slice(&rgba);
                         abuf[ao + l.uv_off..ao + l.uv_off + 4].copy_from_slice(&qd.uv[k][0].to_le_bytes());
                         abuf[ao + l.uv_off + 4..ao + l.uv_off + 8].copy_from_slice(&qd.uv[k][1].to_le_bytes());
-                        abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&bright.to_le_bytes());
-                        abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&qd.t_el.to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
+                        let u2 = uv2_of(qd, k, bright);
+                        abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&u2[0].to_le_bytes());
+                        abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&u2[1].to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
                     }
                     n += 1;
                 });
@@ -280,6 +327,7 @@ impl Writer {
         }
         // Bänder 110: Vierecke im Raum der GFX, Farbe je Ecke (ohne Lage-Geschichte)
         let nb = nr + p.rings.len();
+        let axes = crate::grid::cam_axes(&f.world, &crate::peval::Cam::from(f.cam_xf));
         for (j, rb) in p.ribbons.iter().enumerate() {
             let l = layouts[nb + j].clone();
             if !l.ok {
@@ -294,7 +342,7 @@ impl Writer {
             if !hidden && !(f.fading && rb.has(EL_NO_FADE)) {
                 let (vbuf, abuf) = (&mut self.vbuf, &mut self.abuf);
                 let mut q = Quad::default();
-                crate::ribbon::ribbon_quads(rb, f.active, f.global_loop, f.gfx_alpha, None, &mut q, &mut |qd: &Quad| {
+                any_ribbon_quads(p, rb, f.active, f.global_loop, &axes, f.gfx_alpha, &mut q, &mut |qd: &Quad| {
                     if n >= cap {
                         return;
                     }
@@ -313,8 +361,9 @@ impl Writer {
                         abuf[ao + l.color_off..ao + l.color_off + 4].copy_from_slice(&rgba);
                         abuf[ao + l.uv_off..ao + l.uv_off + 4].copy_from_slice(&qd.uv[k][0].to_le_bytes());
                         abuf[ao + l.uv_off + 4..ao + l.uv_off + 8].copy_from_slice(&qd.uv[k][1].to_le_bytes());
-                        abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&bright.to_le_bytes());
-                        abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&qd.t_el.to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
+                        let u2 = uv2_of(qd, k, bright);
+                        abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&u2[0].to_le_bytes());
+                        abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&u2[1].to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
                     }
                     n += 1;
                 });
@@ -342,7 +391,7 @@ impl Writer {
             if !hidden && !(f.fading && gd.has(EL_NO_FADE)) {
                 let (vbuf, abuf) = (&mut self.vbuf, &mut self.abuf);
                 let mut q = Quad::default();
-                crate::grid::grid_quads(gd, f.active, f.global_loop, f.cam, f.gfx_alpha, &mut q, &mut |qd: &Quad| {
+                crate::grid::grid_quads(gd, f.active, f.global_loop, f.cam, &axes, f.gfx_alpha, &mut q, &mut |qd: &Quad| {
                     if n >= cap {
                         return;
                     }
@@ -361,8 +410,9 @@ impl Writer {
                         abuf[ao + l.color_off..ao + l.color_off + 4].copy_from_slice(&rgba);
                         abuf[ao + l.uv_off..ao + l.uv_off + 4].copy_from_slice(&qd.uv[k][0].to_le_bytes());
                         abuf[ao + l.uv_off + 4..ao + l.uv_off + 8].copy_from_slice(&qd.uv[k][1].to_le_bytes());
-                        abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&bright.to_le_bytes());
-                        abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&qd.t_el.to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
+                        let u2 = uv2_of(qd, k, bright);
+                        abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&u2[0].to_le_bytes());
+                        abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&u2[1].to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
                     }
                     n += 1;
                 });
@@ -410,8 +460,9 @@ impl Writer {
                         abuf[ao + l.color_off..ao + l.color_off + 4].copy_from_slice(&rgba);
                         abuf[ao + l.uv_off..ao + l.uv_off + 4].copy_from_slice(&qd.uv[k][0].to_le_bytes());
                         abuf[ao + l.uv_off + 4..ao + l.uv_off + 8].copy_from_slice(&qd.uv[k][1].to_le_bytes());
-                        abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&bright.to_le_bytes());
-                        abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&qd.t_el.to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
+                        let u2 = uv2_of(qd, k, bright);
+                        abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&u2[0].to_le_bytes());
+                        abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&u2[1].to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
                     }
                     n += 1;
                 });

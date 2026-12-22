@@ -14,6 +14,25 @@ pub struct Compiled {
     pub program: Program,
     pub problems: Vec<String>,
     pub notes: Vec<String>,
+    // Ringe / Modelle an Partikeln (CO_ELEMENT): (Endung "#Elementnummer", GFX nur mit diesem Element) - der Paketbau hängt
+    // sie unter "<Pfad>#n" dazu (with_subs)
+    pub subs: Vec<(String, Program)>,
+}
+
+// Übersetzte GFX samt ihren Element-Kopien als Einträge eines Pakets: Verweise "#n" bekommen den Pfad der GFX davor
+pub fn with_subs(path: &str, c: Compiled) -> Vec<(String, Program)> {
+    let mut main = c.program;
+    for co in main.containers.iter_mut().filter(|x| x.cflags & CO_ELEMENT != 0) {
+        co.path = format!("{}{}", path, co.path);
+    }
+    let mut out = vec![(path.to_string(), main)];
+    out.extend(c.subs.into_iter().map(|(end, p)| (format!("{}{}", path, end), p)));
+    out
+}
+
+// Name eines Paket-Eintrags, der nur Kopien an Partikeln dient (kein Pfad der Spieldaten enthält "#")
+pub fn is_sub(path: &str) -> bool {
+    path.contains('#')
 }
 
 const CTRL_TYPES: [i32; 10] = [100, 101, 104, 105, 106, 107, 108, 109, 110, 111]; // Liste in create_id_100.gd
@@ -21,7 +40,7 @@ const LAYER_RANK: [(i32, i32); 9] = [(0, 0), (1, -1), (2, 1), (3, -2), (4, 2), (
 const ORDER_STEP: i32 = 25;
 const PRIORITY_MIN: i32 = -128; // Material.RENDER_PRIORITY_MIN (Warp)
 const PRIORITY_MAX: i32 = 127;
-const PARTICLE_KINDS: [i32; 5] = [120, 121, 123, 124, 125]; // C2a, 125 (Kurve) seit S3b; 122 (Ebenen) folgt
+const PARTICLE_KINDS: [i32; 6] = [120, 121, 122, 123, 124, 125]; // C2a, 125 (Kurve) seit S3b, 122 (Modellflächen) seit S3k
 const CURVE_DIV: usize = 5; // _div_num in A3DGFXKeyPoint.cpp (gfx_curve_path.gd DIV_NUM)
 const MAX_QUOTA: i64 = 750; // create_id_120.gd MAX_QUOTA (_max_quota in A3DParticleSystemEx.cpp)
 const EMITTER_CTRLS: [i32; 10] = [100, 101, 104, 105, 106, 107, 108, 109, 110, 111]; // create_id_120.gd EMITTER_CTRL_TYPES
@@ -129,31 +148,66 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
     }
     p.global_loop = if loop_ms <= 0.0 { 3000.0 } else { loop_ms };
 
-    // DummyEle (Partikel): Name des Dummy-Elements je Partikel-Element; nur Container gehen nativ (gfx_dummy_particles.gd
-    // "container"), die Kopien von Decals / Ringen / Modellen an den Partikeln bleiben Knoten
-    let dummy_of = |e: &Element| e.data.get("DummyEle").map(|v| v.trim().to_string()).filter(|v| !v.is_empty() && v != "0");
-    let find = |name: &str| gfx.elements.iter().find(|x| x.data.get("Name").map(|n| n.trim() == name).unwrap_or(false));
-    let mut dummy_names: Vec<String> = Vec::new(); // Dummy-Container in der Reihenfolge ihrer Elemente
-    let mut pending: Vec<(usize, String)> = Vec::new(); // (Partikel, Name des Dummys)
+    // DummyEle (A3DGFXElement::SetDummyEle): Element an den Partikeln statt ihrer Flächen - der letzte Eintrag dieses Namens
+    // (m_EleMap) und nur, wenn er IsDummy hat. Sonst (auch ohne Ziel) zeichnen die Partikel ihre Flächen und das Ziel sich
+    // selbst; an anderen Elementen (Band, Container) wertet das Original DummyEle nicht aus (S3h).
+    let dummy_of = |e: &Element| -> Option<usize> {
+        let n = e.data.get("DummyEle").map(|v| v.trim()).filter(|v| !v.is_empty() && *v != "0")?;
+        let t = gfx.elements.iter().rposition(|x| x.data.get("Name").map(|m| m.trim() == n).unwrap_or(false))?;
+        if gfx.elements[t].data.get("IsDummy").map(text::to_bool).unwrap_or(false) { Some(t) } else { None }
+    };
+    let mut dummy_at: Vec<(usize, usize)> = Vec::new(); // (Element der Datei, Platz seines Dummy-Containers)
+    let mut pending: Vec<(usize, usize)> = Vec::new(); // (Partikel, Element des Dummys)
+    let mut subs: Vec<(String, Program)> = Vec::new();
     let mut owners: Vec<(usize, u32, usize)> = Vec::new(); // BindEle: (Element der Datei, Liste BL_*, Platz in der Liste)
     for (idx, e) in gfx.elements.iter().enumerate() {
         let name = e.data.get("Name").unwrap_or("").to_string();
         let label = format!("Element {} ({}, {})", idx + 1, e.id, name);
         if PARTICLE_KINDS.contains(&e.id) {
             let dummy = dummy_of(e);
-            if let Some(dn) = &dummy {
-                match find(dn) {
-                    Some(t) if t.id == 200 => {}
-                    Some(t) => problems.push(format!("{}: DummyEle mit Element-Art {} (Kopien an den Partikeln) noch nicht nativ",
-                        label, t.id)),
-                    None => problems.push(format!("{}: DummyEle {} fehlt in der GFX", label, dn)),
-                }
+            if dummy.is_none() && e.data.get("DummyEle").map(|v| !v.trim().is_empty() && v.trim() != "0").unwrap_or(false) {
+                notes.push(format!("{}: DummyEle ohne Element mit IsDummy - die Partikel zeichnen sich selbst (wie im Original)", label));
             }
             if let Some(mut d) = compile_particle(e, idx, &mut p, &label, &mut problems, &mut notes, &gfx.header) {
                 d.dummy = -1;
-                if let Some(dn) = dummy {
+                if let Some(t) = dummy {
                     d.pflags |= PA_DUMMY;
-                    pending.push((p.particles.len(), dn));
+                    let te = &gfx.elements[t];
+                    let tl = format!("Element {} ({}, {})", t + 1, te.id, te.data.get("Name").unwrap_or(""));
+                    match te.id {
+                        200 => pending.push((p.particles.len(), t)),
+                        110 => {
+                            let mut own = te.clone();
+                            own.data.set("IsDummy", "0");
+                            if let Some(mut r) = compile_ribbon(&own, t, &mut p, &tl, &mut problems, &mut notes, &gfx.header) {
+                                r.rflags |= RB_DUMMY | RB_WORLD;
+                                r.emitter = p.particles.len() as i32;
+                                p.ribbons.push(r);
+                                if let Some(ps) = pixel_shader(te, BL_RIBBON, p.ribbons.len() - 1) {
+                                    p.shaders.push(ps);
+                                }
+                                if te.data.get("Bind").map(|v| v.trim() != "0").unwrap_or(true) {
+                                    notes.push(format!("{}: Bind am Band der Partikel - die Stücke bleiben in der Welt", tl));
+                                }
+                            }
+                        }
+                        140 | 160 | 190 => {
+                            pending.push((p.particles.len(), t));
+                            let end = format!("#{}", t + 1);
+                            if !subs.iter().any(|s| s.0 == end) {
+                                if let Some(sp) = compile_copy(te, t, &tl, &mut problems, &mut notes, &gfx.header) {
+                                    subs.push((end, sp));
+                                }
+                            }
+                        }
+                        // Decals zeichnen als Dummy nichts: ohne eigenen Takt hat FillVertexBuffer keinen Keypoint
+                        // (GetCurKeyPoint false); Partikel-Elemente ohne Takt haben keine Partikel
+                        100..=102 | 120..=125 => {
+                            notes.push(format!("{}: DummyEle mit Element-Art {} - zeichnet wie im Original nichts", label, te.id));
+                        }
+                        _ => problems.push(format!("{}: DummyEle mit Element-Art {} (Kopien an den Partikeln) noch nicht nativ",
+                            label, te.id)),
+                    }
                 }
                 p.particles.push(d);
                 owners.push((idx, BL_PARTICLE, p.particles.len() - 1));
@@ -173,21 +227,21 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
             }
             continue;
         }
-        if e.id == 140 {
+        if e.id == 140 || e.id == 190 {
             if let Some(r) = compile_ring(e, idx, &mut p, &label, &mut problems, &mut notes, &gfx.header) {
                 p.rings.push(r);
                 owners.push((idx, BL_RING, p.rings.len() - 1));
             }
             continue;
         }
-        if e.id == 210 {
+        if e.id == 210 || e.id == 211 {
             if let Some(g) = compile_grid(e, idx, &mut p, &label, &mut problems, &mut notes, &gfx.header) {
                 p.grids.push(g);
                 owners.push((idx, BL_GRID, p.grids.len() - 1));
             }
             continue;
         }
-        if e.id == 160 {
+        if e.id == 160 || e.id == 230 {
             if let Some(m) = compile_model(e, idx, &label, &mut problems, &mut notes, &gfx.header) {
                 p.models.push(m);
                 owners.push((idx, BL_MODEL, p.models.len() - 1));
@@ -208,17 +262,21 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
             }
             continue;
         }
+        if e.id == 180 || e.id == 220 {
+            let make = if e.id == 180 { compile_ltn_trail } else { compile_phys };
+            if let Some(r) = make(e, idx, &mut p, &label, &mut problems, &mut notes, &gfx.header) {
+                p.ribbons.push(r);
+                owners.push((idx, BL_RIBBON, p.ribbons.len() - 1));
+            }
+            continue;
+        }
         if e.id == 200 {
-            let n = name.trim().to_string();
-            let used = gfx.elements.iter().any(|x| PARTICLE_KINDS.contains(&x.id) && dummy_of(x).as_deref() == Some(n.as_str()));
-            if used {
+            if gfx.elements.iter().any(|x| PARTICLE_KINDS.contains(&x.id) && dummy_of(x) == Some(idx)) {
                 if let Some(c) = compile_dummy_container(e) {
                     p.containers.push(c);
-                    dummy_names.push(n);
+                    dummy_at.push((idx, p.containers.len() - 1));
                 }
-                if e.data.get("IsDummy").map(text::to_bool).unwrap_or(false) {
-                    continue;
-                }
+                continue; // IsDummy: selbst nicht gezeichnet
             }
             if let Some(c) = compile_container(e, &label, &mut problems, &mut notes) {
                 p.containers.push(c);
@@ -272,14 +330,72 @@ pub fn compile_parsed(gfx: &GfxText) -> Compiled {
             _ => p.containers[li].bind = b,
         }
     }
+    // Ringe / Modelle an Partikeln: je Element ein Dummy-Container mit der angelegten GFX
+    for (end, _) in &subs {
+        p.containers.push(Container { cflags: CO_DUMMY | CO_GSCALE | CO_ELEMENT, play_speed: 1.0, path: end.clone(),
+            ..Default::default() });
+        dummy_at.push((end[1..].parse::<usize>().unwrap_or(1) - 1, p.containers.len() - 1));
+    }
     // Partikel mit DummyEle: Index ihres Dummy-Containers (ohne GfxPath: keiner, sie zeigen nichts - wie die Knoten)
-    for (j, dn) in pending {
-        let k = dummy_names.iter().position(|n| *n == dn);
-        let idx = k.and_then(|k| p.containers.iter().enumerate().filter(|(_, c)| c.cflags & CO_DUMMY != 0).nth(k).map(|(i, _)| i));
-        p.particles[j].dummy = idx.map(|i| i as i32).unwrap_or(-1);
+    for (j, t) in pending {
+        p.particles[j].dummy = dummy_at.iter().find(|(e, _)| *e == t).map(|(_, i)| *i as i32).unwrap_or(-1);
     }
     canonical_textures(&mut p);
-    Compiled { program: p, problems, notes }
+    Compiled { program: p, problems, notes, subs }
+}
+
+// GFX nur mit einem Ring / Paraboloid / Modell als Kopie an Partikeln (S3h, CO_ELEMENT): Lage = GetKeyPointMat(0) (Ort und
+// Richtung von Keypoint 0, ohne Scale und Rad_2D) mal Lage des Partikels, Farbe nur die des Partikels; endlos, ohne
+// CtrlMethods, Bildfolge / Kacheln stehen (Dummys ticken nicht), die Aktion eines Modells läuft ab der Emission
+fn compile_copy(e: &Element, idx: usize, label: &str, problems: &mut Vec<String>, notes: &mut Vec<String>, head: &Block)
+    -> Option<Program> {
+    let mut own = e.clone();
+    for (k, v) in [("IsDummy", "0"), ("StartTime", "0"), ("BindEle", ""), ("DummyEle", "")] {
+        own.data.set(k, v);
+    }
+    own.keypoints.truncate(1);
+    own.loose_ctrls.clear();
+    if own.keypoints.is_empty() {
+        own.keypoints.push(Default::default());
+    }
+    own.keypoints[0].data.set("TimeSpan", "-1");
+    let plain = |kps: &mut Vec<KeyPoint>| {
+        for k in kps.iter_mut() {
+            k.color = [1.0; 4];
+            k.scale = 1.0;
+            k.rad = 0.0;
+            k.ctrls.clear();
+            k.curves.clear();
+        }
+    };
+    let mut p = Program {
+        play_speed: 1.0,
+        default_alpha: 1.0,
+        default_scale: 1.0,
+        global_loop: 3000.0,
+        head_flags: bit(head.get("2DRender").map(text::to_bool).unwrap_or(false), HEAD_2D_RENDER),
+        ..Default::default()
+    };
+    if e.id == 160 {
+        let mut m = compile_model(&own, idx, label, problems, notes, head)?;
+        plain(&mut m.keypoints);
+        m.mflags |= MO_FADE; // das Alpha kommt vom Partikel
+        p.models.push(m);
+        if let Some(ps) = pixel_shader(e, BL_MODEL, 0) {
+            p.shaders.push(ps);
+        }
+    } else {
+        let mut r = compile_ring(&own, idx, &mut p, label, problems, notes, head)?;
+        plain(&mut r.keypoints);
+        r.tex_interval = f32::MAX;
+        r.speed1 = 0.0;
+        r.speed2 = 0.0;
+        p.rings.push(r);
+        if let Some(ps) = pixel_shader(e, BL_RING, 0) {
+            p.shaders.push(ps);
+        }
+    }
+    Some(p)
 }
 
 // Texturen in der Reihenfolge, in der das Paket sie liest (Decals, Partikel, Ringe; pack.rs program) - sonst gäbe eine GFX mit
@@ -618,9 +734,7 @@ fn compile_ribbon(e: &Element, idx: usize, p: &mut Program, label: &str, problem
     let n_before = problems.len();
     let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
     // Pixel-Shader (ShaderFile / PSConst): S3f, compile_parsed hängt sie über pixel_shader an (Modus 1 - 6)
-    if d0.get("DummyEle").map(|v| !v.trim().is_empty() && v.trim() != "0").unwrap_or(false) {
-        problems.push(format!("{}: DummyEle am Band noch nicht nativ", label));
-    }
+    // DummyEle am Band wertet das Original nicht aus (nur Partikel nutzen m_pDummy)
     if !e.loose_ctrls.is_empty() {
         problems.push(format!("{}: CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
@@ -740,6 +854,115 @@ fn compile_ribbon(e: &Element, idx: usize, p: &mut Program, label: &str, problem
             k.dir = [std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2];
         }
     }
+    Some(r)
+}
+
+// Blitz-Schweif 180 (S3k, A3DLtnTrail wie create_id_180.gd): als Band mit RB_LTN (ltrail.rs)
+fn compile_ltn_trail(e: &Element, idx: usize, p: &mut Program, label: &str, problems: &mut Vec<String>, notes: &mut Vec<String>,
+    head: &Block) -> Option<Ribbon> {
+    let d0 = &e.data;
+    let n_before = problems.len();
+    let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
+    if !e.loose_ctrls.is_empty() || !e.affectors.is_empty() {
+        problems.push(format!("{}: Affektoren / CtrlMethods ohne Keypoint noch nicht nativ", label));
+    }
+    if d0.get("BindEle").map(|v| !v.trim().is_empty() && v.trim() != "0").unwrap_or(false) {
+        problems.push(format!("{}: BindEle am Blitz-Schweif noch nicht nativ", label)); // in keiner GFX der Spieldaten
+    }
+    if problems.len() > n_before {
+        return None;
+    }
+    if truthy("IsDummy") || e.keypoints.is_empty() {
+        notes.push(format!("{}: IsDummy oder ohne Keypoints - nicht gezeichnet", label));
+        return None;
+    }
+    if truthy("EnableMat") || truthy("EnablePos") {
+        notes.push(format!("{}: EnableMat / EnablePos (Lage vom Spiel) - folgt wie bei den Knoten den Keypoints", label));
+    }
+    let nf = |k: &str, n: usize, def: f32| d0.nth(k, n).map(text::to_float).unwrap_or(def);
+    let mut r = ribbon_base(e, idx, p, head);
+    r.rflags = RB_LTN | bit(d0.get("Bind").map(|v| !text::to_bool(v)).unwrap_or(false), RB_WORLD);
+    r.seg_life = d0.get("SegLife").map(|v| text::to_int(v) as f32).unwrap_or(1000.0);
+    r.org1 = d0.nth("Pos", 0).map(text::to_vec::<3>).unwrap_or([0.0; 3]);
+    r.org2 = d0.nth("Pos", 1).map(text::to_vec::<3>).unwrap_or([0.0; 3]);
+    r.extra = vec![nf("Amp", 0, 0.05), nf("Amp", 1, 0.08), (godot_hash(&format!("Element_{}_0_ID_180", idx + 1)) & 0xFFFF) as f32];
+    Some(r)
+}
+
+// Gemeinsames der Bänder mit eigenem Rechenweg (180, 220): Mischen, Textur, Zeichenrang, Zeiten, Keypoints
+fn ribbon_base(e: &Element, idx: usize, p: &mut Program, head: &Block) -> Ribbon {
+    let d0 = &e.data;
+    let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
+    let (start, total0, endless) = element_times(e);
+    let zero = total0 <= start && !endless;
+    let dest = d0.get("DestBlend").unwrap_or("");
+    let layer = d0.get("RenderLayer").map(|v| text::to_int(v) as i32).unwrap_or(0);
+    let rank = LAYER_RANK.iter().find(|(l, _)| *l == layer).map(|(_, r)| *r).unwrap_or(0);
+    let tex = match d0.get("TexFile") {
+        Some(t) if !t.is_empty() => match p.textures.iter().position(|x| x == t) {
+            Some(i) => i as i32,
+            None => {
+                p.textures.push(t.to_string());
+                (p.textures.len() - 1) as i32
+            }
+        },
+        _ => -1,
+    };
+    let z_on = d0.get("ZEnable").map(text::to_bool).unwrap_or(true) && !head.get("2DRender").map(text::to_bool).unwrap_or(false);
+    Ribbon {
+        priority: (rank * ORDER_STEP + (idx as i32).clamp(0, ORDER_STEP - 1)).clamp(PRIORITY_MIN + 1, PRIORITY_MAX),
+        tex,
+        flags: bit(dest == "2" || dest == "4", EL_BLEND_ADD)
+            | bit(d0.get("SrcBlend").unwrap_or("5").trim() == "2", EL_SRC_ONE)
+            | bit(endless, EL_ENDLESS)
+            | bit(d0.has("CanDoFadeOut") && !truthy("CanDoFadeOut"), EL_NO_FADE)
+            | bit(zero, EL_ZERO_SPAN)
+            | bit(!z_on, EL_NO_ZTEST),
+        start,
+        total: if zero { start + 3000.0 } else { total0 },
+        repeat: d0.get("RepeatCount").map(|v| text::to_int(v) as f32).unwrap_or(1.0),
+        delay: d0.get("RepeatDelay").map(|v| text::to_int(v) as f32).unwrap_or(0.0),
+        kp0_color: [1.0; 4],
+        kp0_dir: [0.0, 0.0, 0.0, 1.0],
+        kp0_scale: 1.0,
+        path: keypoints_of(e),
+        ..Default::default()
+    }
+}
+
+// Physik-Partikel 220 (S3k, A3DPhysEmitter wie create_id_220.gd): als Band mit RB_PHYS (phys.rs). Die Werte der .gphy neben der
+// GFX schreibt der Paketbau als Zeile PhysParams hinter PhysDesc (Export/client_gfx.gd phys_line)
+fn compile_phys(e: &Element, idx: usize, p: &mut Program, label: &str, problems: &mut Vec<String>, notes: &mut Vec<String>,
+    head: &Block) -> Option<Ribbon> {
+    let d0 = &e.data;
+    let n_before = problems.len();
+    let truthy = |k: &str| d0.get(k).map(text::to_bool).unwrap_or(false);
+    let vals: Vec<f32> = d0.get("PhysParams").map(|v| v.split(',').map(text::to_float).collect()).unwrap_or_default();
+    if vals.len() != crate::phys::PARAMS {
+        problems.push(format!("{}: Physik-Partikel ohne PhysParams (Paketbau)", label));
+    }
+    let bound = d0.get("BindEle").map(|v| !v.trim().is_empty() && v.trim() != "0").unwrap_or(false);
+    let tiles = ["TexRow", "TexCol"].iter().any(|k| d0.get(k).map(|v| text::to_int(v) > 1).unwrap_or(false));
+    if !e.loose_ctrls.is_empty() || !e.affectors.is_empty() || bound || tiles || truthy("TileMode") || truthy("Warp") {
+        problems.push(format!("{}: Affektoren / BindEle / Bildfolge / Warp an Physik-Partikeln noch nicht nativ", label)); // kommt nicht vor
+    }
+    if problems.len() > n_before {
+        return None;
+    }
+    if truthy("IsDummy") || e.keypoints.is_empty() {
+        notes.push(format!("{}: IsDummy oder ohne Keypoints - nicht gezeichnet", label));
+        return None;
+    }
+    let mut r = ribbon_base(e, idx, p, head);
+    r.rflags = RB_PHYS;
+    r.extra = vals;
+    let fl = |k: &str, def: f32| f(d0, k, def);
+    r.extra.extend([fl("ParWidth", 1.0), fl("ParHeight", 1.0), fl("ScaleMin", 1.0), fl("ScaleMax", 1.0), fl("RotMin", 0.0), fl("RotMax", 0.0)]);
+    for k in ["ColorMin", "ColorMax"] {
+        r.extra.extend(d0.get(k).map(text::argb_int).unwrap_or([1.0; 4]));
+    }
+    r.extra.push(fl("IsFaceToView", 1.0));
+    r.extra.push((godot_hash(&format!("Element_{}_0_ID_220", idx + 1)) & 0xFFFF) as f32);
     Some(r)
 }
 
@@ -1208,6 +1431,9 @@ fn compile_ring(e: &Element, idx: usize, p: &mut Program, label: &str, problems:
     };
     let z_on = d0.get("ZEnable").map(text::to_bool).unwrap_or(true) && !head.get("2DRender").map(text::to_bool).unwrap_or(false);
     let sects = d0.get("Sects").map(text::to_int).unwrap_or(0);
+    // Paraboloid 190 (S3i): Ringzahl wie A3DParaboloid::Build, in f32 wie dort (0,6 / 0,1 = 6)
+    let shell = e.id == 190;
+    let circles = ((f(d0, "height", 0.0) / 0.1f32) as i32).clamp(1, 8) as u32;
     Some(Ring {
         priority,
         tex,
@@ -1221,15 +1447,16 @@ fn compile_ring(e: &Element, idx: usize, p: &mut Program, label: &str, problems:
             | bit(warp, EL_WARP),
         rflags: bit(d0.get("OrgAtCenter").map(text::to_bool).unwrap_or(true), RI_ORG_CENTER)
             | bit(truthy("NoRadScale"), RI_NO_RAD_SCALE)
-            | bit(truthy("NoHeiScale"), RI_NO_HEI_SCALE),
+            | bit(truthy("NoHeiScale"), RI_NO_HEI_SCALE)
+            | bit(shell, RI_PARABOLOID),
         start,
         total,
         repeat: d0.get("RepeatCount").map(|v| text::to_int(v) as f32).unwrap_or(1.0),
         delay: d0.get("RepeatDelay").map(|v| text::to_int(v) as f32).unwrap_or(0.0),
-        radius: f(d0, "Radius", 0.0),
-        height: f(d0, "Height", 0.0),
+        radius: if shell { f(d0, "Coeff", 1.0) } else { f(d0, "Radius", 0.0) },
+        height: if shell { f(d0, "height", 0.0) } else { f(d0, "Height", 0.0) },
         pitch: f(d0, "Pitch", 0.0),
-        sects: if sects <= 0 { 0 } else { sects as u32 },
+        sects: if shell { circles * PARABOLOID_SEGS } else if sects <= 0 { 0 } else { sects as u32 },
         tex_row: d0.get("TexRow").map(|v| text::to_int(v) as f32).unwrap_or(1.0),
         tex_col: d0.get("TexCol").map(|v| text::to_int(v) as f32).unwrap_or(1.0),
         tex_interval: d0.get("TexInterval").map(|v| text::to_int(v) as f32).unwrap_or(50.0),
@@ -1255,9 +1482,6 @@ fn compile_model(e: &Element, idx: usize, label: &str, problems: &mut Vec<String
         problems.push(format!("{}: Affektoren / CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
     // CurveMove 110: S3g, keypoints_of baut die Pfade (kpeval.rs)
-    if truthy("FacingDir") {
-        problems.push(format!("{}: FacingDir am Modell noch nicht nativ", label));
-    }
     if problems.len() > n_before {
         return None;
     }
@@ -1269,7 +1493,12 @@ fn compile_model(e: &Element, idx: usize, label: &str, problems: &mut Vec<String
         notes.push(format!("{}: Modell ohne Keypoints - nicht gezeichnet", label));
         return None;
     }
-    let path = d0.get("ModelPath").map(|v| v.trim().to_string()).unwrap_or_default();
+    // ECModel 230 (S3k, A3DGFXECModel wie create_id_230.gd): ganzes Spielmodell aus einer .ecm mit einer kombinierten Aktion
+    let ecm = e.id == 230;
+    let path = d0.get(if ecm { "ECMPath" } else { "ModelPath" }).map(|v| v.trim().to_string()).unwrap_or_default();
+    if ecm && f(d0, "LDType", 0.0) != 0.0 {
+        notes.push(format!("{}: LDType (Haut / Modell des Zaubernden) - zeigt wie bei den Knoten die .ecm", label));
+    }
     if path.is_empty() {
         notes.push(format!("{}: Modell ohne ModelPath - nicht gezeichnet", label));
         return None;
@@ -1279,6 +1508,7 @@ fn compile_model(e: &Element, idx: usize, label: &str, problems: &mut Vec<String
     let dest = d0.get("DestBlend").unwrap_or("6").trim();
     let z_on = d0.get("ZEnable").map(text::to_bool).unwrap_or(true) && !head.get("2DRender").map(text::to_bool).unwrap_or(false);
     let keypoints = keypoints_of(e);
+    let act = d0.get(if ecm { "ECMActName" } else { "ModelActName" }).map(|v| v.trim().to_string()).unwrap_or_default();
     // gfx_model_160.gd _can_fade: Keypoint-Farbe unter 1, 105 mit fallendem Alpha, 107, 108 mit Stufen unter 1
     let fade = keypoints.iter().any(|k| {
         k.color[3] < 0.999
@@ -1299,7 +1529,11 @@ fn compile_model(e: &Element, idx: usize, label: &str, problems: &mut Vec<String
             | bit(d0.has("CanDoFadeOut") && !truthy("CanDoFadeOut"), EL_NO_FADE)
             | bit(total0 <= start && !endless, EL_ZERO_SPAN)
             | bit(!z_on, EL_NO_ZTEST),
-        mflags: bit(truthy("AlphaCmp"), MO_ALPHA_CMP) | bit(truthy("WriteZ"), MO_WRITE_Z) | bit(fade, MO_FADE),
+        mflags: bit(truthy("AlphaCmp") && !ecm, MO_ALPHA_CMP)
+            | bit(truthy("WriteZ") || ecm, MO_WRITE_Z)
+            | bit(fade, MO_FADE)
+            | bit(ecm, MO_ECM)
+            | bit(!ecm && truthy("FacingDir") && act.is_empty(), MO_FACING),
         index: idx as u32,
         layer: d0.get("RenderLayer").map(|v| text::to_int(v) as i32).unwrap_or(0),
         start,
@@ -1308,7 +1542,7 @@ fn compile_model(e: &Element, idx: usize, label: &str, problems: &mut Vec<String
         delay: d0.get("RepeatDelay").map(|v| text::to_float(v)).unwrap_or(0.0),
         loops: d0.get("Loops").map(|v| text::to_int(v) as i32).unwrap_or(1),
         path,
-        act: d0.get("ModelActName").map(|v| v.trim().to_string()).unwrap_or_default(),
+        act,
         keypoints,
         bind: None,
     })
@@ -1328,9 +1562,6 @@ fn compile_lightning(e: &Element, idx: usize, p: &mut Program, label: &str, prob
     // Pixel-Shader (ShaderFile / PSConst): S3f, compile_parsed hängt sie über pixel_shader an (Modus 1 - 6)
     if !e.loose_ctrls.is_empty() || !e.affectors.is_empty() {
         problems.push(format!("{}: Affektoren / CtrlMethods ohne Keypoint noch nicht nativ", label));
-    }
-    if e.keypoints.iter().skip(1).any(|k| k.ctrls.iter().any(|c| c.ctype == 110)) {
-        problems.push(format!("{}: CtrlType 110 (Pfad) außerhalb von Keypoint 0 noch nicht nativ", label));
     }
     if truthy("WaveMoving") || d0.has("DestNum") || d0.has("Deviation") {
         problems.push(format!("{}: WaveMoving / Amplituden-Kurve / Deviation am Blitz noch nicht nativ", label));
@@ -1385,6 +1616,7 @@ fn compile_lightning(e: &Element, idx: usize, p: &mut Program, label: &str, prob
     }
     let mut l = Lightning {
         kind: e.id as u32,
+        name: godot_hash(d0.get("Name").unwrap_or("").trim()),
         priority,
         tex,
         flags: bit(blend_add, EL_BLEND_ADD)
@@ -1432,7 +1664,9 @@ fn compile_lightning(e: &Element, idx: usize, p: &mut Program, label: &str, prob
         render_side: d0.get("renderside").map(|v| text::to_int(v).max(0) as u32).unwrap_or(0),
         verts_life: d0.get("vertslife").map(|v| text::to_int(v) as f32).unwrap_or(1000.0),
         kp0_span: e.keypoints[0].data.get("TimeSpan").map(text::to_float).unwrap_or(0.0),
-        keypoints: keypoints_ex(e, false), // der Pfad in Keypoint 0 formt die Kurve (S3c), bewegt das Element nicht
+        // gebogen: der Pfad in Keypoint 0 formt die Kurve (S3c, InitBuf liest nur ihn), ihre Punkte liegen fest im Raum der GFX -
+        // Pfade in weiteren Keypoints bewegen nichts. Gerade Blitze folgen ihnen (S3k).
+        keypoints: keypoints_ex(e, curve_ctrl.is_none()),
         ..Default::default()
     };
     // Breite / Alpha: Anfang, Ende (ohne Zeile = Anfang), Mitte (ohne Zeile = Mittel)
@@ -1527,6 +1761,9 @@ fn compile_grid(e: &Element, idx: usize, p: &mut Program, label: &str, problems:
     let h = d0.get("hNumber").map(text::to_int).unwrap_or(0).max(0) as usize;
     if w * h > GRID_MAX_POINTS {
         problems.push(format!("{}: Gitter mit {} Punkten zu groß", label, w * h));
+    }
+    if e.id == 211 && f(d0, "fZOffset", 0.0) != 0.0 {
+        problems.push(format!("{}: fZOffset am Gitter 211 noch nicht nativ", label)); // in keiner GFX der Spieldaten
     }
     if problems.len() > n_before {
         return None;
@@ -1625,7 +1862,11 @@ fn compile_grid(e: &Element, idx: usize, p: &mut Program, label: &str, problems:
             | bit(total0 <= start && !endless, EL_ZERO_SPAN)
             | bit(!z_on, EL_NO_ZTEST)
             | bit(warp, EL_WARP),
-        gflags: bit(truthy("RotFromView"), GR_ROT_FROM_VIEW) | bit(truthy("AffByScl"), GR_AFF_BY_SCL),
+        gflags: if e.id == 211 {
+            GR_SCREEN
+        } else {
+            bit(truthy("RotFromView"), GR_ROT_FROM_VIEW) | bit(truthy("AffByScl"), GR_AFF_BY_SCL)
+        },
         start,
         total,
         repeat: d0.get("RepeatCount").map(|v| text::to_int(v) as f32).unwrap_or(1.0),
@@ -1822,6 +2063,14 @@ fn compile_particle(e: &Element, idx: usize, p: &mut Program, label: &str, probl
     if e.affectors.iter().any(|c| c.ctype == 110) {
         problems.push(format!("{}: CtrlType 110 (Pfad) als Affector noch nicht nativ", label));
     }
+    if e.id == 122 {
+        if !d0.has("RefPoint") {
+            problems.push(format!("{}: Referenzmodell {} fehlt", label, d0.get("RefModel").unwrap_or("")));
+        }
+        if truthy("UseNormal") || !d0.get("IsBind").map(text::to_bool).unwrap_or(true) {
+            problems.push(format!("{}: UseNormal / IsBind 0 am Flächen-Emitter noch nicht nativ", label)); // kommt nicht vor
+        }
+    }
     if problems.len() > n_before {
         return None;
     }
@@ -2012,6 +2261,14 @@ fn compile_particle(e: &Element, idx: usize, p: &mut Program, label: &str, probl
     d.path = path_keypoints(e, &ctrls);
     if curve_owner {
         compile_curve_emitter(e, &mut d, label, notes);
+    }
+    if e.id == 122 {
+        // A3DMultiPlaneEmitter: Stichproben (Ort, Normale) auf den Flächen von RefModel, je Partikel eine zufällige; der Paketbau
+        // schreibt sie als Zeilen RefPoint hinter RefModel (Export/client_gfx.gd ref_lines)
+        for v in d0.kv.iter().filter(|x| x.key == "RefPoint").map(|x| text::to_vec::<6>(&x.val)) {
+            d.curve.push([v[0], v[1], v[2], 0.0]);
+            d.curve.push([v[3], v[4], v[5], 0.0]);
+        }
     }
     Some(d)
 }

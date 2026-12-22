@@ -353,6 +353,14 @@ fn emitter_init(p: &Particle, e_idx: f32, is_bind: bool, ee_rot: Q, ee_scale: f3
             };
             (area(u), gen_direction(p, e_idx, is_bind, ee_rot), rot0)
         }
+        122 => {
+            // A3DMultiPlaneEmitter::InitParticle (create_id_122.gd): zufällige Stichprobe auf den Flächen des Referenzmodells im
+            // Raum der GFX (ohne Emitter-Lage)
+            let n = p.curve.len() / 2;
+            let i = ((rnd(s, e_idx, 11.0) * n as f32) as usize).min(n.max(1) - 1) * 2;
+            let v = p.curve.get(i).copied().unwrap_or([0.0; 4]);
+            ([v[0], v[1], v[2]], gen_direction(p, e_idx, is_bind, ee_rot), p.par_ini)
+        }
         125 => {
             // A3DCurveEmitter::InitParticle (create_id_125.gd): Ort auf der Kurve nach dem Anteil der Bogenlänge, im Schlauch
             // mit Radius senkrecht zur Abschnitts-Richtung; ungebunden nur skaliert, nicht gedreht
@@ -702,21 +710,28 @@ pub fn for_each_particle(p: &Particle, active: f32, global_loop: f32, trail: Opt
     let Some((v_time, t_now, emitted, en)) = emission(p, active, global_loop) else {
         return;
     };
+    for slot in 0..p.pool {
+        if let Some((e_idx, age, t_emit)) = slot_particle(p, slot, t_now, emitted) {
+            f(e_idx, age, t_emit, v_time, eval_particle(p, e_idx, age, t_emit, &en, false, trail));
+        }
+    }
+}
+
+// Partikel im Platz slot des Pools zur Uhr t_now (emission): (Emission, Alter s, Emissionszeit s); None = Platz leer
+pub fn slot_particle(p: &Particle, slot: u32, t_now: f32, emitted: f32) -> Option<(f32, f32, f32)> {
     let pool = p.pool as f32;
     let e_last = emitted - 1.0;
-    for slot in 0..p.pool {
-        let slot = slot as f32;
-        if e_last < slot {
-            continue;
-        }
-        let e_idx = slot + pool * ((e_last - slot) / pool).floor();
-        let t_emit = (e_idx + 1.0) / p.rate;
-        let age = t_now - t_emit;
-        if age < 0.0 || age >= p.ttl {
-            continue;
-        }
-        f(e_idx, age, t_emit, v_time, eval_particle(p, e_idx, age, t_emit, &en, false, trail));
+    let slot = slot as f32;
+    if e_last < slot {
+        return None;
     }
+    let e_idx = slot + pool * ((e_last - slot) / pool).floor();
+    let t_emit = (e_idx + 1.0) / p.rate;
+    let age = t_now - t_emit;
+    if age < 0.0 || age >= p.ttl {
+        return None;
+    }
+    Some((e_idx, age, t_emit))
 }
 
 pub fn particle_quads(p: &Particle, active: f32, global_loop: f32, world: &Transform3D, cam: &Cam, gfx_alpha: f32,

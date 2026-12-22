@@ -37,6 +37,14 @@ impl Block {
         self.get(key).is_some()
     }
 
+    // Wert des ersten Eintrags dieses Namens ersetzen (fehlt er: anhängen)
+    pub fn set(&mut self, key: &str, val: &str) {
+        match self.kv.iter_mut().find(|e| e.key == key) {
+            Some(e) => e.val = val.to_string(),
+            None => self.kv.push(Kv { key: key.to_string(), val: val.to_string() }),
+        }
+    }
+
     fn push(&mut self, line: &str) {
         match line.split_once(':') {
             Some((k, v)) => self.kv.push(Kv { key: k.trim().to_string(), val: v.trim().to_string() }),

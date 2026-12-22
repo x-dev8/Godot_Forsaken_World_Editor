@@ -200,7 +200,8 @@ impl FwGfxPlayer {
                 .and_then(|k| p.grids.get(k)) {
                 // Gitter 210: Ecken aller Felder im Raum der GFX
                 let mut q = Quad::default();
-                crate::grid::grid_quads(g, self.time_ms as f32, p.global_loop, cam, 1.0, &mut q, &mut |qd: &Quad| {
+                crate::grid::grid_quads(g, self.time_ms as f32, p.global_loop, cam,
+                    &crate::grid::cam_axes(&world, &crate::peval::Cam::from(cam_xf)), 1.0, &mut q, &mut |qd: &Quad| {
                     for k in 0..4 {
                         out.push(Vector3::new(qd.pos[k][0], qd.pos[k][1], qd.pos[k][2]));
                     }
@@ -209,7 +210,8 @@ impl FwGfxPlayer {
                 .and_then(|k| p.ribbons.get(k)) {
                 // Band 110: Ecken des gezeigten Stücks im Raum der GFX (ohne Lage-Geschichte)
                 let mut q = Quad::default();
-                crate::ribbon::ribbon_quads(r, self.time_ms as f32, p.global_loop, 1.0, None, &mut q, &mut |qd: &Quad| {
+                crate::draw::any_ribbon_quads(p, r, self.time_ms as f32, p.global_loop,
+                    &crate::grid::cam_axes(&world, &crate::peval::Cam::from(cam_xf)), 1.0, &mut q, &mut |qd: &Quad| {
                     for k in 0..4 {
                         out.push(Vector3::new(qd.pos[k][0], qd.pos[k][1], qd.pos[k][2]));
                     }
@@ -217,7 +219,7 @@ impl FwGfxPlayer {
             } else if let Some(r) = (i as usize).checked_sub(p.decals.len() + p.particles.len()).and_then(|k| p.rings.get(k)) {
                 // Ring (G8a): Ecken aller Segmente im Raum der GFX
                 let mut q = Quad::default();
-                crate::ring::ring_quads(r, self.time_ms as f32, p.global_loop, 1.0, &mut q, &mut |qd: &Quad| {
+                crate::ring::ring_quads(r, self.time_ms as f32, p.global_loop, 1.0, [1.0; 3], &mut q, &mut |qd: &Quad| {
                     for k in 0..4 {
                         out.push(Vector3::new(qd.pos[k][0], qd.pos[k][1], qd.pos[k][2]));
                     }
@@ -304,6 +306,7 @@ pub fn element_info(p: &Program, i: usize) -> VarDictionary {
             put(&mut d, "src_one", e.has(EL_SRC_ONE));
             put(&mut d, "z_off", e.has(EL_NO_ZTEST));
             put(&mut d, "warp", e.has(EL_WARP));
+            put(&mut d, "warp_tl", e.has(EL_WARP) && e.gflags & crate::program::GR_SCREEN != 0);
             put(&mut d, "priority", e.priority as i64);
             return d;
         }

@@ -7,11 +7,13 @@
 //     Keypoint-Richtung (lokales Z) und der Blickrichtung, Scale nur mit AffByScl - hier im Raum der GFX gerechnet (der
 //     Maßstab der GFX kommt mit der Lage der Instanz dazu).
 //   - Textur: U über die Spalten, V über die Zeilen (Spiegeln), Bildfolge bzw. Kacheln ab StartTime, dann UVExchg.
+//   - 211 (GR_SCREEN, create_id_211.gd): dieselben Punkte flach zum Bildschirm um den Ort des Keypoints.
 // Je Feld ein Viereck mit der Diagonale des Index-Puffers der Knoten (0, 1, 2 / 1, 3, 2), Farbe je Ecke.
 
 use crate::eval::Quad;
 use crate::kpeval;
 use crate::program::*;
+use godot::builtin::{Transform3D, Vector3};
 
 fn qmul(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
     [
@@ -30,6 +32,17 @@ fn norm(a: [f64; 3]) -> [f64; 3] {
 }
 fn gmod(x: f32, y: f32) -> f32 {
     x - y * (x / y).floor()
+}
+
+// Rechts und Oben der Kamera im Raum der GFX (Länge 1): der Maßstab der GFX kommt mit der Lage der Instanz dazu
+pub fn cam_axes(world: &Transform3D, cam: &crate::peval::Cam) -> [[f32; 3]; 2] {
+    let inv = world.basis.inverse();
+    let ax = |v: [f32; 3]| {
+        let d = inv * Vector3::new(v[0], v[1], v[2]);
+        let l = d.length().max(0.000001);
+        [d.x / l, d.y / l, d.z / l]
+    };
+    [ax(cam.right), ax(cam.up)]
 }
 
 // Höchstens so viele Vierecke: ein Feld je Viereck
@@ -69,10 +82,12 @@ fn point(g: &Grid, idx: usize, t: f32) -> ([f64; 3], [f64; 4]) {
 }
 
 // Vierecke des Gitters zur GFX-Zeit active (ms) im Raum der GFX; cam = Kamera im Raum der GFX (RotFromView), gfx_alpha
-// schon mit DefaultAlpha. out bekommt jedes Viereck (Farbe je Ecke).
-pub fn grid_quads(g: &Grid, active: f32, global_loop: f32, cam: [f32; 3], gfx_alpha: f32, q: &mut Quad,
+// schon mit DefaultAlpha, axes = Rechts und Oben der Kamera im Raum der GFX (cam_axes, Gitter 211). out bekommt jedes Viereck
+// (Farbe je Ecke).
+pub fn grid_quads(g: &Grid, active: f32, global_loop: f32, cam: [f32; 3], axes: &[[f32; 3]; 2], gfx_alpha: f32, q: &mut Quad,
                   out: &mut dyn FnMut(&Quad)) {
-    q.warp_tl = false; // 3D-Gitter 210 (2D 211 ist nicht nativ)
+    let screen = g.gflags & GR_SCREEN != 0;
+    q.warp_tl = screen && g.has(EL_WARP); // 2D: Bildschirm-Warp (A3DTLWARPVERTEX), 3D: A3DWARPVERTEX
     let (w, h) = (g.w as usize, g.h as usize);
     if g.keypoints.is_empty() || w < 2 || h < 2 || g.points.len() < w * h {
         return;
@@ -95,7 +110,21 @@ pub fn grid_quads(g: &Grid, active: f32, global_loop: f32, cam: [f32; 3], gfx_al
     let aff = g.gflags & GR_AFF_BY_SCL != 0;
     let k_scale = st.scale;
     // Lage eines Gitterpunkts im Raum der GFX
-    let place: Box<dyn Fn([f64; 3]) -> [f64; 3]> = if g.gflags & GR_ROT_FROM_VIEW != 0 {
+    let place: Box<dyn Fn([f64; 3]) -> [f64; 3]> = if screen {
+        // Fill_Verts_2D: Mitte = Keypoint-Ort, Größe = Bildschirm-Breite einer Einheit dort -> Fläche durch die Mitte
+        // parallel zum Bildschirm; Rad_2D dreht im Uhrzeigersinn, Richtung / Scale / AffByScl / RotFromView wirken nicht
+        let c = st.pos;
+        let (s, co) = st.rad.sin_cos();
+        let ax = *axes;
+        Box::new(move |p: [f64; 3]| {
+            let (x, y) = (p[0] * co + p[1] * s, p[1] * co - p[0] * s);
+            let mut v = c;
+            for k in 0..3 {
+                v[k] += ax[0][k] as f64 * x + ax[1][k] as f64 * y;
+            }
+            v
+        })
+    } else if g.gflags & GR_ROT_FROM_VIEW != 0 {
         let c = st.pos;
         let mut dir = kpeval::qrot(st.dir, [0.0, 0.0, 1.0]);
         let mut view = [c[0] - cam[0] as f64, c[1] - cam[1] as f64, c[2] - cam[2] as f64];
@@ -163,7 +192,7 @@ pub fn grid_quads(g: &Grid, active: f32, global_loop: f32, cam: [f32; 3], gfx_al
                 color[k] = ((c[k] * diffuse[k] / 256.0).floor() / 255.0) as f32;
             }
             color[3] *= gfx_alpha;
-            if g.has(EL_WARP) {
+            if g.has(EL_WARP) && !screen {
                 color[3] *= 0.5; // Warp wie das Original: A3DGridDecalEx::DrawToBuffer Alpha * 0,5
             }
             verts.push(([v[0] as f32, v[1] as f32, v[2] as f32], color, uv_of(col, row)));
@@ -181,6 +210,7 @@ pub fn grid_quads(g: &Grid, active: f32, global_loop: f32, cam: [f32; 3], gfx_al
                 q.pos[k] = verts[*i].0;
                 q.ccol[k] = verts[*i].1;
                 q.uv[k] = verts[*i].2;
+                q.wuv[k] = [(*i % w) as f32 / (w - 1) as f32, (*i / w) as f32 / (h - 1) as f32]; // Bildschirm-Warp
             }
             q.color = q.ccol[0];
             out(q);

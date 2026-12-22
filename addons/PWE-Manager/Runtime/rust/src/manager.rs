@@ -67,7 +67,7 @@ use crate::ring;
 use crate::peval::{self, Cam, Trail, TRAIL_N};
 use crate::pack;
 use crate::player::element_info;
-use crate::program::{Container, Light, Program, CO_DUMMY, CO_GSCALE, CO_LOOP, EL_ENDLESS, PA_DUMMY, PA_FACING, EL_NO_FADE, LI_DIRECTIONAL, LI_SPOT, NO_LOOP_MS, PA_3D, PA_BIND_ELE, HEAD_FACE, HEAD_FADE, HEAD_NO_DIR, HEAD_SHAKE, SO_2D};
+use crate::program::{Container, Light, Program, CO_DUMMY, CO_ELEMENT, CO_GSCALE, CO_LOOP, PA_BIND, RB_DUMMY, EL_ENDLESS, PA_DUMMY, PA_FACING, EL_NO_FADE, LI_DIRECTIONAL, LI_SPOT, NO_LOOP_MS, PA_3D, PA_BIND_ELE, HEAD_FACE, HEAD_FADE, HEAD_NO_DIR, HEAD_SHAKE, SO_2D};
 use crate::FwGfxPack;
 
 const PROCESS_PRIORITY: i32 = 100;
@@ -139,6 +139,9 @@ struct Inst {
     dkids: Vec<Vec<usize>>,        // DummyEle: je dummy_elems der Vorlage je Pool-Platz die Kind-Instanz
     eff_alpha: f64,                // Alpha dieses Bilds (GFX_Alpha der Elemente)
     eff_fading: bool,              // blendet aus (Elemente mit CanDoFadeOut 0 sind weg)
+    // S3k: Endpunkte gerader Blitze vom Spiel (Name des Elements als Hash, 0 Anfang / 1 Ende, Ort in der Welt)
+    ltn_ends: Vec<(u32, u8, Vector3)>,
+    tint: [f32; 3],                // S3h: Farbe des Partikels an einer Element-Kopie (Ring, Modell), sonst weiß
     sounds: Vec<SoundSlot>,        // S3a: je Klang-Element der Vorlage
     shake: Option<Box<Shake>>,     // S3a: Kamerawackeln (nur oberste Instanzen mit ShakeCam)
     models: Vec<Option<Gd<Node3D>>>, // S3d: je Modell-Element der Vorlage der Halter (fw_gfx_model.gd)
@@ -391,6 +394,20 @@ impl FwGfxManager {
         }
     }
 
+    /// Endpunkt eines geraden Blitzes 150 der Instanz vom Spiel (A3DGFXEx::SetParam ID_PARAM_LTN_POS1 / 2, S3k): Name des
+    /// Elements als String.hash(), which 0 = Anfang, 1 = Ende, Ort in der Welt; wirkt an Blitzen mit Pos1Enable / Pos2Enable
+    #[func]
+    fn set_lightning_end(&mut self, h: i64, name_hash: i64, which: i64, pos: Vector3) {
+        if let Some(i) = self.slot(h) {
+            let key = (name_hash as u32, (which != 0) as u8);
+            let ends = &mut self.insts[i].ltn_ends;
+            match ends.iter_mut().find(|e| (e.0, e.1) == key) {
+                Some(e) => e.2 = pos,
+                None => ends.push((key.0, key.1, pos)),
+            }
+        }
+    }
+
     /// Nach seconds Sekunden ausblenden (fade_ms; 0 = sofort weg); seconds < 0 = ohne Grenze
     #[func]
     fn set_life(&mut self, h: i64, seconds: f64, fade_ms: f64) {
@@ -567,7 +584,7 @@ impl FwGfxManager {
                     None
                 };
                 let mut ext = fill(tpl, &mut self.batches, &mut self.quad, inst.time_ms, inst.once, inst.eff_alpha,
-                    inst.eff_fading, inst.world, cam, &pcam, scale, trail);
+                    inst.eff_fading, inst.world, cam, &pcam, scale, trail, inst.tint, &inst.ltn_ends);
                 if tpl.gpu && !tpl.prog.particles.is_empty() {
                     // G3: Reichweite der Partikel lernen (nur bis die Vorlage gelernt ist, je Bild an einer Instanz der
                     // Vorlage), dann je Emitter eine Zeile
@@ -827,8 +844,8 @@ impl FwGfxManager {
         // Bänder 110: Ecken in der Welt (mit der Lage-Geschichte)
         let mut q = Quad::default();
         for rb in &tpl.prog.ribbons {
-            crate::ribbon::ribbon_quads(rb, inst.time_ms as f32, global_loop, 1.0, if has_trail { Some(&self.trail) } else { None },
-                &mut q, &mut |qd: &Quad| {
+            crate::draw::own_ribbon_quads(rb, inst.time_ms as f32, global_loop, max_scale(&inst.world),
+                &crate::grid::cam_axes(&inst.world, &pcam), 1.0, if has_trail { Some(&self.trail) } else { None }, &mut q, &mut |qd: &Quad| {
                     for k in 0..4 {
                         out.push(inst.world * Vector3::new(qd.pos[k][0], qd.pos[k][1], qd.pos[k][2]));
                     }
@@ -1030,6 +1047,7 @@ impl FwGfxManager {
                 crate::player::put_shader(&mut d, prog, crate::program::BL_MODEL, j); // S3f Teil 2: .sdr am Modell
                 d.set("path", &GString::from(&m.path));
                 d.set("act", &GString::from(&m.act));
+                d.set("ecm", m.mo(crate::program::MO_ECM)); // ECModel 230: path = ECMPath
                 d.set("loops", m.loops as i64);
                 d.set("add", m.has(crate::program::EL_BLEND_ADD));
                 d.set("src_one", m.has(crate::program::EL_SRC_ONE));
@@ -1150,7 +1168,7 @@ impl FwGfxManager {
         let learn_need = (prog.length_ms() as f64).max(CULL_LEARN_MIN_MS);
         // Lage-Geschichte: so lang wie die längste Lebensdauer ungebundener Partikel bzw. SegLife der Bänder mit Bind 0
         let ttl = prog.particles.iter().filter(|q| !q.pa(crate::program::PA_BIND)).map(|q| q.ttl)
-            .chain(prog.ribbons.iter().filter(|r| r.rflags & crate::program::RB_WORLD != 0).map(|r| r.seg_life / 1000.0))
+            .chain(prog.ribbons.iter().filter(|r| r.rflags & crate::program::RB_WORLD != 0).map(|r| crate::draw::ribbon_history_s(r)))
             .fold(0.0f32, f32::max);
         let trail_step_ms = if ttl > 0.0 {
             (ttl as f64 * 1000.0 / (TRAIL_N - 1) as f64).clamp(TRAIL_STEP_MIN_MS, TRAIL_STEP_MAX_MS)
@@ -1231,7 +1249,7 @@ impl FwGfxManager {
         let per: Vec<usize> = self.templates[t].prog.decals.iter().map(|d| if d.kind == 102 { 2 } else { 1 })
             .chain(self.templates[t].prog.particles.iter().map(|q| if gpu { 0 } else { q.pool as usize }))
             .chain(self.templates[t].prog.rings.iter().map(|r| if r.sects == 0 { ring::DEFAULT_SECTS } else { r.sects } as usize))
-            .chain(self.templates[t].prog.ribbons.iter().map(crate::ribbon::max_quads))
+            .chain(self.templates[t].prog.ribbons.iter().map(|r| crate::draw::ribbon_cap(&self.templates[t].prog, r)))
             .chain(self.templates[t].prog.grids.iter().map(crate::grid::max_quads))
             .chain(self.templates[t].prog.lightnings.iter().map(crate::ltn::max_quads))
             .collect();
@@ -1345,7 +1363,7 @@ impl FwGfxManager {
                     gen: 0, live: false, tpl: 0, time_ms: 0.0, speed: 1.0, alpha: 1.0, once: false, life: -1.0,
                     life_fade: 0.0, fading: None, bind: Bind::World, world: Transform3D::IDENTITY, shown: false,
                     lights: Vec::new(), check_in: 0.0, hist: Vec::new(), idle: false, level: 0, kids: Vec::new(), dkids: Vec::new(),
-                    eff_alpha: 1.0, eff_fading: false, sounds: Vec::new(), shake: None, models: Vec::new(),
+                    eff_alpha: 1.0, eff_fading: false, ltn_ends: Vec::new(), tint: [1.0; 3], sounds: Vec::new(), shake: None, models: Vec::new(),
                 });
                 self.insts.len() - 1
             }
@@ -1364,7 +1382,7 @@ impl FwGfxManager {
             check_in: (i % 30) as f64 * CULL_REFRESH / 30.0, // Nachrechnen ausgelassener Instanzen über die Bilder verteilt
             hist: std::mem::take(&mut self.insts[i].hist), // Speicher wiederverwenden
             idle: false,
-            level, kids: Vec::new(), dkids: Vec::new(), eff_alpha: 1.0, eff_fading: false, sounds, shake, models: Vec::new(),
+            level, kids: Vec::new(), dkids: Vec::new(), eff_alpha: 1.0, eff_fading: false, ltn_ends: Vec::new(), tint: [1.0; 3], sounds, shake, models: Vec::new(),
         };
         self.insts[i].hist.clear();
         // S3d: Modell-Halter je Modell-Element (aus dem Vorrat der Vorlage, sonst Kopie des Halters von set_models)
@@ -1454,6 +1472,9 @@ impl FwGfxManager {
             if let Some(mut n) = m {
                 if n.is_instance_valid() {
                     n.set_visible(false);
+                    if self.templates[t_models].prog.models.get(j).map(|m| m.mo(crate::program::MO_ECM)).unwrap_or(false) {
+                        n.call_deferred("fw_release", &[]); // seine CoGfx und Aktions-Ereignisse beenden
+                    }
                     if let Some(pool) = self.templates[t_models].model_pool.get_mut(j) {
                         pool.push(n);
                     }
@@ -1679,7 +1700,7 @@ impl FwGfxManager {
     fn tick_models(&mut self, i: usize) {
         let t = self.insts[i].tpl;
         let inst = &self.insts[i];
-        let (time, world, alpha) = (inst.time_ms, inst.world, inst.eff_alpha);
+        let (time, world, alpha, tint) = (inst.time_ms, inst.world, inst.eff_alpha, inst.tint);
         let show = inst.shown && alpha > HIDE_ALPHA as f64;
         let fading = inst.eff_fading;
         let global_loop = if inst.once { NO_LOOP_MS } else { self.templates[t].prog.global_loop } as f64;
@@ -1696,7 +1717,7 @@ impl FwGfxManager {
             let mut n = n.clone();
             match st {
                 Some((local, c, action_ms, span)) => {
-                    let color = Color::from_rgba(c[0], c[1], c[2], c[3] * alpha as f32);
+                    let color = Color::from_rgba(c[0] * tint[0], c[1] * tint[1], c[2] * tint[2], c[3] * alpha as f32);
                     n.call("fw_apply", &[world.to_variant(), local.to_variant(), color.to_variant(), action_ms.to_variant(),
                         span.to_variant()]);
                 }
@@ -1813,6 +1834,7 @@ impl FwGfxManager {
             let (sub_alpha, sub_scale) = (sub.default_alpha as f64, sub.default_scale);
             let (sub_flags, sub_head) = (sub.head_flags, &sub.head);
             let gscale = c.cflags & CO_GSCALE != 0;
+            let element = c.cflags & CO_ELEMENT != 0;
             let pool = part.pool as i64;
             let bound_en = if part.pa(PA_BIND_ELE) { peval::emission(part, time as f32, global_loop).map(|x| x.3) } else { None };
             peval::for_each_particle(part, time as f32, global_loop, trail, &mut |e_idx, age, t_emit, _v, pt| {
@@ -1837,7 +1859,15 @@ impl FwGfxManager {
                     }
                 };
                 let mut s = pt.size * sub_scale;
-                if !gscale && parent_scale.abs() > 0.000001 {
+                if element {
+                    // Ring / Modell (TickDummy matPar): Keypoint-Scale des Emitters nur gebunden oder mit Facing, der Maßstab
+                    // der GFX nicht an ungebundenen Partikeln ohne Facing
+                    if part.pa(PA_FACING) || part.pa(PA_BIND) {
+                        s *= pt.k_scale;
+                    } else if parent_scale.abs() > 0.000001 {
+                        s /= parent_scale;
+                    }
+                } else if !gscale && parent_scale.abs() > 0.000001 {
                     s /= parent_scale;
                 }
                 reach = reach.max(v3(pt.pos).length() + s.abs() * sub_radius);
@@ -1856,6 +1886,9 @@ impl FwGfxManager {
                     if sub_flags & HEAD_FADE != 0 {
                         a = head::fade_alpha(sub_head, c.distance_to(kid.world.origin)) * sub_alpha;
                     }
+                }
+                if element {
+                    kid.tint = [pt.col[0], pt.col[1], pt.col[2]];
                 }
                 kid.time_ms = age as f64 * 1000.0 * speed;
                 kid.eff_alpha = a;
@@ -2018,7 +2051,8 @@ fn bone_world(sk: &Gd<Skeleton3D>, bone: i32) -> Option<Transform3D> {
 #[allow(clippy::too_many_arguments)]
 // -> weiteste gezeichnete Ecke vom Ursprung der GFX (Raum der GFX; G2)
 fn fill(tpl: &Template, batches: &mut [Batch], quad: &mut Quad, time_ms: f64, once: bool, alpha: f64, fading: bool,
-        world: Transform3D, cam: Option<Vector3>, pcam: &Cam, scale: f32, trail: Option<&Trail>) -> f32 {
+        world: Transform3D, cam: Option<Vector3>, pcam: &Cam, scale: f32, trail: Option<&Trail>, tint: [f32; 3],
+        ltn_ends: &[(u32, u8, Vector3)]) -> f32 {
     let mut ext = 0.0f32;
     if tpl.elem_batch.is_empty() {
         return ext;
@@ -2086,7 +2120,7 @@ fn fill(tpl: &Template, batches: &mut [Batch], quad: &mut Quad, time_ms: f64, on
             continue;
         }
         let batch = &mut batches[*b];
-        ring::ring_quads(r, time_ms as f32, global_loop, gfx_alpha, quad, &mut |q: &Quad| {
+        ring::ring_quads(r, time_ms as f32, global_loop, gfx_alpha, tint, quad, &mut |q: &Quad| {
             for k in 0..4 {
                 ext = ext.max(local(&q.pos[k]));
             }
@@ -2095,15 +2129,31 @@ fn fill(tpl: &Template, batches: &mut [Batch], quad: &mut Quad, time_ms: f64, on
     }
     // Bänder 110: Vierecke im Raum der GFX (Bind 0 mit der Lage-Geschichte)
     let nb = nr + tpl.prog.rings.len();
+    let axes = if tpl.prog.grids.is_empty() && tpl.prog.ribbons.is_empty() { [[0.0; 3]; 2] } else { crate::grid::cam_axes(&world, pcam) };
     for (j, rb) in tpl.prog.ribbons.iter().enumerate() {
         let Some(Some(b)) = tpl.elem_batch.get(nb + j) else {
             continue;
         };
+        if rb.rflags & RB_DUMMY != 0 {
+            // Bänder an den Partikeln eines Elements (S3h): mit ihm sichtbar
+            let part = &tpl.prog.particles[rb.emitter as usize];
+            if fading && part.has(EL_NO_FADE) {
+                continue;
+            }
+            let batch = &mut batches[*b];
+            crate::ptrail::trail_quads(rb, part, time_ms as f32, global_loop, scale, gfx_alpha, trail, quad, &mut |q: &Quad| {
+                for k in 0..4 {
+                    ext = ext.max(local(&q.pos[k]));
+                }
+                batch.push(q, &world);
+            });
+            continue;
+        }
         if fading && rb.has(EL_NO_FADE) {
             continue;
         }
         let batch = &mut batches[*b];
-        crate::ribbon::ribbon_quads(rb, time_ms as f32, global_loop, gfx_alpha, trail, quad, &mut |q: &Quad| {
+        crate::draw::own_ribbon_quads(rb, time_ms as f32, global_loop, scale, &axes, gfx_alpha, trail, quad, &mut |q: &Quad| {
             for k in 0..4 {
                 ext = ext.max(local(&q.pos[k]));
             }
@@ -2120,7 +2170,7 @@ fn fill(tpl: &Template, batches: &mut [Batch], quad: &mut Quad, time_ms: f64, on
             continue;
         }
         let batch = &mut batches[*b];
-        crate::grid::grid_quads(gd, time_ms as f32, global_loop, cam_local, gfx_alpha, quad, &mut |q: &Quad| {
+        crate::grid::grid_quads(gd, time_ms as f32, global_loop, cam_local, &axes, gfx_alpha, quad, &mut |q: &Quad| {
             for k in 0..4 {
                 ext = ext.max(local(&q.pos[k]));
             }
@@ -2138,6 +2188,19 @@ fn fill(tpl: &Template, batches: &mut [Batch], quad: &mut Quad, time_ms: f64, on
             continue;
         }
         let batch = &mut batches[*b];
+        // Endpunkte vom Spiel (ID_PARAM_LTN_POS1 / 2): Orte in der Welt, mit Pos1Enable / Pos2Enable ohne Keypoint-Lage
+        let moved = if ltn_ends.iter().any(|e| e.0 == lt.name) && lt.lt(crate::program::LT_EXT_POS) {
+            let inv = world.affine_inverse();
+            let mut l = lt.clone();
+            for e in ltn_ends.iter().filter(|e| e.0 == lt.name) {
+                let p = inv * e.2;
+                *(if e.1 == 0 { &mut l.start_pos } else { &mut l.end_pos }) = [p.x, p.y, p.z];
+            }
+            Some(l)
+        } else {
+            None
+        };
+        let lt = moved.as_ref().unwrap_or(lt);
         crate::ltn::lightning_quads(lt, time_ms as f32, global_loop, cam_local, g_scale, gfx_alpha, quad, &mut |q: &Quad| {
             for k in 0..4 {
                 ext = ext.max(local(&q.pos[k]));
@@ -2249,7 +2312,7 @@ fn relative_trail(hist: &[(f64, Transform3D)], now: f64, world: &Transform3D, ou
 }
 
 // Facing der Kopien (gfx_dummy_particles.gd _build_matrix): +Z entlang der Flugrichtung
-fn facing_basis(dir: Vector3) -> Basis {
+pub(crate) fn facing_basis(dir: Vector3) -> Basis {
     if dir.length() < 0.000001 {
         return Basis::IDENTITY;
     }
@@ -2289,7 +2352,13 @@ pub(crate) fn model_state(m: &crate::program::Model, active: f64, global_loop: f
     if st.rad != 0.0 {
         q = q * Quaternion::from_axis_angle(Vector3::BACK, st.rad as f32);
     }
-    let basis = Basis::from_quaternion(q.normalized()).scaled(Vector3::new(s, s, s));
+    let mut basis = Basis::from_quaternion(q.normalized());
+    if m.mo(crate::program::MO_FACING) {
+        if let Some(dir) = movement_dir(m, span, st.pos) {
+            basis = dir_up_basis(dir, basis.col_b());
+        }
+    }
+    let basis = basis.scaled(Vector3::new(s, s, s));
     let local = Transform3D::new(basis, Vector3::new(st.pos[0] as f32, st.pos[1] as f32, st.pos[2] as f32));
     // _action_ms: aktive Elementzeit seit dem GFX-Start (startet erst mit einem neuen Durchlauf neu, nicht bei RepeatCount)
     let action = if total <= 0.0 {
@@ -2314,6 +2383,44 @@ pub(crate) fn model_state(m: &crate::program::Model, active: f64, global_loop: f
         }
     };
     Some((local, st.color.map(|v| v as f32), action, span))
+}
+
+// FacingDir (PrepareRenderSkinModel: m_matTran.GetRow(3) - m_vOldPos, gfx_model_160.gd _movement_dir): Bewegung der letzten
+// 20 ms, am Anfang der nächsten; im Stillstand gilt die letzte Bewegung davor
+const FACING_SAMPLE_MS: f64 = 20.0;
+const FACING_LOOKBACK: usize = 150;
+fn movement_dir(m: &crate::program::Model, span: f64, pos: [f64; 3]) -> Option<Vector3> {
+    let diff = |a: [f64; 3], b: [f64; 3]| {
+        let d = Vector3::new((a[0] - b[0]) as f32, (a[1] - b[1]) as f32, (a[2] - b[2]) as f32);
+        if d.length() > 0.000001 { Some(d.normalized()) } else { None }
+    };
+    let at = |t: f64| kpeval::evaluate(&m.keypoints, t).pos;
+    if span < FACING_SAMPLE_MS {
+        return diff(at(span + FACING_SAMPLE_MS), pos);
+    }
+    let (mut now, mut t) = (pos, span);
+    for _ in 0..FACING_LOOKBACK {
+        if t < FACING_SAMPLE_MS {
+            return None;
+        }
+        t -= FACING_SAMPLE_MS;
+        let old = at(t);
+        if let Some(d) = diff(now, old) {
+            return Some(d);
+        }
+        now = old;
+    }
+    None
+}
+
+// a3d_TransformMatrix(vDir, vUp): Z = Richtung, X = Up x Z, Y = Z x X
+fn dir_up_basis(z: Vector3, up: Vector3) -> Basis {
+    let mut x = up.cross(z);
+    if x.length() < 0.000001 {
+        x = (if z.y.abs() > 0.999 { Vector3::RIGHT } else { Vector3::UP }).cross(z);
+    }
+    let x = x.normalized();
+    Basis::from_cols(x, z.cross(x), z)
 }
 
 // Container zur GFX-Zeit active: Keypoint-Zustand und Zeit der Unter-GFX in Container-ms (vor PlaySpeed); None = inaktiv
