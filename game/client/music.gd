@@ -96,7 +96,10 @@ func _ambience(file: String) -> AudioStream:
 	if not _ambience_streams.has(file):
 		_finish_task()
 		var t0 = Time.get_ticks_usec()
-		_ambience_streams[file] = _endless(importer.source_sound(file)) if importer != null else null
+		var raw = importer.source_sound(file) if importer != null else null
+		_ambience_streams[file] = _endless(raw)
+		if raw != null and _ambience_streams[file] != raw:
+			importer._cache.erase("sfx:" + file.strip_edges().to_lower()) # nur die endlose Kopie halten (WAV: s1 sonst doppelt, 18 MB)
 		loaded.append(["Umgebung: " + file, (Time.get_ticks_usec() - t0) / 1000.0])
 	return _ambience_streams[file]
 
