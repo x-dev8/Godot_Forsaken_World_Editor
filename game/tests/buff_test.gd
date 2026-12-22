@@ -54,6 +54,11 @@ class FakeCasting:
 		return true
 	var buffs
 	var generated: Array = [] # genState: Fertigkeiten
+	var auras: Array = [] # Aura-Takte: [Fertigkeit, Stufe, Uhr ms] (skill_cast.gd aura_tick)
+	var clock: Callable
+	func aura_tick(p, skill_id, level) -> int:
+		auras.append([skill_id, level, int(clock.call())])
+		return 0
 	# wie skill_cast.gd gen_state für die Tarnung: 4006 legt 2551 (Tempo -1,2 m/s, Schleier light 1)
 	func gen_state(p, id, time_ms, extra) -> int:
 		generated.append(id)
@@ -87,6 +92,7 @@ func _initialize() -> void:
 	buffs.casting = casting
 	casting.buffs = buffs
 	buffs.clock = func(): return now
+	casting.clock = func(): return now
 	var err = buffs.load_templates()
 	_check("Vorlagen geladen (%d Effekte) %s" % [buffs.states.size(), err], err == "" and buffs.states.size() > 3000)
 	if err != "":
@@ -109,7 +115,25 @@ func _initialize() -> void:
 	_look()
 	_stealth_ends()
 	_knock_rules()
+	_aura()
 	_end()
+
+# Aura (stateeffect.h Aura::Heartbeat): Engelsharmonie 259 legt 445 "天使之歌-光环" auf sich (10 s, Takt 2000 ms, decMp je
+# Takt) - die Fertigkeit läuft schon im ersten Herzschlag und dann alle 2 s noch einmal (Heil-DoT); Mana sinkt je Takt
+func _aura() -> void:
+	var p = {"id": 31, "name": "Priester", "map": "s9", "pos": Vector3.ZERO, "hp": 1000, "max_hp": 1000, "mp": 1000,
+		"max_mp": 1000, "level": 30}
+	world.players[31] = p
+	casting.auras.clear()
+	var t0 = now
+	var ok = buffs.apply(p, "s9", 445, [2000.0, 40.0], 10000, 100, p, false, {"skill": 259, "skill_level": 7})
+	_advance(10500)
+	var at = casting.auras.map(func(a): return int(a[2]) - t0)
+	var right = casting.auras.all(func(a): return int(a[0]) == 259 and int(a[1]) == 7)
+	_check("Aura 445 (Engelsharmonie): angelegt %s, Takte bei %s ms, Fertigkeit / Stufe richtig %s, Mana %d (je Takt 40)" % [
+		str(ok), str(at), str(right), int(p["mp"])], ok and right and at.size() == 6 and at[0] <= 1100 and at[1] - at[0] >= 900
+		and at[-1] <= 10000 and int(p["mp"]) == 1000 - 40 * 5)
+	world.players.erase(31)
 
 # Rückstoß der Leiche (combat.gd knock_allowed, Wunsch des Spielers 07.12.): nur von vorne, nicht durch Effekte, nicht von
 # Fertigkeiten um das Ziel (Eisfurie 256: Reichweiten-Art 3), mit KNOCK_CHANCE

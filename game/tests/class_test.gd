@@ -26,6 +26,8 @@ extends SceneTree
 #                     world -1 (anderes Gebiet); die task_npc.data des neueren Clients hat ihn schon in s43
 #   Finsterer Schutz  (B24, Menschen- / Kindred-Magier) kostet 20 % des max. Manas, Abkühlung 10 s, Effekt 109 mit GFX 19,
 #                     sofort noch einmal -> SKILL_COOLDOWN; Brennen (40) auf sich: der Schild fängt 20 auf (hit absorb)
+#   Naturwut          (Menschen-Magier, 798 Stufe 1) zwei Wirkungen (zwei Prozeduren mit player.perform = 1, SetPerform /
+#                     DoPerform): zwei Treffer mit skill 798, perform 1 und 2, gut 500 ms auseinander (lebt das Ziel noch)
 #   Lernen (F8)       debug_char Stufe 10: alle Klassen-Fertigkeiten bis Stufe 10 von selbst (skill_new, skill_catalog);
 #                     Stufe 25: von selbst nur bis Stufe 20; eine Stufe bis 25 ohne Geld -> NOT_ENOUGH_MONEY, nur mit Gold
 #                     -> NOT_ENOUGH_BIND_MONEY (Rückfrage), mit gold = true gelernt (Gold - Kosten); eine zweite mit
@@ -64,6 +66,8 @@ const STUN = 365
 const SHIELD_SKILL = {1: 159, 5: 1996} # Finsterer Schutz der Magier (Klasse 5) je Rasse (B24)
 const SHIELD_STATE = 109
 const BURN = 583 # Brennen: Schaden über Zeit (Testbefehl debug_state auf sich selbst)
+const NATURE_WRATH = 798 # Naturwut (Menschen-Magier): 2000 ms beten, dann zwei Wirkungen à 500 ms
+const BEAR = 14593 # Riesenbär in s9 (6588 Leben, nicht angriffslustig): überlebt die erste Wirkung (gut 2800)
 
 var u: TestUtil
 var srv: TestServer
@@ -223,7 +227,49 @@ func _bot(b: Dictionary) -> void:
 	await _learning(b)
 	await _race(b)
 	await _shield(b)
+	await _nature_wrath(b) # zuletzt: der Bär schlägt zurück
 	_running -= 1
+
+# Naturwut (Menschen-Magier, zuletzt): zwei Prozeduren mit player.perform = 1 -> zwei Treffer (perform 1 / 2) im Abstand
+# einer Prozedur (500 ms); Ziel ist ein Riesenbär (debug_pos daneben, quest_where "mon"), der die erste Wirkung überlebt
+func _nature_wrath(b: Dictionary) -> void:
+	if str(b["combo"]).split("_").slice(0, 2) != PackedStringArray(["1", "5"]):
+		return
+	var s: Session = b["s"]
+	var pushes: Array = s.get_meta("pushes")
+	await s.debug_skill(NATURE_WRATH, 1)
+	var wq = await s.quest_where("mon", BEAR, 0)
+	var wd: Dictionary = wq.get("data", {})
+	var at: Array = wd.get("pos", [])
+	if wq["code"] != Proto.Code.OK or at.size() < 3 or int(wd.get("world", -1)) != b["world"]:
+		b["done"].append([false, "Naturwut: Riesenbär %d nicht in dieser Welt (%s)" % [BEAR, str(wq)]])
+		return
+	var bear_at = Vector3(at[0], at[1], at[2])
+	b["pos"] = bear_at + Vector3(8, 1, 0)
+	await s.debug_pos(b["pos"])
+	await create_timer(1.5).timeout # NPCs in Sicht
+	var nc = u.npcs(pushes)
+	var mid = 0
+	for id in nc:
+		if int(nc[id]["tid"]) == BEAR and (mid == 0 or nc[id]["at"].distance_to(b["pos"]) < nc[mid]["at"].distance_to(b["pos"])):
+			mid = id
+	if mid == 0:
+		b["done"].append([false, "Naturwut: kein Riesenbär bei %s in Sicht" % str(bear_at)])
+		return
+	b["pos"] = await u.walk(s, b["pos"], nc[mid]["at"], 8.0)
+	await s.debug_refresh() # Mana voll, keine Abklingzeiten
+	var n0 = pushes.size()
+	var r = await s.skill_cast(NATURE_WRATH, mid, b["pos"])
+	var ended = func(): return pushes.slice(n0).any(func(e): return e[0] == "skill_end" and int(e[1]["src"]) == b["id"])
+	await u.until(ended, 6.0)
+	await create_timer(0.3).timeout
+	var hits = pushes.slice(n0).filter(func(e): return e[0] == "hit" and int(e[1]["src"]) == b["id"] and int(e[1].get("skill", 0)) == NATURE_WRATH)
+	var times = hits.map(func(e): return int(e[2]))
+	var performs = hits.map(func(e): return int(e[1].get("perform", 1)))
+	var gap = times[1] - times[0] if times.size() >= 2 else -1
+	b["done"].append([r["code"] == Proto.Code.OK and hits.size() == 2 and performs == [1, 2] and gap >= 350 and gap <= 700,
+		"Naturwut %d auf Riesenbär: %s, %d Treffer %s, perform %s, Abstand %d ms (Prozedur 500)" % [NATURE_WRATH,
+		Proto.text(int(r["code"])), hits.size(), str(hits.map(func(e): return int(e[1].get("dmg", 0)))), str(performs), gap]])
 
 # Finsterer Schutz (B24, Magier): kostet 20 % des max. Manas, Abkühlung 10 s, Effekt 109 mit GFX 19; der Schild fängt
 # die Hälfte vom Brennen auf (hit mit absorb); gleich danach noch einmal -> SKILL_COOLDOWN

@@ -16,7 +16,8 @@ extends SceneTree
 # ohne Fenster) mit WALK_FRAME_LIMIT als Grenze für das längste Bild - fängt Hänger des Hauptthreads (z.B. Wegsuchen am Stück);
 # danach Weltwechsel nach s31 und zurück (P5-A: die alte Welt muss frei werden).
 # Jede Ausgabe (auch die der Server) wird nach "SCRIPT ERROR", "SHADER ERROR" und "ERROR:"
-# durchsucht; ein Fund zählt als Fehler, auch wenn der Test selbst OK meldet. Welt- und
+# durchsucht; ein Fund zählt als Fehler, auch wenn der Test selbst OK meldet (außer "ERROR:" aus dem Dummy-Renderer ohne
+# Fenster, Ort servers/rendering/dummy/). Welt- und
 # Wiederverbinden-Test brauchen die importierte s9 (sonst übersprungen).
 # Ausgaben: user://test_server/alle/<Test>.log, Fortschritt in lauf.log (liest die Leiste SERVER),
 # Tabelle am Ende in bericht.txt. user://settings.cfg (Login-Test merkt sich Konten) wird danach
@@ -252,9 +253,15 @@ func _result(label: String, variant: String, ok: bool, checks: int, seconds: flo
 
 func _errors(text: String) -> Array:
 	var out = []
-	for line in text.split("\n"):
+	var lines = text.split("\n")
+	for i in lines.size():
+		var line = lines[i]
 		for mark in ERROR_MARKS:
 			if line.contains(mark):
+				# Meldungen des Dummy-Renderers ohne Fenster (Ort servers/rendering/dummy/...: er verfolgt z.B. nicht, dass das
+				# Material einer Oberfläche schon frei ist) - mit Vulkan / GL gibt es sie nicht, sie zählen nicht
+				if mark == "ERROR:" and i + 1 < lines.size() and lines[i + 1].contains("servers/rendering/dummy/"):
+					break
 				out.append(line.strip_edges().left(160))
 				break
 	return out

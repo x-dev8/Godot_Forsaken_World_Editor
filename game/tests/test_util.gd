@@ -57,7 +57,7 @@ func session(tag: String, port: int) -> Session:
 	game.add_child(s)
 	var pushes = []
 	s.set_meta("pushes", pushes)
-	net.pushed.connect(func(what, data): pushes.append([what, data]))
+	net.pushed.connect(func(what, data): pushes.append([what, data, Time.get_ticks_msec()])) # [Meldung, Daten, Empfang ms]
 	_sessions.append([s, mp])
 	return s
 
