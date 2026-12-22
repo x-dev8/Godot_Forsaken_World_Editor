@@ -19,7 +19,7 @@
 //                      G8a): Kopf L_HEAD, je Keypoint KP_WORDS und seine CtrlMethods (CTRL_WORDS). Ringe 140 (Format 4):
 //                      Kopf R_HEAD, dann die Keypoints wie bei den Lichtern. Container 200 (Format 5): Kopf C_HEAD mit dem
 //                      GfxPath der Unter-GFX als Text (TEXT_GFX), dann die Keypoints. Bänder 110 (Format 7): Kopf B_HEAD,
-//                      dann Controller (CTRL_WORDS), Bahnen (ORBIT_WORDS) und Pfad-Punkte (3 Wörter). Gitter 210 (Format
+//                      dann Controller (CTRL_WORDS) und Bahnen (ORBIT_WORDS), Pfade als Block der Art 4. Gitter 210 (Format
 //                      8): Kopf G_HEAD, Punkte (7 Wörter), Zeiten der Grid-Animation, ihre Punkte, dann die Keypoints.
 //                      Klänge 170 (Format 9, S3a): Kopf S_HEAD, die Pfade der Dateien als Texte (TEXT_SOUND), dann die
 //                      Keypoints. Kopf-Werte zu FadeByDist / ShakeCam (Format 9): ein Block der Art 1 (HX_WORDS) vor den
@@ -33,9 +33,9 @@
 //                      -1 = keine), dann die Keypoints. Pixel-Shader (Format 14, S3f): je Element mit einer .sdr ein Block
 //                      der Art 3 hinter den BindEle-Blöcken (zählt mit): Liste (BL_*), Platz, .sdr (TEXT_SDR), ShaderTex
 //                      (TEXT_TEXTURE oder -1), Anzahl PSConst, je PSConst Index, Durchläufe, Startwert 4, Anzahl Ziele, je
-//                      Ziel Intervall und Wert 4. Pfad-Keypoints (Format 16, S3g): je Decal / Partikel-Emitter mit einem
-//                      Pfad 110 ein Block der Art 4 hinter den Pixel-Shadern (zählt mit): Liste (BL_DECAL / BL_PARTICLE),
-//                      Platz, dann alle Keypoints wie bei den Lichtern.
+//                      Ziel Intervall und Wert 4. Pfad-Keypoints (Format 16, S3g; Bänder Format 17): je Decal / Partikel-
+//                      Emitter / Band mit einem Pfad 110 ein Block der Art 4 hinter den Pixel-Shadern (zählt mit): Liste
+//                      (BL_DECAL / BL_PARTICLE / BL_RIBBON), Platz, dann alle Keypoints wie bei den Lichtern.
 // Die Laufzeit liest die Datei einmal ein; open() prüft nur Kopf und Verzeichnisse (keine GFX), eine GFX wird erst beim
 // ersten Abspielen aus ihrem festen Block gelesen (program(), kein Text, keine Suche). Eine andere Formatversion lehnt
 // open() mit klarer Meldung ab (kein Umbau zur Laufzeit); eine andere Prüfsumme des Übersetzers lädt, meldet aber, dass
@@ -46,10 +46,11 @@ use std::collections::HashMap;
 use crate::program::*;
 
 pub const MAGIC: &[u8; 4] = b"FWGX";
-pub const FORMAT: u32 = 16; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
+pub const FORMAT: u32 = 17; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
                             // (G8a), 5 = Container, 6 = DummyEle, 7 = Bänder, 8 = Gitter, 9 = Klänge / Kopf-Werte (S3a),
                             // 10 = Kurven-Partikel (S3b), 11 = BindEle, 12 = Blitze (S3c), 13 = Modelle (S3d), 14 = Pixel-
-                            // Shader (S3f), 15 = Pfade an Keypoints (S3g); nicht mehr gelesen
+                            // Shader (S3f), 15 = Pfade an Keypoints (S3g), 16 = Pfade an Decals /
+                            // Partikeln, Bänder noch mit Pfad-Punkten; nicht mehr gelesen
 
 pub const TEXT_PATH: u32 = 0; // Pfad eines Eintrags
 pub const TEXT_TEXTURE: u32 = 1;
@@ -61,7 +62,7 @@ pub const TEXT_SDR: u32 = 6; // ShaderFile eines Pixel-Shaders (S3f)
 const KIND_HEAD: u32 = 1; // Block mit den Kopf-Werten (HeadExtra)
 const KIND_BIND: u32 = 2; // Block mit der Bahn des Ziels eines gebundenen Elements (BindTrack)
 const KIND_PS: u32 = 3; // Block mit dem Pixel-Shader eines Elements (PixelShader, S3f)
-const KIND_PATH: u32 = 4; // Block mit den Pfad-Keypoints eines Decals / Partikel-Emitters (Decal / Particle path, S3g)
+const KIND_PATH: u32 = 4; // Block mit den Pfad-Keypoints eines Decals / Partikel-Emitters / Bands (path, S3g)
 const PATH_HEAD: usize = 5; // Art 4, Länge, Liste, Platz, Anzahl Keypoints (dann die Keypoints)
 const PS_HEAD: usize = 7; // Art 3, Länge, Liste, Platz, .sdr, ShaderTex, Anzahl PSConst
 const PS_CONST_WORDS: usize = 7; // je PSConst: Index, Durchläufe, Startwert 4, Anzahl Ziele (dann je Ziel 5 Wörter)
@@ -83,9 +84,9 @@ const KP_WORDS: usize = 17; // Keypoint: TimeSpan, Interp, Pos 3, Richtung 4, Fa
 const CURVE_PT_WORDS: usize = 8;
 const R_HEAD: usize = 20; // Ring (G8a): Art 140, Länge, Bits, Zeichenrang, Textur, Form-Bits, Zeiten 4, Radius, Height, Pitch,
                           // Sects, Bildfolge 3, TexSpeed 2, Keypoints
-const B_HEAD: usize = 41; // Band: Art 110, Länge, Bits, Zeichenrang, Textur, Band-Bits, Zeiten 4, SegLife, FadeLength,
+const B_HEAD: usize = 40; // Band: Art 110, Länge, Bits, Zeichenrang, Textur, Band-Bits, Zeiten 4, SegLife, FadeLength,
                           // OrgPos1 / 2, Bildfolge 3, TexSpeed 2, Keypoint 0 (Farbe 4, Richtung 4, Pos 3, Scale), Versatz 3,
-                          // Anzahl Controller / Bahnen / Pfad-Punkte
+                          // Anzahl Controller / Bahnen
 const G_HEAD: usize = 18; // Gitter: Art 210, Länge, Bits, Zeichenrang, Textur, Gitter-Bits, Zeiten 4, Bildfolge 3, TexSpeed 2,
                           // w, h, Anzahl Schlüssel
 const C_HEAD: usize = 11; // Container: Art 200, Länge, Bits, Container-Bits, GfxPath (Text), Zeiten 4, PlaySpeed, Keypoints
@@ -373,15 +374,11 @@ fn write_ribbon(w: &mut W, p: &Program, d: &Ribbon, strings: &mut Strings) {
     w.fs(&d.shift);
     w.u(d.ctrls.len() as u32);
     w.u(d.orbits.len() as u32);
-    w.u(d.paths.len() as u32);
     for c in &d.ctrls {
         write_ctrl(w, c);
     }
     for o in &d.orbits {
         write_orbit(w, o);
-    }
-    for v in &d.paths {
-        w.fs(v);
     }
     let words = (w.0.len() - start) / 4;
     w.set_u(start + 4, words as u32);
@@ -619,7 +616,7 @@ fn write_gfx(w: &mut W, p: &Program, strings: &mut Strings) {
     }
 }
 
-// Decals / Partikel mit Pfad-Keypoints (S3g): (Liste, Platz, Keypoints)
+// Decals / Partikel / Bänder mit Pfad-Keypoints (S3g): (Liste, Platz, Keypoints)
 fn paths_of(p: &Program) -> Vec<(u32, usize, &[KeyPoint])> {
     let mut v: Vec<(u32, usize, &[KeyPoint])> = Vec::new();
     for (i, d) in p.decals.iter().enumerate() {
@@ -630,6 +627,11 @@ fn paths_of(p: &Program) -> Vec<(u32, usize, &[KeyPoint])> {
     for (i, d) in p.particles.iter().enumerate() {
         if !d.path.is_empty() {
             v.push((BL_PARTICLE, i, &d.path));
+        }
+    }
+    for (i, d) in p.ribbons.iter().enumerate() {
+        if !d.path.is_empty() {
+            v.push((BL_RIBBON, i, &d.path));
         }
     }
     v
@@ -1008,6 +1010,7 @@ impl Pack {
             let slot = match list {
                 BL_DECAL => p.decals.get_mut(i).map(|d| &mut d.path),
                 BL_PARTICLE => p.particles.get_mut(i).map(|d| &mut d.path),
+                BL_RIBBON => p.ribbons.get_mut(i).map(|d| &mut d.path),
                 _ => None,
             };
             match slot {
@@ -1185,8 +1188,7 @@ impl Pack {
         d.shift = r.fa()?;
         let nc = r.u()? as usize;
         let no = r.u()? as usize;
-        let np = r.u()? as usize;
-        if B_HEAD + nc * CTRL_WORDS + no * ORBIT_WORDS + np * 3 != words {
+        if B_HEAD + nc * CTRL_WORDS + no * ORBIT_WORDS != words {
             return Err("Band-Block hat eine falsche Länge".to_string());
         }
         for _ in 0..nc {
@@ -1194,9 +1196,6 @@ impl Pack {
         }
         for _ in 0..no {
             d.orbits.push(read_orbit(r)?);
-        }
-        for _ in 0..np {
-            d.paths.push(r.fa()?);
         }
         Ok(d)
     }

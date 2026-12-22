@@ -412,9 +412,11 @@ pub struct Ribbon {
     pub kp0_pos: [f32; 3],
     pub kp0_scale: f32,
     pub shift: [f32; 3], // Versatz der Fläche (Elementnummer * 1 mm entlang der Richtung von Keypoint 0)
-    pub ctrls: Vec<CtrlEntry>, // 110: b = [erster Punkt in paths, Anzahl, CalcDir, 0]
+    pub ctrls: Vec<CtrlEntry>,
     pub orbits: Vec<OrbitEntry>,
-    pub paths: Vec<[f32; 3]>,
+    // Pfad 110 (S3g): alle Keypoints, wenn einer einen Pfad hat (sonst leer) - Ort und Richtung jedes Querschnitts dann wie
+    // im Original aus kpeval.rs (Bezier-Kurve absolut, CalcDir), Farbe / Breite / Drehung 101 wie bisher
+    pub path: Vec<KeyPoint>,
     pub bind: Option<Box<BindTrack>>, // BindEle (S3b)
 }
 

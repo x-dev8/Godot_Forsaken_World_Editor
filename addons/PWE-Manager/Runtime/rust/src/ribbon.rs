@@ -1,8 +1,13 @@
 // Band 110 (A3DTrail) auf der CPU wie der Universal-Shader der Knoten-GFX (GFX/gfx_universal_decal.gd TRAIL_CURVE,
 // TRAIL_VERTEX, TRAIL_WORLD, TRAIL_FRAGMENT; Netz aus create_id_110.gd: PlaneMesh mit 98 Querschnitten über UV.x):
 //   - Querschnitt k hat die Geburtszeit b = k / 97 * aktive Dauer; seine Lage ist get_curve_data(b): Keypoint 0 plus die
-//     linearen CtrlMethods (100 / 104, nicht bei Pfad im selben Keypoint), Pfad 110, dann die Bahnen 102 / 103 (drehen auch
-//     die Fläche), Drehung 101 um Z, Farbe 105 / 107 / 108 (zwei Stufen), Breite 106 / 109 / 111 (eine Stufe).
+//     linearen CtrlMethods (100 / 104), dann die Bahnen 102 / 103 (drehen auch die Fläche), Drehung 101 um Z, Farbe 105 /
+//     107 / 108 (zwei Stufen), Breite 106 / 109 / 111 (eine Stufe).
+//   - Mit Pfad 110 (S3g) wie das Original (A3DTrail hängt je Tick ein Stück an GetTranMatrix(GetCurKeyPoint) an): Ort und
+//     Richtung des Querschnitts aus den Keypoints (kpeval.rs, Bezier-Kurve absolut, CalcDir, Bahnen und Bewegungen samt
+//     Sprung auf den Pfad), der Ort ohne Keypoint-Scale; Farbe, Breite und Drehung 101 wie oben, die Form des Querschnitts
+//     wie die Knoten (Keypoints ohne Richtung 90 Grad um X, Bahnen drehen darauf weiter, CalcDir ersetzt die Richtung). Die
+//     Knoten schoben die Fläche nur linear zwischen den Pfad-Punkten.
 //   - Breite zwischen OrgPos2.zyx und OrgPos1.zyx (sonst ein Quadrat), gedreht um (0,5, 0,5, 0,5, 0,5) und Keypoint 0
 //     (ohne Richtung: 90 Grad um X), dann die Drehung der Bahnen; mal Scale von Keypoint 0. Bind 0: jeder Querschnitt dort,
 //     wo die GFX vor (jetzt - b) s war (Lage-Geschichte).
@@ -92,8 +97,8 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 }
 const I3: M3 = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
 
-// get_curve_data(t_elem_local in s) -> (Lage, Farbe, Breite - 1, Drehung, Rad_2D aus 101)
-fn curve(r: &Ribbon, t: f32) -> (V3, [f32; 4], f32, M3, f32) {
+// get_curve_data(t_elem_local in s) -> (Lage, Farbe, Breite - 1, Drehung, Rad_2D aus 101, Richtung vom Pfad)
+fn curve(r: &Ribbon, t: f32) -> (V3, [f32; 4], f32, M3, f32, Option<[f32; 4]>) {
     let mut out_rot = I3;
     let mut offset = [0.0f32; 3];
     let mut rot_z = 0.0f32;
@@ -107,13 +112,10 @@ fn curve(r: &Ribbon, t: f32) -> (V3, [f32; 4], f32, M3, f32) {
         let start = c.start;
         let end = c.end;
         let mut t_run = (kp_time - start).max(0.0);
-        let mut duration = 0.0f32;
         if end != -1.0 {
-            duration = (end - start).max(0.0001);
-            t_run = t_run.min(duration);
+            t_run = t_run.min((end - start).max(0.0001));
         } else if c.dur != -1.0 {
-            duration = (c.dur - start).max(0.0001);
-            t_run = t_run.min(duration);
+            t_run = t_run.min((c.dur - start).max(0.0001));
         }
         let (vel, acc) = (c.vel, c.acc);
         let a3 = [c.a[0], c.a[1], c.a[2]];
@@ -178,19 +180,6 @@ fn curve(r: &Ribbon, t: f32) -> (V3, [f32; 4], f32, M3, f32) {
                 let n = fbm1d_pub(t_run * 1000.0 / c.b[1].max(0.001), c.b[3] as i32, c.b[2]);
                 scale_off += n * c.b[0];
             }
-            110 => {
-                let count = c.b[1] as i32;
-                if count > 1 {
-                    let po = c.b[0] as usize;
-                    let progress = if duration > 0.001 { (t_run / duration).clamp(0.0, 1.0) } else { 0.0 };
-                    let f_idx = progress * (count - 1) as f32;
-                    let i0 = f_idx.floor() as usize;
-                    let i1 = (i0 + 1).min(count as usize - 1);
-                    let p0 = r.paths.get(po + i0).copied().unwrap_or([0.0; 3]);
-                    let p1 = r.paths.get(po + i1).copied().unwrap_or([0.0; 3]);
-                    offset = add(offset, lerp3(p0, p1, f_idx - f_idx.floor()));
-                }
-            }
             111 => {
                 // nur eine Stufe
                 let count = c.b[1] as i32;
@@ -206,6 +195,12 @@ fn curve(r: &Ribbon, t: f32) -> (V3, [f32; 4], f32, M3, f32) {
             }
             _ => {}
         }
+    }
+    let (sz, cz) = rot_z.sin_cos();
+    let rz: M3 = [[cz, sz, 0.0], [-sz, cz, 0.0], [0.0, 0.0, 1.0]];
+    if !r.path.is_empty() {
+        let st = crate::kpeval::evaluate(&r.path, (t * 1000.0) as f64);
+        return (st.pos.map(|v| v as f32), color, scale_off, rz, rot_z, Some(st.dir.map(|v| v as f32)));
     }
     let mut target = add(r.kp0_pos, offset);
     for o in &r.orbits {
@@ -230,9 +225,8 @@ fn curve(r: &Ribbon, t: f32) -> (V3, [f32; 4], f32, M3, f32) {
             target = add(mv(&rot_m, sub(target, o.pos)), o.pos);
         }
     }
-    let (sz, cz) = rot_z.sin_cos();
-    out_rot = mm(&out_rot, &[[cz, sz, 0.0], [-sz, cz, 0.0], [0.0, 0.0, 1.0]]);
-    (target, color, scale_off, out_rot, rot_z)
+    out_rot = mm(&out_rot, &rz);
+    (target, color, scale_off, out_rot, rot_z, None)
 }
 
 // Höchstens so viele Vierecke zeichnet das Band je Bild: Segmente im Fenster SegLife (geschnitten an Kopf und Schwanz) mal
@@ -275,10 +269,9 @@ pub fn ribbon_quads(r: &Ribbon, active: f32, global_loop: f32, gfx_alpha: f32, t
     // Querschnitte k_lo ..= k_hi: zwei Ecken (UV.y 0 / 1) und Farbe
     let mut verts: Vec<([V3; 2], [f32; 4])> = Vec::with_capacity(k_hi - k_lo + 1);
     let world = r.rflags & RB_WORLD != 0;
-    let mut qd = r.kp0_dir;
-    if length([qd[0], qd[1], qd[2]]) < 0.001 {
-        qd = [0.707106, 0.0, 0.0, 0.707106];
-    }
+    // ohne Richtung (xyz 0) 90 Grad um X wie create_id_110.gd (mit Pfad schon in dessen Keypoints, compile.rs)
+    let no_dir = |q: [f32; 4]| if length([q[0], q[1], q[2]]) < 0.001 { [0.707106, 0.0, 0.0, 0.707106] } else { q };
+    let qd = no_dir(r.kp0_dir);
     let org = length(r.org1) > 0.001 || length(r.org2) > 0.001;
     let (o1, o2) = ([r.org1[2], r.org1[1], r.org1[0]], [r.org2[2], r.org2[1], r.org2[0]]);
     // BindEle (bind.rs): je Querschnitt die Lage des Ziels zu seiner Geburt; A3DTrail::InnerTick nimmt eigene Lage * Lage des
@@ -288,7 +281,7 @@ pub fn ribbon_quads(r: &Ribbon, active: f32, global_loop: f32, gfx_alpha: f32, t
     for k in k_lo..=k_hi {
         let u = k as f32 / (COLS - 1) as f32;
         let b = u * dur;
-        let (pos, color, sc, rot, rad) = curve(r, b);
+        let (pos, color, sc, rot, rad, path_dir) = curve(r, b);
         let bound = r.bind.as_deref().map(|t| {
             let at = active as f64 - ((v - r.start) as f64 - b as f64 * 1000.0);
             let on = crate::bind::pose(t, at, global_loop as f64, false);
@@ -308,9 +301,9 @@ pub fn ribbon_quads(r: &Ribbon, active: f32, global_loop: f32, gfx_alpha: f32, t
                 [0.0, (0.5 - y) * dw, (u - 0.5) * dw]
             };
             local = qrot([0.5, 0.5, 0.5, 0.5], local);
-            local = qrot(qd, local);
+            local = qrot(path_dir.unwrap_or(qd), local);
             local = mv(&rot, local);
-            let mut p = mul(add(pos, local), r.kp0_scale);
+            let mut p = if path_dir.is_some() { add(pos, mul(local, r.kp0_scale)) } else { mul(add(pos, local), r.kp0_scale) };
             if let Some((bq, bp, _)) = bound {
                 p = add(qrot_n(bq, p), bp);
             }

@@ -492,7 +492,7 @@ fn compile_decal(e: &Element, idx: usize, p: &mut Program, label: &str, problems
         d.shift = [face[0] / fl * n, face[1] / fl * n, face[2] / fl * n];
     }
 
-    let (ctrls_e, orbits_e, _) = keypoint_ctrls(e, &ctrls);
+    let (ctrls_e, orbits_e) = keypoint_ctrls(e, &ctrls);
     d.ctrls = ctrls_e;
     d.orbits = orbits_e;
     d.path = path_keypoints(e, &ctrls);
@@ -501,11 +501,11 @@ fn compile_decal(e: &Element, idx: usize, p: &mut Program, label: &str, problems
 
 
 // CtrlMethods der Keypoints wie create_id_100.gd / create_id_110.gd (_uinfo + gfx_universal_decal.gd _pack): Beginn und Dauer
-// ihres Keypoints (Zählung über CtrlMethodCount; übrige: Beginn 0, offen), Bahnen 102 / 103 getrennt, 110 mit Pfad-Punkten
-fn keypoint_ctrls(e: &Element, ctrls: &[&Ctrl]) -> (Vec<CtrlEntry>, Vec<OrbitEntry>, Vec<[f32; 3]>) {
+// ihres Keypoints (Zählung über CtrlMethodCount; übrige: Beginn 0, offen), Bahnen 102 / 103 getrennt; Pfade 110 nicht hier
+// (path_keypoints, S3g) - 100 / 104 im selben Keypoint wie ein Pfad sind gesperrt (blocked)
+fn keypoint_ctrls(e: &Element, ctrls: &[&Ctrl]) -> (Vec<CtrlEntry>, Vec<OrbitEntry>) {
     let mut out: Vec<CtrlEntry> = Vec::new();
     let mut orbits: Vec<OrbitEntry> = Vec::new();
-    let mut paths: Vec<[f32; 3]> = Vec::new();
     // Beginn / Dauer des Keypoints je CtrlMethod (Zählung über CtrlMethodCount wie create_id_100.gd)
     let mut kp_of: Vec<(f32, f32)> = Vec::new();
     let mut cur = 0.0f32;
@@ -520,7 +520,9 @@ fn keypoint_ctrls(e: &Element, ctrls: &[&Ctrl]) -> (Vec<CtrlEntry>, Vec<OrbitEnt
             cur += ts_sec;
         }
     }
-    let path_bases: Vec<f32> = ctrls.iter().enumerate().filter(|(_, c)| c.ctype == 110)
+    // nur Pfade, die GenPath annimmt (ab 3 Punkten) - sonst wirkt die CurveMove im Original gar nicht
+    let path_bases: Vec<f32> = ctrls.iter().enumerate()
+        .filter(|(_, c)| c.ctype == 110 && c.data.get("Count").map(text::to_int).unwrap_or(0) >= 3)
         .map(|(i, _)| kp_of.get(i).map(|x| x.0).unwrap_or(0.0)).collect();
 
     for (i, c) in ctrls.iter().enumerate() {
@@ -562,14 +564,7 @@ fn keypoint_ctrls(e: &Element, ctrls: &[&Ctrl]) -> (Vec<CtrlEntry>, Vec<OrbitEnt
         let color = |k: &str| b.get(k).map(text::argb_int).unwrap_or([0.0, 0.0, 0.0, 1.0]);
         match c.ctype {
             100 => en.a = v3("Dir"),
-            110 => {
-                // Pfad (Band 110): Punkte Pos, Pos_2 ... nach paths (gfx_universal_decal.gd _pack)
-                let count = b.get("Count").map(|v| text::to_int(v).max(0) as usize).unwrap_or(0);
-                en.b = [paths.len() as f32, count as f32, if g("CalcDir") > 0.0 { 1.0 } else { 0.0 }, 0.0];
-                for j in 0..count {
-                    paths.push(b.nth("Pos", j).map(text::to_vec::<3>).unwrap_or([0.0; 3]));
-                }
-            }
+            110 => continue, // Pfad: path_keypoints
             104 => en.a = v3("Pos"),
             105 => {
                 // ColorDelta "A, R, G, B" -> Color(r, g, b, a) (gfx_ctrl_105.gd), der Shader liest vec4(r, g, a, b)
@@ -608,7 +603,7 @@ fn keypoint_ctrls(e: &Element, ctrls: &[&Ctrl]) -> (Vec<CtrlEntry>, Vec<OrbitEnt
         }
         out.push(en);
     }
-    (out, orbits, paths)
+    (out, orbits)
 }
 
 // ---------------------------------------------------------------------------------------------------------------- Band
@@ -736,10 +731,17 @@ fn compile_ribbon(e: &Element, idx: usize, p: &mut Program, label: &str, problem
     if fl > 0.0 {
         r.shift = [face[0] / fl * n, face[1] / fl * n, face[2] / fl * n];
     }
-    let (c, o, paths) = keypoint_ctrls(e, &ctrls);
+    let (c, o) = keypoint_ctrls(e, &ctrls);
     r.ctrls = c;
     r.orbits = o;
-    r.paths = paths;
+    r.path = path_keypoints(e, &ctrls);
+    // Keypoint ohne Richtung (xyz 0): 90 Grad um X wie create_id_110.gd (ribbon.rs) - schon hier als Grundrichtung, damit Bahnen
+    // 102 darauf weiterdrehen wie bei den Knoten; CalcDir ersetzt sie wie eine gegebene Richtung
+    for k in &mut r.path {
+        if (k.dir[0] * k.dir[0] + k.dir[1] * k.dir[1] + k.dir[2] * k.dir[2]).sqrt() < 0.001 {
+            k.dir = [std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2];
+        }
+    }
     Some(r)
 }
 

@@ -117,6 +117,19 @@ impl FwGfxPlayer {
             .unwrap_or(0)
     }
 
+    /// Anzahl der Elemente je Art (für Tests): Decals, Partikel, Ringe, Bänder, Gitter, Blitze - in dieser Reihenfolge zählt
+    /// element_corners
+    #[func]
+    fn kind_counts(&self) -> PackedInt32Array {
+        let mut out = PackedInt32Array::new();
+        if let Some(p) = &self.prog {
+            for n in [p.decals.len(), p.particles.len(), p.rings.len(), p.ribbons.len(), p.grids.len(), p.lightnings.len()] {
+                out.push(n as i32);
+            }
+        }
+        out
+    }
+
     /// Ende eines Durchlaufs in GFX-ms
     #[func]
     fn length_ms(&self) -> f64 {
