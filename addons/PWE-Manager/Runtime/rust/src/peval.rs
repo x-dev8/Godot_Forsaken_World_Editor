@@ -220,7 +220,7 @@ pub fn emitter_state(p: &Particle, t_elem: f32) -> Emitter {
                 }
             }
             105 => e.alpha = (e.alpha + c.a[3] * t_run).clamp(0.0, 1.0),
-            106 => e.scale = (e.scale + c.a[0] * t_run).clamp(c.a[1], c.a[2]),
+            106 => e.scale = (e.scale + c.a[0] * t_run).max(c.a[1]).min(c.a[2]),
             107 => {
                 let n = fbm1d_pub(t_run * c.b[1].max(0.001), c.b[3] as i32, c.b[2]);
                 let flicker = (1.0 + (n - 0.5) * c.b[0] * 0.001 * 2.0).max(0.0);
@@ -590,7 +590,7 @@ pub fn eval_particle(p: &Particle, e_idx: f32, age: f32, t_emit: f32, en: &Emitt
                     p_col[k] = (p_col[k] + c.a[k] * (a1 - a0)).clamp(0.0, 1.0);
                 }
             }
-            106 => p_size = (p_size + c.a[0] * (a1 - a0)).clamp(c.a[1], c.a[2]),
+            106 => p_size = (p_size + c.a[0] * (a1 - a0)).max(c.a[1]).min(c.a[2]),
             107 => {
                 let n = fbm1d_pub(a1 * 1000.0 / c.b[1].max(1.0), c.b[3] as i32, c.b[2]);
                 p_col = [c.a[0], c.a[1], c.a[2], (c.a[3] + (n * 2.0 - 1.0) * c.b[0] / 255.0).clamp(0.0, 1.0)];

@@ -1,7 +1,7 @@
 // Ring 140 (G8a, A3DGFXRing) auf der CPU wie der Shader der Knoten-GFX (GFX/create_id_140.gd _gen_vertex_body, Zeit und
 // Bildfolge wie dort, Keypoint-Zustand wie gfx_keypoint_shader.gd über kpeval.rs):
 //   unterer Radius = Radius + Height/2 * tan(Pitch), oberer = Radius - Height/2 * tan(Pitch) (tan auf ±Radius / (Height/2)
-//   begrenzt), Y von -Height/2 bis +Height/2 (OrgAtCenter) bzw. 0 bis Height; Welt = Scale(RadScale, HeiScale, RadScale),
+//   begrenzt, siehe tan_limited), Y von -Height/2 bis +Height/2 (OrgAtCenter) bzw. 0 bis Height; Welt = Scale(RadScale, HeiScale, RadScale),
 //   gedreht um Keypoint-Richtung * Rad_2D um Y, plus Keypoint-Position. Textur: U einmal um den Ring, V oben 0 / unten 1.
 // Paraboloid 190 (S3i, RI_PARABOLOID, wie create_id_190.gd): n Ringe zu 24 Feldern, Ring i bei z = i * Höhe / n mit Radius
 // sqrt(Coeff * z), Rad_2D um Z; Textur radial von oben (Mitte = Bildmitte).
@@ -13,6 +13,18 @@ use crate::kpeval;
 use crate::program::{Ring, EL_ENDLESS, EL_TILE, PARABOLOID_SEGS, RI_NO_HEI_SCALE, RI_NO_RAD_SCALE, RI_ORG_CENTER, RI_PARABOLOID};
 
 pub const DEFAULT_SECTS: u32 = 36; // _default_sects in A3DGFXRing.cpp
+
+// tan(Pitch) begrenzt wie A3DGFXRing.cpp: die Grenze ist negativ, wenn nur Radius oder nur Height negativ ist (f32::clamp bräche
+// da ab), und bei Height 0 unendlich
+fn tan_limited(tan: f32, limit: f32) -> f32 {
+    if tan > limit {
+        limit
+    } else if tan < -limit {
+        -limit
+    } else {
+        tan
+    }
+}
 
 // Vierecke des Rings zur GFX-Zeit active (ms); out bekommt jedes Viereck (Raum der GFX, Farbe schon mal gfx_alpha und tint -
 // der Farbe des Partikels, an dem der Ring als Kopie hängt, sonst weiß)
@@ -37,8 +49,7 @@ pub fn ring_quads(r: &Ring, active: f32, global_loop: f32, gfx_alpha: f32, tint:
 
     // Form
     let half_h = 0.5 * r.height;
-    let tan_limit = r.radius / half_h.max(0.000001);
-    let d_radius = half_h * r.pitch.tan().clamp(-tan_limit, tan_limit);
+    let d_radius = half_h * tan_limited(r.pitch.tan(), r.radius / half_h);
     let r_top = r.radius - d_radius;
     let r_bot = r.radius + d_radius;
     let (y_top, y_bot) = if r.rflags & RI_ORG_CENTER != 0 { (half_h, -half_h) } else { (r.height, 0.0) };

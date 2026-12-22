@@ -653,6 +653,19 @@ fn lights_and_rings() {
         assert!((qd.pos[1][1] - 0.5).abs() < 1e-6 && qd.uv[0][1] == 1.0 && qd.uv[1][1] == 0.0);
     });
     assert_eq!(n, 8);
+    // negativer Radius und negative Höhe (场景/传送门/蓝色光束传送.gfx): kein Abbruch, Kegel wie im Original
+    let mut neg = r.clone();
+    (neg.radius, neg.height, neg.pitch) = (-1.08, -14.0, 0.069813);
+    crate::ring::ring_quads(&neg, 500.0, p.global_loop, 1.0, [1.0; 3], &mut q, &mut |qd: &Quad| {
+        let len = |v: [f32; 3]| (v[0] * v[0] + v[2] * v[2]).sqrt();
+        let d = 7.0 * 0.069813f32.tan();
+        assert!((len(qd.pos[0]) - 1.08 - d).abs() < 1e-4 && (len(qd.pos[1]) - 1.08 + d).abs() < 1e-4, "{:?}", qd.pos);
+    });
+    // Grenze negativ, weil nur der Radius es ist: wie A3DGFXRing.cpp auf die Grenze, ebenfalls kein Abbruch
+    (neg.radius, neg.height) = (-1.08, 14.0);
+    crate::ring::ring_quads(&neg, 500.0, p.global_loop, 1.0, [1.0; 3], &mut q, &mut |qd: &Quad| {
+        assert!(qd.pos.iter().flatten().all(|v| v.is_finite() && v.abs() < 20.0), "{:?}", qd.pos);
+    });
     let mut late = 0;
     crate::ring::ring_quads(r, 1500.0, 1.0e9, 1.0, [1.0; 3], &mut q, &mut |_q: &Quad| late += 1);
     assert_eq!(late, 0);

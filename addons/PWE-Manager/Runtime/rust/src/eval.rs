@@ -229,7 +229,7 @@ pub fn evaluate(d: &Decal, active: f32, global_loop: f32, cam: V3, out: &mut Qua
                 clamp_color(&mut color);
             }
             106 => {
-                let ds = (c.a[0] * t_run).clamp(c.a[1] - 1.0, c.a[2] - 1.0);
+                let ds = (c.a[0] * t_run).max(c.a[1] - 1.0).min(c.a[2] - 1.0);
                 if !no1 {
                     scale_off[0] += ds;
                 }

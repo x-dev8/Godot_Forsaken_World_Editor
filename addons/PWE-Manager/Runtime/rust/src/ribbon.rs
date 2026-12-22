@@ -147,7 +147,7 @@ fn curve(r: &Ribbon, t: f32) -> (V3, [f32; 4], f32, M3, f32, Option<[f32; 4]>) {
                 color[3] = color[3].clamp(0.0, 1.0);
             }
             106 => {
-                let ds = (c.a[0] * t_run).clamp(c.a[1] - 1.0, c.a[2] - 1.0);
+                let ds = (c.a[0] * t_run).max(c.a[1] - 1.0).min(c.a[2] - 1.0);
                 scale_off += ds;
             }
             107 => {
