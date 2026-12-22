@@ -78,6 +78,9 @@ an editor plugin that reads the original game data, plus a playable client/serve
 - Trails (ribbons) that follow a path now move like the original too: each new piece of the trail sits on the smooth
   curve and turns with it where the effect asks for it, instead of the straight lines between the path points
   (759 paths in 133 effects, e.g. the glow of a giant's sword).
+- Heat shimmer (warp) on trails and lightning now runs natively too: 283 more effects. A shimmering trail distorts only
+  the piece that is currently shown, like the original; the old node effects covered the whole area the trail had ever
+  crossed and could hide a second trail beneath it.
 - Effect parts bound to another part of the same effect now follow it as in the original, e.g. the sparks around a
   casting hand that trail behind a swirling ribbon, or ribbons that follow a particle emitter. They used to stay in a
   clump where the effect started.
