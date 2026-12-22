@@ -11,7 +11,7 @@ an editor plugin that reads the original game data, plus a playable client/serve
 *Click a date to expand.*
 
 <details>
-<summary><b>2026-12-16</b> – faster loading with OpenGL, slow PCs keep their connection while loading, a patcher like the original with graphics settings before the game starts, no more freeze at the shadow slider with OpenGL, the patcher prepares the graphics so the first start runs at full speed, stutter log, effects with sounds, camera shake, curve particles, bound effect parts, lightning and models in the native runtime</summary>
+<summary><b>2026-12-16</b> – faster loading with OpenGL, slow PCs keep their connection while loading, a patcher like the original with graphics settings before the game starts, no more freeze at the shadow slider with OpenGL, the patcher prepares the graphics so the first start runs at full speed, stutter log, effects with sounds, camera shake, curve particles, bound effect parts, lightning and models in the native runtime, calmer heat shimmer like the original, priest and mage skill fixes</summary>
 
 **Patcher**
 - The export now puts a patcher next to the game (`PWE-Patcher.x86_64`), built like the original Forsaken World
@@ -93,6 +93,24 @@ an editor plugin that reads the original game data, plus a playable client/serve
 - Effect parts bound to another part of the same effect now follow it as in the original, e.g. the sparks around a
   casting hand that trail behind a swirling ribbon, or ribbons that follow a particle emitter. They used to stay in a
   clump where the effect started.
+- Flat effects with a custom anchor point that lie on the ground or point along their path now sit where the original
+  puts them. Only effects that turn towards the camera are flipped for the mirrored screen. The priest's Angel's Harmony
+  now draws its star on the ground again instead of a scrambled pattern.
+- Trails inside an effect part that starts later (e.g. the rune ring of the priest's Blessing of Life) begin where the
+  part starts, like the original. Before, a straight spoke ran from the effect's centre to the ring for a moment, which
+  looked like a kink when seen from above.
+- Attack files (`.att`) from version 18 on store extra flight settings after the flight mode. These were not read, so
+  every value after them was shifted, and the werewolf priest's basic attack had no projectile and no hit effect. It now
+  flies in its arc and hits with a swirl. Flight modes "on the target" show their effect on the target for its whole
+  flight time, e.g. the thunder cloud of the mage's Nature's Wrath.
+
+**Skills**
+- Skills with several strikes take effect once per strike, like the original. Nature's Wrath now hits twice, half a
+  second apart, out of its thunder cloud (mana and cooldown only once). Talents that count strikes count along.
+- Auras recast their skill on every tick. The priest's Angel's Harmony now heals every 2 s for its 10 s and drains its
+  mana per tick.
+- The check whether there is enough free memory for keeping all skill effects in video memory now uses the memory Linux
+  can really hand out. Godot's own value counted only completely unused memory plus swap.
 
 **Diagnosis**
 - Every frame longer than 250 ms in the world is now written to the log with what happened in it (drawing, scripts,

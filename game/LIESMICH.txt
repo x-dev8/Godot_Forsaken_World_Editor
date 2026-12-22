@@ -77,11 +77,15 @@ Aufbau
                           Prozesses über alle Kerne, GPU-Auslastung (AMD: gpu_busy_percent, sonst GPU-Zeit je Bild), FPS
   client/fx_store.gd      Effekt-Vorrat: alle GFX (und Klänge) der Spieler-Fertigkeiten aller Klassen und Rassen
                           (Plugin Data/skill_gfx.json, Docs/Skill-GFX-Liste.txt), einmal beim Programmstart im Hintergrund
-                          geladen und bis zum Beenden gehalten (Vulkan; Grenze 1,9 GB VRAM; aus unter 6 GB RAM / 3 GB frei)
+                          geladen und bis zum Beenden gehalten (Vulkan; Grenze 1,9 GB VRAM; aus unter 6 GB RAM / 3 GB frei;
+                          "frei" ist unter Linux MemAvailable aus /proc/meminfo - Godots Wert ist MemFree + Swap)
   client/attack_fx.gd     Angriffs-Effekte: Angriffspunkte der Aktionen, Flug- und Treffer-GFX (.att), Wirkung
                           (Zahl, Leben) erst beim Einschlag; Fertigkeiten mit Zauberzeit starten ihren Angriff schon mit
                           der Aktion (launch, das Geschoss fliegt mit der Bewegung), der Treffer des Servers wird daran
-                          gebunden (resolve, Bug-Fahrplan B30)
+                          gebunden (resolve, Bug-Fahrplan B30); Flugarten wie A3DSkillGfxEvent: gerade, Parabel, eigene
+                          Parabel (10, Sinus-Bogen, z.B. Normalangriff des Werwolf-Priesters), "auf dem Ziel" (7 folgt dem
+                          Ziel, 13 bleibt stehen: das Flug-GFX steht für seine Flugzeit am Ziel, z.B. die Gewitterwolke der
+                          Naturwut); weitere Wirkungen derselben Fertigkeit (perform 2 ...) zeigen nur Zahl und Leben
   client/item_data.gd     Gegenstände im Client: Name, Symbol (Atlanten iconlist_ivtr), Modell der Ausrüstung,
                           Tooltip
   client/quest_data.gd    Quests im Client: tasks.data der Sprache (Index), Quest-Dienste der NPCs,
@@ -102,7 +106,8 @@ Aufbau
                           "Bot-Test" in der Leiste SERVER
   tests/login_test.gd     Test des Logins im Spielstil (18 Prüfungen), braucht einen Server
   tests/char_test.gd      Test von Figurenauswahl und -erstellung, braucht einen Server
-  tests/renderer_test.gd  Test der Renderer-Wahl beim Start (Vulkan-Wächter, gemerkte Wahl, Effekt-Vorrat und RAM), ohne Server
+  tests/renderer_test.gd  Test der Renderer-Wahl beim Start (Vulkan-Wächter, gemerkte Wahl, Effekt-Vorrat und RAM: "frei" =
+                          MemAvailable), ohne Server
   tests/patcher_test.gd   Test des Patchers ohne Fenster (18 Prüfungen): Skin des Original-Patchers, Felder der
                           Farbkarten, freie Zeile für "OpenGL", Optimieren (Laptop / Ryzen), wann die Grafik-Vorbereitung
                           nötig ist und ihre Befehlszeile, Patch Notes, Bau des Pakets
@@ -167,8 +172,9 @@ Aufbau
                           importierte s9 (mit dem Map-Import ab Schritt 7, sonst fehlen die Modelle)
   tests/skill_data_test.gd  Test der Fertigkeiten-Daten (9 Prüfungen: Formeln, Effekte, Startfertigkeiten
                           gegen die Spieltexte), ohne Server
-  tests/buff_test.gd      Test der Statuseffekte mit eigener Uhr (43 Prüfungen: Brennen, Regeln, Stapel, Werte, Kontrolle,
-                          Heilung, Ablauf, Tod, Rassen-Fertigkeiten, Schilde, Tarnung, Verwandlung), ohne Server
+  tests/buff_test.gd      Test der Statuseffekte mit eigener Uhr (46 Prüfungen: Brennen, Regeln, Stapel, Werte, Kontrolle,
+                          Heilung, Ablauf, Tod, Rassen-Fertigkeiten, Schilde, Tarnung, Verwandlung, Aura der
+                          Engelsharmonie: Takte ab dem ersten Herzschlag, Mana je Takt), ohne Server
   tests/quest_test.gd     Test der Quest-Regeln mit den echten Quest-Daten (39 Prüfungen: Rassen-Segen, Mit-Quest,
                           Effekt-Bedingungen, Methode 11, ausgehändigte Gegenstände; Werwolf- und Kindred-Kette;
                           Seelenmünzen und EXP mit Stufenfaktor, Essenz-Geschenke, Tausch, Würfel-Quests), ohne Server
@@ -181,7 +187,7 @@ Aufbau
   tests/collision_test.gd Test der Kollision (10 Prüfungen: Gebäude-Hüllen s9 / s11, flache Bodenplatten, Fall-Test der
                           Figur auf allen begehbaren Böden über dem Gelände um die Starts der Zwerge, Menschen und Kindred,
                           Spawn-Höhen der Zwergenstadt, Stufen 0,3 / 0,6 / 1,0 m), ohne Server und ohne importierte Map
-  tests/class_test.gd     Startfertigkeiten aller 14 Rasse / Klasse-Kombinationen, Rassen-Segen und Gebet, Stadtportal, Passiv, Schalter und Lernen mit Seelen- / Goldmünzen, NPC-Ort vom Server, Finsterer Schutz der Magier (221 Prüfungen)
+  tests/class_test.gd     Startfertigkeiten aller 14 Rasse / Klasse-Kombinationen, Rassen-Segen und Gebet, Stadtportal, Passiv, Schalter und Lernen mit Seelen- / Goldmünzen, NPC-Ort vom Server, Finsterer Schutz der Magier, Naturwut mit zwei Treffern 500 ms auseinander (236 Prüfungen)
                           mit eigenem Server (Maps s9, s10, s11, s31)
   tests/npc_test.gd       Test der NPCs und Monster des Servers (15 Prüfungen), ohne Server:
                           Godot --headless --path Projekt -s res://game/tests/npc_test.gd
@@ -414,6 +420,10 @@ In der Welt
   ein - das Symbol bekommt einen hellen Rahmen -
   und beim nächsten Einsetzen wieder aus (ohne Kosten, auch in der Abklingzeit); enden ihre Effekte, sind sie
   ebenfalls aus.
+  Mehrere Wirkungen und Auren (wie PlayerWrapper::SetPerform / stateeffect.h Aura): jede Prozedur mit
+  player.perform = 1 wirkt für sich (Naturwut: 2 s beten, dann zwei Blitze à 500 ms, jeder mit eigenem Treffer;
+  Talente mit counter zählen mit), Mana und Abklingzeit nur beim ersten; Aura-Effekte (z.B. 445 der
+  Engelsharmonie) setzen ihre Fertigkeit in jedem Takt erneut ein - so heilt die Engelsharmonie 10 s lang alle 2 s.
   Lernen (F8): bis Stufe 20 lernt die Figur ihre Klassen-Fertigkeiten und deren Stufen von selbst (Popup "Neue
   Fertigkeiten"), darüber im K-Fenster mit dem Plus-Knopf gegen Seelenmünzen (Z4; Gold nur nach Rückfrage). Rassen-Fertigkeiten (Rassen-Segen u.a.)
   gibt es als Quest-Belohnung. Das K-Fenster hat die Reiter Grundlagen, Klasse, Rasse, Beruf, Talent und Seele;
