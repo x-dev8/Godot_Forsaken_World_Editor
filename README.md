@@ -75,6 +75,9 @@ an editor plugin that reads the original game data, plus a playable client/serve
   the smooth curve and, where the effect asks for it, turn along it; the old node effects moved them in straight lines
   between the path points (a sword slash now sweeps its full arc). Only lightning with a path after its first keypoint
   is still a node effect (23 effects).
+- Trails (ribbons) that follow a path now move like the original too: each new piece of the trail sits on the smooth
+  curve and turns with it where the effect asks for it, instead of the straight lines between the path points
+  (759 paths in 133 effects, e.g. the glow of a giant's sword).
 - Effect parts bound to another part of the same effect now follow it as in the original, e.g. the sparks around a
   casting hand that trail behind a swirling ribbon, or ribbons that follow a particle emitter. They used to stay in a
   clump where the effect started.
