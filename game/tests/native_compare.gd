@@ -121,6 +121,9 @@ const CPU_UNSTABLE = ["怪物/技能/毁灭战神_技能攻击4_刀光02.gfx"]
 # Gerade Blitze mit Pos1Enable / Pos2Enable: Anfang und Ende setzt das Spiel (in der Datei beide 0 - nichts zu sehen); für
 # den Vergleich ein Ende 2 m darüber in den Text
 const LTN_END_POS = ["怪物/怪物身上效果/宠物_漂浮鬼身体连接闪电.gfx"]
+# Ringe mit negativer Höhe (147 in 2.759, die Scheinwerfer der Tänze): die Knoten begrenzen den Kegel falsch und zeichnen eine Kugel
+# statt der Lichtkegel des Originals (A3DGFXRing.cpp) - Knoten nur zur Auskunft
+const RING_INFO = ["人物/通用/精灵双人舞光束组_血魔.gfx"]
 # Container-Vergleich Grafikkarte <-> Prozessor (zweiter Manager ohne gpu_particles) nur zur Auskunft: Partikel auf einem Pfad - die
 # Grafikkarte gleicht dort den Knoten, der Prozessor-Weg nicht. Ebenso alles mit Modellen (eigene Uhr der Halter).
 const REF_INFO = ["人物/技能/牧师/圣光祝福书效果.gfx"]
@@ -321,7 +324,7 @@ func _run() -> void:
 	for j in CONTAINER_LIST.size():
 		if _skip(GFX_LIST.size() + j):
 			continue
-		await _compare_container(GFX_LIST.size() + j, CONTAINER_LIST[j])
+		await _compare_container(GFX_LIST.size() + j, CONTAINER_LIST[j], "Container", CONTAINER_LIST[j] in RING_INFO)
 	for j in BIND_LIST.size():
 		var n = GFX_LIST.size() + CONTAINER_LIST.size() + j
 		if _skip(n):
