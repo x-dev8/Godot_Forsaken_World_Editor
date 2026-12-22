@@ -25,7 +25,9 @@ signal tile_freed(key: String)
 const TILE_SIZE = 256.0 # m: ein Bereich des Geländes (Masken-Bereich, angelica_terrain.gd)
 const UNLOAD_MARGIN = 64.0 # m: frei erst so viel weiter (ein Szenen-Block des Originals)
 const UPDATE_INTERVAL = 0.2 # s zwischen zwei Prüfungen
+const FREE_PATIENCE_MS = 5000 # so lange wartet das Löschen ferner Kacheln auf eine Pause der Lade-Threads
 const Loader = preload("angelica_tile_loader.gd")
+const Guard = preload("angelica_material_guard.gd") # Hänger in Godot beim Freigeben frischer Materialien
 const RANGE_EXTRA_META = &"range_extra" # zusammengelegte Gebäude (angelica_terrain.gd): Zuschlag zu Building_Range in m
 const Occluders = preload("angelica_occluders.gd") # Verdecker der Kachel (P6 E): angelegt erst hier auf dem Hauptthread
 const ModelLight = preload("../ECM/angelica_model_light.gd")
@@ -79,16 +81,21 @@ var attach_parts = {} # Schlüssel -> [Shader teilen, Instanzieren, Einhängen] 
 var _staging: Array = [] # [Schlüssel, Kachel, [[Eltern, Knoten, Besitzer], ...]]: Teile, die noch eingehängt werden
 var slow_units: Array = [] # Messung: die teuersten eingehängten Teile [ms, Teil/Name] (höchstens 12)
 var debug_events = null # Messung (Tests): Dictionary Bild -> "frei / ein / teile" (null = aus)
+var _free_since = 0 # ms: seit wann _freeing wartet
 var _freeing: Array = [] # [Kachel, [Knoten]]: ausgehängte Kacheln, Stück für Stück gelöscht (mehrere auf einmal: bis 268 ms)
 var _sync: Array = [] # ohne Fenster: Schlüssel, die der Hauptthread lädt (je Bild einer, nächste zuerst)
 
 
 func _ready() -> void:
+	add_to_group(Loader.GROUP)
 	if Engine.is_editor_hint():
 		load_all()
 
 # Offene Aufträge verwerfen (der Lader vergisst ihr Ergebnis), noch nicht eingehängte Teile freigeben
 func _exit_tree() -> void:
+	var loader = get_tree().root.get_node_or_null(Loader.NODE_NAME)
+	if loader != null:
+		loader.pause() # ab hier wird die Welt frei: bis zum nächsten Bild lädt kein Thread
 	for k in _jobs:
 		_jobs[k].cancel()
 	_jobs.clear()
@@ -96,6 +103,9 @@ func _exit_tree() -> void:
 		_free_units(s[2])
 	_staging.clear()
 	for f in _freeing:
+		for n in f[1]:
+			if is_instance_valid(n):
+				n.free() # Teile einer nie fertig eingehängten Kachel hängen an nichts
 		if is_instance_valid(f[0]):
 			f[0].free()
 	_freeing.clear()
@@ -127,7 +137,7 @@ func update_at(pos: Vector3) -> void:
 			loaded.erase(key)
 			for i in range(_staging.size() - 1, -1, -1):
 				if _staging[i][0] == key:
-					_free_units(_staging[i][2])
+					_free_later(null, _staging[i][2].map(func(u): return u[1]))
 					_staging.remove_at(i)
 			_unload(t)
 			_event("frei " + key)
@@ -224,6 +234,7 @@ func _attach_one() -> void:
 		return
 	if job.scene != null and not loaded.has(best):
 		_attach(best, job.scene, Stage_Budget_Us > 0)
+	job.cancel() # die Szene gibt der Lader frei, sobald kein Thread lädt
 
 # Instanzieren bleibt auf dem Hauptthread: im Lade-Thread instanziert verdarben die Materialien / Körper der Kachel
 # interne Listen der Server (self_list.h-Fehler ohne Ende, P5-D)
@@ -251,6 +262,7 @@ func _attach(key: String, scene: PackedScene, staged: bool) -> void:
 		share_hook.call(scene)
 	var t1 = Time.get_ticks_usec()
 	var tile = scene.instantiate()
+	Guard.flush() # tile_hook löscht Knoten mit eben erst angelegten Materialien (GFX gegen native)
 	if tile_hook.is_valid():
 		tile_hook.call(tile)
 	var units = _take_units(tile) if staged else []
@@ -294,7 +306,7 @@ func _stage() -> void:
 
 # Kachel aus dem Bild nehmen und stückweise löschen (_free_some); ohne Budget sofort
 func _unload(t: Node) -> void:
-	if Stage_Budget_Us <= 0:
+	if Stage_Budget_Us <= 0 and not threads_ok():
 		t.queue_free()
 		return
 	t.visible = false
@@ -308,10 +320,27 @@ func _unload(t: Node) -> void:
 				nodes.append(c)
 			else:
 				nodes.append_array(c.get_children())
-	_freeing.append([t, nodes])
+	_free_later(t, nodes)
 
-# Ausgehängte Kacheln löschen, bis Stage_Budget_Us verbraucht ist
+func _free_later(tile, nodes: Array) -> void:
+	if _freeing.is_empty():
+		_free_since = Time.get_ticks_msec()
+	_freeing.append([tile, nodes])
+
+# Ausgehängte Kacheln löschen, bis Stage_Budget_Us verbraucht ist - nur, solange kein Thread lädt (angelica_tile_loader.gd
+# begin_free). Das Laden hat Vorrang; nach FREE_PATIENCE_MS fangen die Threads keinen neuen Auftrag an, bis alles frei ist
 func _free_some() -> void:
+	if _freeing.is_empty():
+		return
+	var loader = Loader.of(get_tree()) if threads_ok() else null
+	if loader != null and not loader.begin_free(Time.get_ticks_msec() - _free_since > FREE_PATIENCE_MS):
+		return
+	Guard.flush()
+	_free_batch()
+	if loader != null:
+		loader.end_free()
+
+func _free_batch() -> void:
 	var t0 = Time.get_ticks_usec()
 	while not _freeing.is_empty():
 		var f = _freeing[0]
@@ -320,7 +349,7 @@ func _free_some() -> void:
 			var n = nodes.pop_back()
 			if is_instance_valid(n):
 				n.free()
-			if Time.get_ticks_usec() - t0 > Stage_Budget_Us:
+			if Stage_Budget_Us > 0 and Time.get_ticks_usec() - t0 > Stage_Budget_Us:
 				return
 		if is_instance_valid(f[0]):
 			f[0].free()
