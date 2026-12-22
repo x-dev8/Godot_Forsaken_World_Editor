@@ -11,7 +11,7 @@ an editor plugin that reads the original game data, plus a playable client/serve
 *Click a date to expand.*
 
 <details>
-<summary><b>2026-12-16</b> – faster loading with OpenGL, slow PCs keep their connection while loading, a patcher like the original with graphics settings before the game starts, no more freeze at the shadow slider with OpenGL, the patcher prepares the graphics so the first start runs at full speed, stutter log, effects with sounds, camera shake, every effect of the game in the native runtime, calmer heat shimmer like the original, priest and mage skill fixes</summary>
+<summary><b>2026-12-16</b> – faster loading with OpenGL, slow PCs keep their connection while loading, a patcher like the original with graphics settings before the game starts, no more freeze at the shadow slider with OpenGL, the patcher prepares the graphics so the first start runs at full speed, stutter log, effects with sounds, camera shake, every effect of the game in the native runtime, calmer heat shimmer like the original, priest and mage skill fixes, no more freeze at a world change with Vulkan</summary>
 
 **Patcher**
 - The export now puts a patcher next to the game (`PWE-Patcher.x86_64`), built like the original Forsaken World
@@ -127,6 +127,16 @@ an editor plugin that reads the original game data, plus a playable client/serve
   mana per tick.
 - The check whether there is enough free memory for keeping all skill effects in video memory now uses the memory Linux
   can really hand out. Godot's own value counted only completely unused memory plus swap.
+
+**Stability**
+- Fixed a rare freeze with Vulkan, mostly right after a world change: the picture stood still and the log filled the disk
+  with several GB of `self_list.h` errors per minute. The cause is a bug in Godot itself (godotengine/godot#125309, fixed
+  only from Godot 4.9 on): deleting a material while another thread creates one can corrupt an internal list, and Godot
+  then loops forever. The game no longer lets the two happen together: map tiles load in the background only while no tile
+  and no world is being freed, and a world change first waits for the tiles still loading (usually well below half a second).
+- Quitting while map tiles are loading can no longer hang.
+- A new stress test (`game/tests/tile_stress.gd`) changes worlds more than once a second while extra threads load tiles.
+  Without the protection it freezes within seconds, with it 1,117 world changes ran without a freeze.
 
 **Diagnosis**
 - Every frame longer than 250 ms in the world is now written to the log with what happened in it (drawing, scripts,

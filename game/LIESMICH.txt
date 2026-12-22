@@ -200,6 +200,12 @@ Aufbau
                           Spawn-Höhen der Zwergenstadt, Stufen 0,3 / 0,6 / 1,0 m), ohne Server und ohne importierte Map
   tests/class_test.gd     Startfertigkeiten aller 14 Rasse / Klasse-Kombinationen, Rassen-Segen und Gebet, Stadtportal, Passiv, Schalter und Lernen mit Seelen- / Goldmünzen, NPC-Ort vom Server, Finsterer Schutz der Magier, Naturwut mit zwei Treffern 500 ms auseinander (236 Prüfungen)
                           mit eigenem Server (Maps s9, s10, s11, s31)
+  tests/material_race.gd  Hänger in Godot beim Löschen frischer Materialien (kein Teil von run_all, mit Fenster und Vulkan, ohne
+                          Server; Schutz: Plugin MAP/angelica_material_guard.gd); --ohne: ohne Schutz, hängt nach 1 - 2 s
+                          (Ausgabe begrenzen: | head -c 5000000)
+  tests/tile_stress.gd    Dauertest dazu mit echten Maps (ebenso mit Fenster und Vulkan, ohne Server): 60 s ständig neue Welten,
+                          während 4 weitere Threads Kacheln laden; --ohne: ohne die Schranke im Kachel-Lader, hängt nach
+                          Sekunden. Auch mit --render-thread separate laufen lassen (so läuft das exportierte Spiel)
   tests/npc_test.gd       Test der NPCs und Monster des Servers (15 Prüfungen), ohne Server:
                           Godot --headless --path Projekt -s res://game/tests/npc_test.gd
   tests/render_compare.gd Bildvergleich Vulkan / OpenGL (kein Teil von run_all, ohne Server): feste Szene auf s31
