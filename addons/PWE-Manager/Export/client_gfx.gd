@@ -9,12 +9,15 @@ extends RefCounted
 #   uebrige       alle anderen GFX der Spieldaten (Maps, NPCs, Waffen, Oberfläche ...) und neue GFX, die es nur in
 #                 GFX_Edit gibt
 # nach OUT_DIR/<Gruppe>.fwgx (Runtime/fw_gfx.gd PACK_DIR). OUT_DIR liegt unter res://ECM_Import und kommt so ins
-# Daten-Paket; der Client öffnet die Pakete mit fw_gfx.gd open_group. Im Paket stehen nur GFX, die ganz nativ laufen - die anderen spielt der Client
-# weiter als Knoten-Szene, bis C2 ihre Element-Arten kann. Container (200) zählen nur, wenn ihre Unter-GFX (über alle Ebenen,
+# Daten-Paket; der Client öffnet die Pakete mit fw_gfx.gd open_group. Im Paket stehen nur GFX, die ganz nativ laufen - seit S3k
+# (2026-12-22) alle der Spieldaten; eine Element-Art, die der Übersetzer nicht kennt (z.B. in GFX_Edit), spielt der Client
+# weiter als Knoten-Szene. Container (200) zählen nur, wenn ihre Unter-GFX (über alle Ebenen,
 # in irgendeiner Gruppe) auch im Paket steht (FwGfxPackBuilder.close nach dem Übersetzen aller Gruppen).
 # Bericht REPORT: je Gruppe Anzahlen, die Gründe (je GFX einmal gezählt; "allein" = der einzige Grund dieser GFX, also
 # was C2 als Nächstes freischalten würde) und jede nicht native GFX mit ihren Gründen.
 #   convert(root)                   alles wie oben -> {"text"} oder {"error"}; warnings / written danach
+#   with_data(text, file, importer)  Text einer GFX samt Werten aus anderen Dateien (RefModel 122, .gphy 220) als Zeilen
+#                                    RefPoint / PhysParams, die nur der Übersetzer kennt
 #   build(groups, importer, out_dir) {Gruppe: [GfxPath]} -> {Gruppe: Ergebnis} (auch für Tests mit kleinen Listen)
 #   convert_assets(importer, packs)  Texturen und Modelle (160) der Pakete, die noch keine Datei unter res://ECM_Import haben,
 #                                    umwandeln: der exportierte Client hat keine Spieldaten und lädt beides umgewandelt
@@ -31,6 +34,9 @@ const RUNTIME = "FwGfxRuntime"
 const SKILL_LIST = "res://addons/PWE-Manager/Data/skill_gfx.json"
 const OUT_DIR = Native.PACK_DIR
 const EXT = Native.PACK_EXT
+const PlaneEmitter = preload("../GFX/create_id_122.gd")
+const PhysEmitter = preload("../GFX/create_id_220.gd")
+const PhysDriver = preload("../GFX/gfx_phys_220.gd")
 const GROUP_SKILLS = "fertigkeiten" # Native.GROUPS
 const GROUP_OTHER = "uebrige"
 const REPORT = "res://Export/logs/gfx_pakete_bericht.txt"
@@ -39,6 +45,7 @@ const CLOSED_PREFIX = "Container: Unter-GFX " # Grund aus FwGfxPackBuilder.close
 const CLOSED_REASON = "Container: Unter-GFX nicht nativ"
 
 var warnings: Array = []
+var _ref_points = {} # RefModel (122) -> [Orte, Normalen]
 var written: Array = []
 var _reason_re = RegEx.create_from_string("^Element \\d+ \\(.*\\): (.*)$")
 
@@ -140,6 +147,7 @@ func convert_assets(importer, packs: Array) -> Dictionary:
 	var fx: Node = ClassDB.instantiate(Native.MANAGER) if ClassDB.class_exists(Native.MANAGER) else null
 	var tex = {}
 	var models = {}
+	var ecms = {}
 	for pack in packs:
 		if pack == null:
 			continue
@@ -148,8 +156,10 @@ func convert_assets(importer, packs: Array) -> Dictionary:
 		if fx != null:
 			fx.add_pack(pack)
 			for p in pack.paths():
-				for info in fx.model_infos(p):
-					models[str(info.get("path", ""))] = true
+				# samt der Modelle, die als Kopie an Partikeln hängen (S3h, "<GFX>#n"), und der ECModels 230 (S3k)
+				for q in [p] + Array(fx.sub_paths(p)).filter(func(s): return s.contains("#")):
+					for info in fx.model_infos(q):
+						(ecms if bool(info.get("ecm", false)) else models)[str(info.get("path", ""))] = true
 	if fx != null:
 		fx.free()
 	models.erase("")
@@ -183,6 +193,21 @@ func convert_assets(importer, packs: Array) -> Dictionary:
 				out["models_new"] += 1
 			else:
 				out["models_missing"].append(m)
+	for m in ecms:
+		out["models"] += 1
+		var src: String = importer.find_game_file(m)
+		if src == "" or src.get_extension().to_lower() != "ecm":
+			out["models_missing"].append(m)
+			continue
+		var conv: String = importer.converted_ecm(src)
+		if conv != "" and Native._root_meta(load(conv) as PackedScene, "action_seq", null) != null:
+			continue # Szenen vor S3k haben die Folge der Grundaktionen noch nicht
+		var scene = importer.source_ecm(m)["scene"]
+		_collect(importer)
+		if scene != null:
+			out["models_new"] += 1
+		else:
+			out["models_missing"].append(m)
 	return out
 
 func _collect(importer) -> void:
@@ -194,6 +219,85 @@ func _collect(importer) -> void:
 		if not f in written:
 			written.append(f)
 	importer.written.clear()
+
+# Daten, die nicht in der .gfx stehen, als Zeilen ins Element (S3k; die Laufzeit liest nur den Text):
+#   RefModel (122)   Stichproben auf den Flächen des Modells wie create_id_122.gd: "RefPoint: x, y, z, nx, ny, nz"
+#   PhysDesc (220)   Werte aus der .gphy neben der GFX wie create_id_220.gd: "PhysParams: ..." (Reihenfolge: phys.rs)
+func with_data(text: String, file: String, importer) -> String:
+	if not text.contains("\nRefModel: ") and not text.contains("\nPhysDesc: "):
+		return text
+	var out = PackedStringArray()
+	for line in text.split("\n"):
+		out.append(line)
+		if line.begins_with("RefModel: "):
+			out.append_array(ref_lines(line.trim_prefix("RefModel: ").strip_edges(), importer))
+		elif line.begins_with("PhysDesc: "):
+			out.append(phys_line(file, line.trim_prefix("PhysDesc: ").strip_edges()))
+	return "\n".join(out)
+
+func ref_lines(ref_model: String, importer) -> PackedStringArray:
+	var out = PackedStringArray()
+	if ref_model == "":
+		return out
+	if not _ref_points.has(ref_model):
+		var gen = PlaneEmitter.new()
+		var mesh: Mesh
+		if ref_model.get_extension().to_lower() == "mox": # A3DMultiPlaneEmitter::LoadMox: Pfad unter models\, genau ein Netz
+			var src: String = importer.find_game_file("models/" + ref_model.replace("\\", "/"))
+			mesh = mox_mesh(Parser._decoder().get_bytes(src)) if src != "" else null
+		else:
+			mesh = gen._load_ref_mesh(ref_model)
+		_ref_points[ref_model] = gen._sample_mesh(mesh, hash(ref_model)) if mesh != null else [[], []]
+	var pts = _ref_points[ref_model]
+	for i in pts[0].size():
+		var p: Vector3 = pts[0][i]
+		var n: Vector3 = pts[1][i]
+		out.append("RefPoint: %f, %f, %f, %f, %f, %f" % [p.x, p.y, p.z, n.x, n.y, n.z])
+	return out
+
+# Netz einer .mox in Textform (MOXTVERSION, A3DMesh): Ecken des einzigen Bilds und Dreiecke (null = nicht lesbar)
+static func mox_mesh(bytes: PackedByteArray) -> ArrayMesh:
+	var verts = PackedVector3Array()
+	var indices = PackedInt32Array()
+	var part = ""
+	for raw in bytes.get_string_from_ascii().split("\n"):
+		var line = raw.strip_edges()
+		if line.begins_with("INDEX:") or line == "FRAME0" or line.begins_with("TEXTURE:"):
+			part = line.get_slice(":", 0)
+		elif part == "INDEX" and line.contains(","):
+			for v in line.split(",", false):
+				indices.append(v.strip_edges().to_int())
+		elif part == "FRAME0" and line.begins_with("("):
+			var v = line.trim_prefix("(").split(",")
+			verts.append(Vector3(v[0].to_float(), v[1].to_float(), v[2].to_float()))
+	if verts.is_empty() or indices.size() < 3 or indices.size() % 3 != 0 or Array(indices).max() >= verts.size():
+		return null
+	var arrays = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var m = ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return m
+
+func phys_line(file: String, desc: String) -> String:
+	var gen = PhysEmitter.new()
+	var gphy: String = gen._find_file_nocase(file.get_base_dir(), file.get_file().get_basename() + ".gphy")
+	var data: Dictionary = gen.read_gphy(gphy, desc) if gphy != "" else {}
+	if data.is_empty():
+		warnings.append("GFX Phys: %s nicht gefunden (%s) -> PhysX-Standardwerte" % [desc, file.get_file()])
+	var n = PhysDriver.new()
+	gen._apply_phys(n, data)
+	var b: Basis = n.Emitter_Pose.basis
+	var v = [n.Max_Particles, n.Motion_Limit, n.Collision_Distance, n.Damping, n.External_Acceleration, n.Restitution, n.Dynamic_Friction,
+		n.Disable_Gravity, n.Ground_Collision, b.x, b.y, b.z, n.Emitter_Pose.origin, n.Emitter_Shape, n.Emitter_Dimension, n.Random_Pos,
+		n.Random_Angle, n.Velocity, n.Emitter_Max_Particles, n.Rate, n.Lifetime, n.Emitter_Enabled]
+	n.free()
+	var out = PackedStringArray()
+	for x in v:
+		for k in (3 if x is Vector3 else 2 if x is Vector2 else 1):
+			out.append("%f" % float(x[k] if x is Vector3 or x is Vector2 else x))
+	return "PhysParams: " + ", ".join(out)
 
 # Ordner der Spieldaten -> all[kleingeschrieben] = Pfad relativ zu gfx\ (mit "/")
 func _walk(importer, dir: String, rel: String, all: Dictionary) -> void:
@@ -225,7 +329,7 @@ func build(groups: Dictionary, importer, out_dir: String) -> Dictionary:
 				r["missing"].append(str(path))
 				continue
 			r["total"] += 1
-			var problems: PackedStringArray = builder.add(str(path), "\n".join(decoder.read_lines(file)))
+			var problems: PackedStringArray = builder.add(str(path), with_data("\n".join(decoder.read_lines(file)), file, importer))
 			if problems.is_empty():
 				continue
 			if problems.size() == 1 and problems[0] == "doppelt":
