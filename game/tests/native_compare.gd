@@ -22,7 +22,8 @@ extends SceneTree
 # Container 200 und DummyEle (CONTAINER_LIST): Knoten-GFX wie der Importer gegen den Manager mit allen Unter-GFX im Paket
 # (Grenzen wie Knoten <-> Abspieler); die Kamera umfasst die Kind-Instanzen mit der gelernten Reichweite ihrer Vorlagen.
 # BindEle (BIND_LIST, S3b): Abspieler gegen Manager; die Knoten ohne BindEle nur zur Auskunft.
-# Pfade an Decals / Partikel-Emittern (PATH_EL_LIST, S3g): wie das Original - Abspieler gegen Manager, die Knoten nur zur Auskunft.
+# Pfade an Decals / Partikel-Emittern / Bändern (PATH_EL_LIST, PATH_IN_GFX_LIST, S3g): wie das Original - Abspieler gegen
+# Manager, die Knoten nur zur Auskunft.
 # Ende: "NATIV-BILDVERGLEICH OK" (Exit 0) oder "NATIV-BILDVERGLEICH FEHLER".
 # ====================================================
 
@@ -63,7 +64,7 @@ const GFX_LIST = [
 	"场景/光束/塔光.gfx", # Turmlicht der Städte
 	"场景/烟雾/烟.gfx", # Rauch: Ring + Partikel mit Warp
 	# Bänder 110
-	"人物/武器效果/怪物_人类女战士巨剑怪物_03_光.gfx", # Pfad 110, Farbe 105, Kacheln, Bind 1
+	"人物/武器效果/怪物_人类女战士巨剑怪物_03_光.gfx", # Pfad 110 (wie das Original: PATH_IN_GFX_LIST), Farbe 105, Kacheln, Bind 1
 	"人物/技能/诗人/诗人_水纹回旋曲_五线谱轨迹子效果.gfx", # Bahnen 102 / 103, Drehung 101, Farbstufen 108, Tausch
 	"人物/技能/诗人/神族水之乐章地面风子效果.gfx", # Bildfolge, Kacheln, Tausch, Drehung 101, 108
 	"人物/技能/诗人/诗人_光痕幻想曲地面子效果2.gfx", # Bahn 102, Tausch (111-Bänder mit Bewegung haben Breite 0)
@@ -169,7 +170,7 @@ const PATH_LIST = [
 const PATH_MODEL_LIST = [
 	"怪物/怪物身上效果/僵尸_苍蝇子效果.gfx", # Modelle (Fliegen) auf Pfaden
 ]
-# S3g Teil 2 / 3: Decals und Partikel-Emitter auf Pfaden wie das Original (kpeval.rs; die Knoten verschieben dort nur gerade
+# S3g Teil 2 / 3 (und Bänder): Decals, Partikel-Emitter und Bänder auf Pfaden wie das Original (kpeval.rs; die Knoten verschieben dort nur gerade
 # zwischen den Punkten): Abspieler (Prozessor) gegen Manager (Emitter auf der GPU, path_pose in PARTICLE_SHADER) wie bei
 # BindEle, die Knoten nur zur Auskunft; die Lage der Decals prüft native_test.gd gegen die Keypoint-Rechnung der Knoten.
 # "#bahn": dieselbe GFX mit einer Kreisbahn 102 hinter dem Pfad (Drehzentrum mit dem Sprung auf den Pfad verschoben).
@@ -180,6 +181,8 @@ const PATH_EL_LIST = [
 	"程序联入/指向标子效果.gfx", # Decals 102 mit Bahn 102 vor dem Pfad, Partikel
 	"怪物/击中/噩梦击中子.gfx", # Decals 100 und Bänder auf Pfaden, Partikel
 ]
+# Einträge der GFX_LIST mit Bändern auf Pfaden (S3g, wie das Original): Abspieler gegen Manager, die Knoten nur zur Auskunft
+const PATH_IN_GFX_LIST = [25]
 const ORBIT_102 = "CtrlType: 102\nStartTime: 0.000000\nEndTime: -1.000000\nPos: 0.000000, 0.000000, 0.000000\nAxis: 0.000000, 1.000000, 0.000000\nVel: 4.000000\nAcc: 0.000000\n"
 # (Der Lykan-Schatten 暗伤模型4.gfx - 高光, Auflösen, streamlight - hat 7 halbdurchsichtige Kopien desselben Modells an einem Ort:
 # ihre Mischreihenfolge ist bei gleicher Tiefe in beiden Wegen beliebig; native_test.gd vergleicht dort die Werte je Modell.)
@@ -242,7 +245,10 @@ func _run() -> void:
 	for i in GFX_LIST.size():
 		if only >= 0 and i != only:
 			continue
-		await _compare(i, GFX_LIST[i])
+		if i in PATH_IN_GFX_LIST:
+			await _compare(i, GFX_LIST[i], true, "Pfad wie das Original, die Knoten mit geradem Versatz")
+		else:
+			await _compare(i, GFX_LIST[i])
 	for j in CONTAINER_LIST.size():
 		if only >= 0 and GFX_LIST.size() + j != only:
 			continue

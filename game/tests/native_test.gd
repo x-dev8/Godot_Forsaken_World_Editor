@@ -41,7 +41,8 @@ extends SceneTree
 # DummyEle: für vier GFX stimmen Sichtbarkeit, Lage, Zeit und Alpha jeder Kopie (Kind-Instanz je Pool-Platz) zu 60 Zeiten mit
 # der Rechnung des Knoten-Treibers (gfx_dummy_particles.gd, Partikel aus gfx_particle_eval.gd) überein.
 # Bänder 110: eine Klingen-Spur (Bind 0) an einem bewegten Knoten bleibt über SegLife in der Welt zurück, an einem stehenden
-# nicht; Warp-Bänder bleiben Knoten (Grund im Übersetzer).
+# nicht; Warp-Bänder bleiben Knoten (Grund im Übersetzer). S3g: Bänder auf Pfaden wie das Original - der neueste Querschnitt
+# liegt dort und zeigt dorthin, wo die Keypoint-Rechnung der Knoten (gfx_keypoint_eval.gd) ihn hinsetzt.
 # G3 (Partikel im Shader): das Lagerfeuer 20 Mal über den Manager - ein GPU-Bündel je Partikel-Material, Plätze = Summe der
 # Pools der aktiven Emitter, jedes Programm einmal in der Programm-Textur; mit gpu_particles aus wieder auf dem Prozessor.
 # S3a (Performance-Fahrplan 4): Kopf-Schalter und Klänge nativ - FaceToViewer und NoChangeDir an einem gedrehten Knoten
@@ -93,6 +94,10 @@ const SHAKE_ON_GFX = "人物/击中/神族血魔_魔击_击中.gfx"
 const MODEL_GFX = "怪物/技能/女战神跳跃起武器.gfx"
 # S3g Teil 2: Decals auf Pfaden - 100 ohne / mit CalcDir, 102 mit Bahn 102 vor dem Pfad, 101 mit Bahn 102 hinter dem Pfad
 const PATH_DECAL_GFX = ["怪物/击中/噩梦击中子.gfx", "人物/击中/断罪_炼狱火雨_下落.gfx", "程序联入/指向标子效果.gfx", "程序联入/问号.gfx"]
+# S3g Bänder: Bänder auf Pfaden - Bind 0 ohne CalcDir, CalcDir (zwei GFX), Drehung 101, viele Bänder je GFX
+const PATH_RIBBON_GFX = ["人物/击中/封魔射击击中子效果.gfx", "人物/技能/诗人/诗人_水纹回旋曲_定点旋转.gfx",
+	"人物/技能/牧师/天赐盛宴_法阵_轨迹子效果.gfx", "人物/技能/诗人/诗人_音之灵_精灵脚底花朵子效果.gfx",
+	"人物/技能/血魔/血魔_影波动_轨迹子效果.gfx"]
 const CURVE_GFX = ["人物/技能/刺客/刺客奇袭_第3次攻击击打出的效果.gfx", "人物/技能/战士/战士_拦截_刀锋.gfx",
 	"怪物/技能/毁灭战神_技能攻击4_刀光02.gfx", "怪物/技能/npc露西技能攻击1_刀光.gfx", "人物/技能/刺客/刺客_终结技_二段刀光火.gfx"]
 
@@ -140,6 +145,7 @@ func _run() -> void:
 		await _check_s3f_models()
 		await _check_s3g()
 		_check_s3g2()
+		_check_s3g_ribbons()
 	Sources.release()
 	Parser.release_decoder()
 	FwGfx.release()
@@ -1280,6 +1286,111 @@ func _check_s3g2() -> void:
 		native.queue_free()
 	_check("S3g Teil 2: %d Decals auf Pfaden zu %d Zeiten gegen die Keypoint-Rechnung der Knoten, auf dem Pfad bis %.2f m bewegt, größte Abweichung %.6f m, Ausrichtung (%d Zeiten) mindestens %.6f" % [
 		decals, compared, moved, worst, dirs, worst_dir], ok and decals >= 8 and compared >= 35 and moved > 0.5 and worst < 0.0005 and dirs >= 30 and worst_dir > 0.9999)
+
+# S3g Bänder: Bänder auf Pfaden (CurveMove 110) wie das Original (A3DTrail hängt je Tick ein Stück an der Lage des Keypoint-
+# Zustands an) - Mitte des neuesten Querschnitts (OrgPos1 / 2 symmetrisch) gegen gfx_keypoint_eval.gd über die Keypoints der
+# Knoten (Keypoints ohne Richtung 90 Grad um X wie compile.rs), seine Kante (ohne Drehung 101) gegen diese Richtung mit der Form
+# der Knoten (OrgPos .zyx, gedreht um (0,5, 0,5, 0,5, 0,5)); Zeiten genau auf den 98 Querschnitten des Netzes (ribbon.rs)
+func _check_s3g_ribbons() -> void:
+	var KP = preload("res://addons/PWE-Manager/GFX/gfx_keypoint_eval.gd")
+	var H = Quaternion(0.5, 0.5, 0.5, 0.5)
+	var NO_DIR = Quaternion(sqrt(0.5), 0.0, 0.0, sqrt(0.5))
+	var v3 = func(v) -> Vector3:
+		if typeof(v) == TYPE_VECTOR3:
+			return v
+		var f = str(v).split_floats(",")
+		return Vector3(f[0], f[1], f[2]) if f.size() >= 3 else Vector3.ZERO
+	var ribbons = 0
+	var calc = 0
+	var compared = 0
+	var dirs = 0
+	var worst = 0.0
+	var worst_dir = 1.0
+	var moved = 0.0
+	var ok = true
+	for path in PATH_RIBBON_GFX:
+		var file = Sources.gfx_file(path)
+		var c = FwGfx.compile_text("\n".join(Parser._decoder().read_lines(file)))
+		if not c["ok"]:
+			_check("S3g Bänder: %s übersetzbar %s" % [path, str(c["problems"])], false)
+			ok = false
+			continue
+		var native = FwGfx.spawn(c["data"])
+		native.playing = false
+		root.add_child(native)
+		var counts: PackedInt32Array = native.kind_counts()
+		var off = counts[0] + counts[1] + counts[2]
+		var node: Node3D = Parser.new().build_file_node(file, "Sub_GFX")
+		var b = Builder.new()
+		var ri = -1
+		var fi = -1
+		for el in node.get_children():
+			var data = el.get("parsed_data")
+			if typeof(data) != TYPE_DICTIONARY:
+				continue
+			fi += 1
+			if int(str(data.get("_system_id", "0"))) != 110 or str(data.get("IsDummy", "0")).strip_edges() == "1":
+				continue
+			ri += 1
+			var kps: Array = b._build_keypoints(el, data)
+			var has = false
+			var calc_dir = false
+			var rot = false
+			var span = 0.0
+			var endless = false
+			for k in kps:
+				var q: Quaternion = k["dir"]
+				if Vector3(q.x, q.y, q.z).length() < 0.001:
+					k["dir"] = NO_DIR
+				var ts = float(k["time_span"])
+				if ts < 0.0:
+					endless = true
+				elif ts > 0.0:
+					span += ts
+				for ct in k["ctrls"]:
+					if int(ct["type"]) == 110:
+						has = true
+						calc_dir = calc_dir or bool(ct["calc_dir"])
+					rot = rot or int(ct["type"]) == 101
+			var o1: Vector3 = v3.call(data.get("OrgPos1", "0, 0, 0"))
+			var o2: Vector3 = v3.call(data.get("OrgPos2", "0, 0, 0"))
+			if not has or endless or span <= 0.0 or str(data.get("BindEle", "")).strip_edges() != "" \
+					or (o1 + o2).length() > 0.001 or o1.length() < 0.001:
+				continue
+			ribbons += 1
+			if calc_dir:
+				calc += 1
+			var start = float(data.get("StartTime", 0.0))
+			var col = span / 97.0
+			var d = o1 - o2
+			var shape = H * Vector3(d.z, d.y, d.x)
+			var first = Vector3.INF
+			for k in [3, 15, 30, 45, 60, 75, 90, 96]:
+				native.time_ms = start + k * col
+				native.update_now()
+				var corners: PackedVector3Array = native.element_corners(off + ri)
+				var n = corners.size() / 4
+				if n < 3:
+					continue
+				# neuester Querschnitt: letztes Stück, Zeile 0 Ecke 2 (unten) und Zeile 2 Ecke 3 (oben)
+				var lo = corners[(n - 3) * 4 + 2]
+				var hi = corners[(n - 1) * 4 + 3]
+				var mid = (lo + hi) * 0.5
+				var st: Dictionary = KP.evaluate(kps, k * col)
+				compared += 1
+				# Versatz der Fläche: Elementnummer * 1 mm (compile.rs, wie die Knoten)
+				worst = maxf(worst, maxf(0.0, mid.distance_to(st["pos"]) - 0.001 * (fi + 1)))
+				if first == Vector3.INF:
+					first = mid
+				moved = maxf(moved, mid.distance_to(first))
+				if not rot and (hi - lo).length() > 0.001:
+					worst_dir = minf(worst_dir, (hi - lo).normalized().dot(((st["dir"] as Quaternion) * shape).normalized()))
+					dirs += 1
+		b.free()
+		node.free()
+		native.queue_free()
+	_check("S3g Bänder: %d Bänder auf Pfaden (%d mit CalcDir) zu %d Zeiten gegen die Keypoint-Rechnung der Knoten, auf dem Pfad bis %.2f m bewegt, größte Abweichung %.6f m, Ausrichtung (%d Zeiten) mindestens %.6f" % [
+		ribbons, calc, compared, moved, worst, dirs, worst_dir], ok and ribbons >= 20 and calc >= 4 and compared >= 150 and moved > 0.5 and worst < 0.0005 and dirs >= 80 and worst_dir > 0.9999)
 
 func _collect_conts(n: Node, out: Array) -> void:
 	if n.get_script() != null and str(n.get_script().resource_path).ends_with("gfx_container_200.gd"):
