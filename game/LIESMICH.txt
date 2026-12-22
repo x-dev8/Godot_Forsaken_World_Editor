@@ -67,7 +67,8 @@ Aufbau
                           precinct.clt mit Schleifen-Art, Überblenden
   client/renderer.gd      Grafik-Schnittstelle Vulkan / OpenGL: Neustart mit --rendering-method / --rendering-driver;
                           Wahl für die nächsten Starts in user://renderer_override.cfg (project.godot
-                          project_settings_override: OpenGL startet gleich); V-Sync an / aus (Einstellung vsync)
+                          project_settings_override: OpenGL startet gleich); V-Sync an / aus (Einstellung vsync),
+                          FPS-Limit 60 / 120 / 144 / aus (Einstellung fps_limit)
   client/vulkan_guard.gd  Vulkan-Wächter (Performance-Fahrplan-3 L2): schwache Grafik (Software-Renderer, Intel Gen7) oder
                           Vulkan ohne Bild (gescheiterte Bildketten in den ersten 30 s) -> Einstellung OpenGL, Neustart
   client/resource_monitor.gd Ressourcenmonitor oben links (Einstellung resmon; F11 = ausführlich, resmon_detail: Bildzeit
@@ -75,6 +76,8 @@ Aufbau
                           Effekte mit Takt, Kopien an Partikeln GPU / CPU, Animationen, GPU-Figuren, native Effekte laufend /
                           gerechnet / Lichter an): VRAM (Godot), RAM des Prozesses, CPU des
                           Prozesses über alle Kerne, GPU-Auslastung (AMD: gpu_busy_percent, sonst GPU-Zeit je Bild), FPS
+  client/frame_graph.gd   Diagramm der Bildzeiten der letzten 20 s im ausführlichen Monitor (F11): jede Säule das längste Bild,
+                          Ausreißer rot, darüber die langsamsten 1 %, Zahl und größter Ausreißer mit seiner Aufteilung
   client/fx_store.gd      Effekt-Vorrat: alle GFX (und Klänge) der Spieler-Fertigkeiten aller Klassen und Rassen
                           (Plugin Data/skill_gfx.json, Docs/Skill-GFX-Liste.txt), einmal beim Programmstart im Hintergrund
                           geladen und bis zum Beenden gehalten (Vulkan; Grenze 1,9 GB VRAM; aus unter 6 GB RAM / 3 GB frei;
@@ -146,7 +149,8 @@ Aufbau
                           an Modellen (Lykan-Schatten: Zeit / c0..c4 / Lage je Modell gleich den Knoten);
                           S3g: Container auf einem Pfad 110 (Lage der Unter-GFX wie die Knoten), Decals auf Pfaden
                           (Ankerpunkt und Ausrichtung wie die Keypoint-Rechnung der Knoten, 8 Decals zu 40 Zeiten),
-                          Bänder auf Pfaden (neuester Querschnitt: Mitte und Kante, 47 Bänder zu 376 Zeiten);
+                          Bänder 110 wie das Original (G5: neuestes Stück gegen die Keypoint-Rechnung der Knoten, auf Pfaden,
+                          mit Bahnen, Stufen, mehreren und endlosen Keypoints: 70 Bänder zu 840 Zeiten);
                           Warp wie das Original: Bildschirm-Warp der 2D-Partikel (Treibwind) und des Decals 101, 3D-Warp
                           (Meditation, Decal 100 mit 0,5), Ring / Blitze mit "Warp: 1" normal - nativ und bei den Knoten,
                           Warp-Shader ohne Nebel, Warp-Textur mit kurzer Mipmap-Kette (fallendes Wasser in s31) nativ;
@@ -168,8 +172,10 @@ Aufbau
                           = Abspieler; 7 BindEle-GFX (S3b, nativ wie das Original) nur Abspieler gegen Manager, die Knoten
                           ohne BindEle zur Auskunft; 7 Modell-GFX (160, S3d) über den Manager gegen die Knoten; 7 + 4
                           Pixel-Shader-GFX (S3f) und 2 Pfad-GFX (S3g) über den Manager gegen die Knoten; 5 GFX mit
-                          Decals / Partikel-Emittern / Bändern auf Pfaden, das Band Nr. 25 (S3g) und das Warp-Band Nr. 53
-                          (S3j) wie das Original nur Abspieler gegen Manager, die Knoten zur Auskunft; 7 GFX der letzten
+                          Decals / Partikel-Emittern / Bändern auf Pfaden, das Warp-Band Nr. 54
+                          (S3j) wie das Original nur Abspieler gegen Manager, die Knoten zur Auskunft (ebenso GFX mit Bändern
+                          110, wo sie abweichen: RIBBON_WHY); 12 GFX mit Bändern Grafikkarte gegen Prozessor (G5, auch in
+                          Bewegung, mit Prozessor-Zeit je Bild); 7 GFX der letzten
                           Arten (180, 190, 211: S3i / S3k; Partikel ohne Textur), 1 Modell mit FacingDir, 6 GFX (122, 220, 230, Bänder an
                           Partikeln) und 3 mit Kopien an Partikeln zur Auskunft (die Knoten zeigen sie nicht wie das
                           Original); --ab= / --bis= nur ein Teil der Liste (mehrere Läufe nebeneinander); --bench: 300 Kopien (gebündelt gezeichnet = 300 Abspieler, C3)
@@ -325,8 +331,9 @@ In der Welt
   Einstellung = Win_SettingSystem (Bug-Fahrplan B28): "Spielsounds" (Musik) und "Effekte" an / aus, Regler für Musik-,
   Effekt- und Umgebungslautstärke (wirken sofort), Grafik Vulkan / OpenGL (gilt ab dem nächsten Start, Frage "Jetzt
   neu starten?"), darunter Ressourcenmonitor an / aus (wirkt sofort; oben links VRAM / RAM / CPU / GPU / FPS; F11 schaltet jederzeit
-  eine ausführliche Anzeige dazu: Bildzeiten, Szene, Speicher, Effekte, Animationen - auch ohne das Häkchen);
-  V-Sync an / aus (wirkt sofort; aus = mehr Bilder je Sekunde als der Bildschirm zeigt);
+  eine ausführliche Anzeige dazu: Bildzeiten, Szene, Speicher, Effekte, Animationen und ein Diagramm der letzten 20 s mit Ausreißern - auch ohne das Häkchen);
+  V-Sync an / aus (wirkt sofort; aus = mehr Bilder je Sekunde als der Bildschirm zeigt), darunter der Regler FPS-Limit
+  60 / 120 / 144 / Aus (wirkt sofort; begrenzt die Bilder auch ohne V-Sync und hält so das Gerät kühler);
   Übernehmen / Bestätigen speichern in settings.cfg, Verwerfen stellt zurück. Steht dort ein anderer
   Renderer als der laufende, startet sich der Client beim Start einmal neu (nicht ohne Fenster und nicht, wenn die
   Kommandozeile --rendering-method / --rendering-driver nennt). Musik: Login-Musik bis zur Welt, dort die Musik und

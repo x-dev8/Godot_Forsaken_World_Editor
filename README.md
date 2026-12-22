@@ -117,6 +117,10 @@ an editor plugin that reads the original game data, plus a playable client/serve
   run natively too.
 - Spotlights now shine as cones from the lamp to the ground like the original, e.g. in the dances of the characters and on
   the stage of the main city. They used to be drawn as a large glowing ball (147 rings with a negative height).
+- Trails (ribbons) now look like in the original engine. They use all colour steps and keyframes of the effect instead of
+  only the first ones, are brightest at their head and fade evenly towards their tail. Trails that never showed before
+  are visible now: about 930 endless ones, e.g. the tails behind the stars of a stunned target and the ribbons around the
+  priest's healing cast, and others whose colour starts dark, e.g. the priest's light from heaven.
 
 **Performance**
 - Fixed a strong FPS drop in the exported client: a single effect took most of each frame. The glow of the Nightmare
@@ -124,6 +128,15 @@ an editor plugin that reads the original game data, plus a playable client/serve
   one of its particles, about 50 per monster, and the processor calculated every corner of them in every frame. The grids of
   all effects are now calculated by the graphics card, in the same draw calls as the particles; the picture stays the same.
   At that place, with view distance 5 and shadow 2: 7.3 → 1.4 ms per frame (137 → 712 FPS without VSync).
+- Trails, also those behind each particle of an effect, are now calculated by the graphics card too. They were the most
+  expensive kind of effect left on the processor, e.g. the priest's light from heaven 1.1 → 0.014 ms and the bard's water
+  songs about 0.65 → 0.2 ms per frame and effect.
+
+**Settings**
+- A new slider below V-sync limits the frame rate to 60, 120 or 144 FPS or turns the limit off. It takes effect at once
+  and also works without V-sync, which keeps the device cooler.
+- The detailed resource monitor (F11) now contains a graph of the frame times of the last 20 seconds. Spikes are red; the
+  line above names the slowest 1 %, how many spikes there were and what the largest one spent its time on.
 
 **Skills**
 - Skills with several strikes take effect once per strike, like the original. Nature's Wrath now hits twice, half a
