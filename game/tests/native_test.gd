@@ -91,6 +91,8 @@ const SHAKE_ON_GFX = "人物/击中/神族血魔_魔击_击中.gfx"
 # S3b: Kurven-Partikel 125 - gleichmäßige Schritte, Radius, zufällige Stufen + Radius, Radius mit Oberfläche, ungebunden
 # Modelle 160 (S3d): Waffe mit Aktion in Schleife (AlphaCmp) - Halter des Managers gegen den Modell-Treiber der Knoten
 const MODEL_GFX = "怪物/技能/女战神跳跃起武器.gfx"
+# S3g Teil 2: Decals auf Pfaden - 100 ohne / mit CalcDir, 102 mit Bahn 102 vor dem Pfad, 101 mit Bahn 102 hinter dem Pfad
+const PATH_DECAL_GFX = ["怪物/击中/噩梦击中子.gfx", "人物/击中/断罪_炼狱火雨_下落.gfx", "程序联入/指向标子效果.gfx", "程序联入/问号.gfx"]
 const CURVE_GFX = ["人物/技能/刺客/刺客奇袭_第3次攻击击打出的效果.gfx", "人物/技能/战士/战士_拦截_刀锋.gfx",
 	"怪物/技能/毁灭战神_技能攻击4_刀光02.gfx", "怪物/技能/npc露西技能攻击1_刀光.gfx", "人物/技能/刺客/刺客_终结技_二段刀光火.gfx"]
 
@@ -137,6 +139,7 @@ func _run() -> void:
 		_check_s3f()
 		await _check_s3f_models()
 		await _check_s3g()
+		_check_s3g2()
 	Sources.release()
 	Parser.release_decoder()
 	FwGfx.release()
@@ -1196,6 +1199,87 @@ func _check_s3g() -> void:
 	node.queue_free()
 	mgr.release()
 	mgr.queue_free()
+
+# S3g Teil 2: Decals auf Pfaden (CurveMove 110) wie das Original - Ankerpunkt der Fläche (OrgPt, bilinear aus den Ecken) und
+# ihre Ausrichtung (100 / 102: Normale, mit RotFromView die senkrechte Kante = Z des Keypoints) gegen gfx_keypoint_eval.gd über
+# die Keypoints der Knoten (create_id_130.gd _build_keypoints, dieselbe Rechnung wie bei den Containern, Modellen und Lichtern
+# der Knoten); die Knoten-Decals selbst verschieben auf dem Pfad nur gerade zwischen den Punkten
+func _check_s3g2() -> void:
+	var KP = preload("res://addons/PWE-Manager/GFX/gfx_keypoint_eval.gd")
+	var compared = 0
+	var dirs = 0
+	var decals = 0
+	var worst = 0.0
+	var worst_dir = 1.0
+	var moved = 0.0
+	var ok = true
+	for path in PATH_DECAL_GFX:
+		var file = Sources.gfx_file(path)
+		var c = FwGfx.compile_text("\n".join(Parser._decoder().read_lines(file)))
+		if not c["ok"]:
+			_check("S3g Teil 2: %s übersetzbar %s" % [path, str(c["problems"])], false)
+			ok = false
+			continue
+		var native = FwGfx.spawn(c["data"])
+		native.playing = false
+		root.add_child(native)
+		var node: Node3D = Parser.new().build_file_node(file, "Sub_GFX")
+		var b = Builder.new()
+		var di = -1
+		var fi = -1
+		for el in node.get_children():
+			var data = el.get("parsed_data")
+			if typeof(data) != TYPE_DICTIONARY:
+				continue
+			fi += 1
+			var id = int(str(data.get("_system_id", "0")))
+			if id < 100 or id > 102 or str(data.get("IsDummy", "0")).strip_edges() == "1":
+				continue
+			di += 1
+			var kps: Array = b._build_keypoints(el, data)
+			var has = false
+			for k in kps:
+				for ct in k["ctrls"]:
+					has = has or int(ct["type"]) == 110
+			if not has:
+				continue
+			decals += 1
+			var u = 1.0 - float(data.get("OrgPt_1", 0.5))
+			var v = 1.0 - float(data.get("OrgPt_2", 0.5))
+			var from_view = str(data.get("RotFromView", "0")).strip_edges() == "1"
+			var flat = id != 101 and not from_view
+			var start = float(data.get("StartTime", 0.0))
+			var span0 = float(kps[0]["time_span"])
+			var first = Vector3.INF
+			for f in [0.05, 0.3, 0.55, 0.8, 0.98]:
+				var t = start + span0 * f
+				native.time_ms = t
+				native.update_now()
+				var corners: PackedVector3Array = native.element_corners(di)
+				if corners.is_empty():
+					continue
+				# Ecken 0 - 3 zu den Bildkoordinaten (0, 0), (1, 0), (1, 1), (0, 1); der Anker liegt bei (1 - OrgPt)
+				var mid = corners[0] * (1.0 - u) * (1.0 - v) + corners[1] * u * (1.0 - v) + corners[2] * u * v + corners[3] * (1.0 - u) * v
+				var st: Dictionary = KP.evaluate(kps, t - start)
+				compared += 1
+				# Versatz der Fläche: Elementnummer * 1 mm (compile.rs, wie die Knoten)
+				worst = maxf(worst, maxf(0.0, mid.distance_to(st["pos"]) - 0.001 * (fi + 1)))
+				if first == Vector3.INF:
+					first = mid
+				moved = maxf(moved, mid.distance_to(first))
+				var z = (st["dir"] as Quaternion) * Vector3(0.0, 0.0, 1.0)
+				if flat:
+					var n = (corners[1] - corners[0]).cross(corners[3] - corners[0]).normalized()
+					worst_dir = minf(worst_dir, absf(n.dot(z)))
+					dirs += 1
+				elif from_view and id == 100 and (corners[3] - corners[0]).length() > 0.001:
+					worst_dir = minf(worst_dir, absf((corners[3] - corners[0]).normalized().dot(z)))
+					dirs += 1
+		b.free()
+		node.free()
+		native.queue_free()
+	_check("S3g Teil 2: %d Decals auf Pfaden zu %d Zeiten gegen die Keypoint-Rechnung der Knoten, auf dem Pfad bis %.2f m bewegt, größte Abweichung %.6f m, Ausrichtung (%d Zeiten) mindestens %.6f" % [
+		decals, compared, moved, worst, dirs, worst_dir], ok and decals >= 8 and compared >= 35 and moved > 0.5 and worst < 0.0005 and dirs >= 30 and worst_dir > 0.9999)
 
 func _collect_conts(n: Node, out: Array) -> void:
 	if n.get_script() != null and str(n.get_script().resource_path).ends_with("gfx_container_200.gd"):

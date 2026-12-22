@@ -609,8 +609,16 @@ func _hud(w, other) -> void:
 	await _frames(3)
 	var mark = w.move_mark
 	var crosses = 0
-	if typeof(mark) == TYPE_INT: # nativ: Kreuz-Flächen (102) der Vorlage
-		crosses = w.attack_fx.fx.element_infos(w.MOVE_TARGET_GFX).filter(func(i): return int(i["kind"]) == 102).size()
+	if typeof(mark) == TYPE_INT: # nativ: Kreuz-Flächen (102) der Vorlage und ihrer Unter-GFX (指向标.gfx ist ein Container)
+		var todo = [w.MOVE_TARGET_GFX]
+		var seen = {}
+		while not todo.is_empty():
+			var gp = str(todo.pop_back())
+			if seen.has(gp.to_lower()):
+				continue
+			seen[gp.to_lower()] = true
+			crosses += w.attack_fx.fx.element_infos(gp).filter(func(i): return int(i["kind"]) == 102).size()
+			todo.append_array(Array(w.attack_fx.fx.sub_paths(gp)))
 	elif mark != null:
 		crosses = mark.find_children("Sprite3D_GFX_Kreuz", "", true, false).size()
 	var mark_up = w.attack_fx.placement(mark).origin.y - (w.player.target as Vector3).y if mark != null and w.player.target is Vector3 else -1.0

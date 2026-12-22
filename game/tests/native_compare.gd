@@ -22,6 +22,7 @@ extends SceneTree
 # Container 200 und DummyEle (CONTAINER_LIST): Knoten-GFX wie der Importer gegen den Manager mit allen Unter-GFX im Paket
 # (Grenzen wie Knoten <-> Abspieler); die Kamera umfasst die Kind-Instanzen mit der gelernten Reichweite ihrer Vorlagen.
 # BindEle (BIND_LIST, S3b): Abspieler gegen Manager; die Knoten ohne BindEle nur zur Auskunft.
+# Pfade an Decals / Partikel-Emittern (PATH_EL_LIST, S3g): wie das Original - Abspieler gegen Manager, die Knoten nur zur Auskunft.
 # Ende: "NATIV-BILDVERGLEICH OK" (Exit 0) oder "NATIV-BILDVERGLEICH FEHLER".
 # ====================================================
 
@@ -168,6 +169,18 @@ const PATH_LIST = [
 const PATH_MODEL_LIST = [
 	"怪物/怪物身上效果/僵尸_苍蝇子效果.gfx", # Modelle (Fliegen) auf Pfaden
 ]
+# S3g Teil 2 / 3: Decals und Partikel-Emitter auf Pfaden wie das Original (kpeval.rs; die Knoten verschieben dort nur gerade
+# zwischen den Punkten): Abspieler (Prozessor) gegen Manager (Emitter auf der GPU, path_pose in PARTICLE_SHADER) wie bei
+# BindEle, die Knoten nur zur Auskunft; die Lage der Decals prüft native_test.gd gegen die Keypoint-Rechnung der Knoten.
+# "#bahn": dieselbe GFX mit einer Kreisbahn 102 hinter dem Pfad (Drehzentrum mit dem Sprung auf den Pfad verschoben).
+const PATH_EL_LIST = [
+	"人物/技能/战士/割裂_剑光1.gfx", # 3 x Partikel 123 auf Pfaden mit CalcDir
+	"人物/技能/战士/割裂_剑光1.gfx#bahn",
+	"界面/主界面_幸运天像球.gfx", # 24 x Partikel 123 auf Pfaden, Kurven-Partikel 125
+	"程序联入/指向标子效果.gfx", # Decals 102 mit Bahn 102 vor dem Pfad, Partikel
+	"怪物/击中/噩梦击中子.gfx", # Decals 100 und Bänder auf Pfaden, Partikel
+]
+const ORBIT_102 = "CtrlType: 102\nStartTime: 0.000000\nEndTime: -1.000000\nPos: 0.000000, 0.000000, 0.000000\nAxis: 0.000000, 1.000000, 0.000000\nVel: 4.000000\nAcc: 0.000000\n"
 # (Der Lykan-Schatten 暗伤模型4.gfx - 高光, Auflösen, streamlight - hat 7 halbdurchsichtige Kopien desselben Modells an einem Ort:
 # ihre Mischreihenfolge ist bei gleicher Tiefe in beiden Wegen beliebig; native_test.gd vergleicht dort die Werte je Modell.)
 const FRACTIONS = [0.02, 0.15, 0.3, 0.5, 0.7, 0.9]
@@ -265,6 +278,11 @@ func _run() -> void:
 		if only >= 0 and n != only:
 			continue
 		await _compare_container(n, PATH_MODEL_LIST[j], "Modell")
+	for j in PATH_EL_LIST.size():
+		var n = base + PATH_LIST.size() + PATH_MODEL_LIST.size() + j
+		if only >= 0 and n != only:
+			continue
+		await _compare(n, PATH_EL_LIST[j], true, "Pfad wie das Original, die Knoten mit geradem Versatz")
 	if bench:
 		await _bench(GFX_LIST[BENCH_GFX])
 	await _finish()
@@ -307,10 +325,15 @@ func _build_node_file(file: String) -> Node3D:
 
 # Text der GFX; mit Rauschen (107 / 109) Amplitude 0 -> [Text, Rauschen entfernt]
 func _source(path: String) -> Array:
-	var file = Sources.gfx_file(path)
+	var file = Sources.gfx_file(path.get_slice("#", 0))
 	if file == "":
 		return ["", false]
 	var text = "\n".join(Parser._decoder().read_lines(file))
+	if path.ends_with("#bahn"):
+		# Kreisbahn 102 hinter jedem Pfad, der allein in seinem Keypoint steht (S3g)
+		var re = RegEx.create_from_string("CtrlMethodCount: 1\nCtrlType: 110\n((?:(?!InterpolateMode:)[^\n]*\n)*)")
+		text = re.sub(text, "CtrlMethodCount: 2\nCtrlType: 110\n$1" + ORBIT_102, true)
+		return [text, true]
 	var noise = text.contains("CtrlType: 107") or text.contains("CtrlType: 109") or text.contains("GFXELEMENTID: 150") \
 		or text.contains("GFXELEMENTID: 152")
 	if noise:
@@ -343,7 +366,7 @@ func _frame_camera(native: Node3D, length: float) -> void:
 	cam.position = c + Vector3(0.0, 0.35, 1.0).normalized() * dist
 	cam.look_at(c)
 
-func _compare(idx: int, path: String, bound := false) -> void:
+func _compare(idx: int, path: String, bound := false, why := "BindEle wie das Original, die Knoten ohne BindEle") -> void:
 	var src = _source(path)
 	var c = FwGfx.compile_text(src[0])
 	if not c["ok"]:
@@ -442,8 +465,8 @@ func _compare(idx: int, path: String, bound := false) -> void:
 		if (d[0] > MAX_MEAN or d[1] > MAX_SHARE) and not bound:
 			print("    t = %.0f ms: Mittel %.2f, große Abweichung %.1f %%, größte %d, Effekt-Pixel %d" % [t, d[0], d[1] * 100.0, int(d[2]), int(d[3])])
 	if bound:
-		_check("%d %s (%d Elemente, %.0f ms, BindEle wie das Original): nativ sichtbar (%d Effekt-Pixel), zu den Knoten ohne BindEle Mittel %.2f" % [
-			idx, path, native.element_count(), length, native_pixels, worst_mean], native_pixels > 0)
+		_check("%d %s (%d Elemente, %.0f ms, %s): nativ sichtbar (%d Effekt-Pixel), zu den Knoten Mittel %.2f" % [
+			idx, path, native.element_count(), length, why, native_pixels, worst_mean], native_pixels > 0)
 	else:
 		_check("%d %s (%d Elemente, %.0f ms%s%s): Abweichung Mittel bis %.2f, groß bis %.2f %%, Effekt-Pixel %d" % [idx, path,
 			native.element_count(), length, ", ohne Rauschen" if src[1] else "", ", gegen den Manager" if direct else "", worst_mean,

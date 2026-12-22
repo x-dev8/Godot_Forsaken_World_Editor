@@ -136,7 +136,8 @@ Aufbau
                           S3e: leere GFX und Container mit fehlender Unter-GFX nativ (zeichnen dort nichts);
                           S3f: Pixel-Shader der .sdr nativ (Werte im Material, Elementzeit je Ecke / im Partikel-Shader),
                           an Modellen (Lykan-Schatten: Zeit / c0..c4 / Lage je Modell gleich den Knoten);
-                          S3g: Container auf einem Pfad 110 (Lage der Unter-GFX wie die Knoten);
+                          S3g: Container auf einem Pfad 110 (Lage der Unter-GFX wie die Knoten), Decals auf Pfaden
+                          (Ankerpunkt und Ausrichtung wie die Keypoint-Rechnung der Knoten, 8 Decals zu 40 Zeiten);
                           ohne Server
   tests/native_compare.gd Bildvergleich Knoten-GFX <-> native Laufzeit (Performance-Fahrplan-3 N2), mit Fenster: 14 Decal-GFX
                           (dazu ein Zielring mit MatchSurface), 7 Partikel-GFX (C2a), 3 Warp-GFX vor einem Schachbrett und
@@ -146,7 +147,10 @@ Aufbau
                           auf der GPU, G3: Grenze GPU_MAX_MEAN gegen den Abspieler auf dem Prozessor); 4 Container-GFX
                           (200) und 3 DummyEle-GFX nur über den Manager gegen die Knoten-GFX (Unter-GFX als Kind-Instanzen)
                           = Abspieler; 7 BindEle-GFX (S3b, nativ wie das Original) nur Abspieler gegen Manager, die Knoten
-                          ohne BindEle zur Auskunft; 7 Modell-GFX (160, S3d) über den Manager gegen die Knoten; --bench: 300 Kopien (gebündelt gezeichnet = 300 Abspieler, C3)
+                          ohne BindEle zur Auskunft; 7 Modell-GFX (160, S3d) über den Manager gegen die Knoten; 7 + 4
+                          Pixel-Shader-GFX (S3f) und 2 Pfad-GFX (S3g) über den Manager gegen die Knoten; 5 GFX mit
+                          Decals / Partikel-Emittern auf Pfaden (S3g, wie das Original) nur Abspieler gegen Manager, die
+                          Knoten (gerader Versatz) zur Auskunft; --bench: 300 Kopien (gebündelt gezeichnet = 300 Abspieler, C3)
                           (Knoten, Abspieler, Manager), Bildzeit und Anlegen; in run_all
                           als "nativbild" (nur mit Fenster: --full oder --variant=)
   tests/fx_bench.gd       Effekt-Prüfstand (Performance-Fahrplan-2 P8, kein Teil von run_all): Magier Stufe 80 bei den Wildschweinen
