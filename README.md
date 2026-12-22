@@ -115,6 +115,8 @@ an editor plugin that reads the original game data, plus a playable client/serve
 - Cone-shaped effects, grids that face the screen, lightning trails, particles that start on the surface of a model,
   particles with simple physics (falling, bouncing on the effect's ground) and models that turn along their movement
   run natively too.
+- Spotlights now shine as cones from the lamp to the ground like the original, e.g. in the dances of the characters and on
+  the stage of the main city. They used to be drawn as a large glowing ball (147 rings with a negative height).
 
 **Performance**
 - Fixed a strong FPS drop in the exported client: a single effect took most of each frame. The glow of the Nightmare
@@ -136,6 +138,9 @@ an editor plugin that reads the original game data, plus a playable client/serve
   can really hand out. Godot's own value counted only completely unused memory plus swap.
 
 **Stability**
+- The blue beam portal (map s2) no longer stops all effects around it: one of its rings has a negative radius in the game
+  data, which made the native effect runtime abort every frame. All 17,424 effects of the game data were played once
+  after the fix, none aborts.
 - Fixed a rare freeze with Vulkan, mostly right after a world change: the picture stood still and the log filled the disk
   with several GB of `self_list.h` errors per minute. The cause is a bug in Godot itself (godotengine/godot#125309, fixed
   only from Godot 4.9 on): deleting a material while another thread creates one can corrupt an internal list, and Godot
