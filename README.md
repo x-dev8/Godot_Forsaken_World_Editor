@@ -50,7 +50,9 @@ an editor plugin that reads the original game data, plus a playable client/serve
   many skills and the straight bolts) and effects with 3D models (wings, mounts, weapons, the shovel) now run in the
   fast native effect runtime too instead of as scene nodes: 1,441 instead of 660 of the 1,730 skill effects and 12,794
   instead of 7,605 of the other effects. The models themselves are still drawn by the same model code as before, so
-  they look the same.
+  they look the same. The runtime plays their sounds like the original (a random file from the effect's list, its volume
+  and pitch range, repeats, the position taken from the effect, silent beyond the maximum distance) and returns the
+  camera exactly to its place when a shake ends or the effect is stopped.
 - The frost of *Eispfeil* now shows its ice spikes around the target's feet, not only the mist. They, and 20 other
   effect models in older file versions, could not be read before and were missing.
 - The exported client now really uses the native effect runtime. Without the original game data next to it, it could not
@@ -68,9 +70,11 @@ an editor plugin that reads the original game data, plus a playable client/serve
 - Effect models with pixel shaders (dissolve, flow, highlight, fur, stream light) now run natively too: 362 more effects.
   No effect stays a node effect because of a pixel shader anymore.
 - Effects that follow a path (CurveMove) on their keypoints now run natively: containers, models, lights, rings, grids and
-  bound elements, 322 more effects. They move on the smooth curve like the original. The runtime plays their sounds like the original (a random file from the effect's list, its volume
-  and pitch range, repeats, the position taken from the effect, silent beyond the maximum distance) and returns the
-  camera exactly to its place when a shake ends or the effect is stopped.
+  bound elements, 322 more effects. They move on the smooth curve like the original.
+- Decals and particle emitters that follow a path now run natively too: 479 more effects. Like the original they move on
+  the smooth curve and, where the effect asks for it, turn along it; the old node effects moved them in straight lines
+  between the path points (a sword slash now sweeps its full arc). Only lightning with a path after its first keypoint
+  is still a node effect (23 effects).
 - Effect parts bound to another part of the same effect now follow it as in the original, e.g. the sparks around a
   casting hand that trail behind a swirling ribbon, or ribbons that follow a particle emitter. They used to stay in a
   clump where the effect started.
