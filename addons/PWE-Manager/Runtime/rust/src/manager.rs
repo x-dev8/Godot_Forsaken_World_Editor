@@ -155,6 +155,23 @@ struct LightSlot {
     fresh: bool, // noch nie gesetzt
 }
 
+// Beginn des Einschlags einer GFX in GFX-ms: ihr frühester Blitz (150 / 152), ohne Blitze ihr frühestes sichtbares Element (ohne
+// Klänge, Lichter und Unter-GFX), 0 = keines. Naturwut 雷鸣术_击中zi: Blitze ab 75 ms, ihr Staub schon ab 0 (hier statt in
+// program.rs: dessen Text steckt in der Prüfsumme der Pakete)
+fn first_ms(p: &Program) -> f32 {
+    if !p.lightnings.is_empty() {
+        return p.lightnings.iter().map(|d| d.start).fold(f32::INFINITY, f32::min).max(0.0);
+    }
+    let first = p.decals.iter().map(|d| d.start)
+        .chain(p.particles.iter().map(|d| d.start))
+        .chain(p.rings.iter().map(|d| d.start))
+        .chain(p.ribbons.iter().map(|d| d.start))
+        .chain(p.grids.iter().map(|d| d.start))
+        .chain(p.models.iter().map(|d| d.start))
+        .fold(f32::INFINITY, f32::min);
+    if first.is_finite() { first.max(0.0) } else { 0.0 }
+}
+
 #[derive(GodotClass)]
 #[class(tool, init, base = Node3D)]
 pub struct FwGfxManager {
@@ -827,6 +844,30 @@ impl FwGfxManager {
             Some(t) => self.templates[t].prog.containers.iter().map(|c| GString::from(&c.path)).collect(),
             None => PackedStringArray::new(),
         }
+    }
+
+    /// Container: GFX-ms (vor dem Tempo der Datei), ab denen die Unter-GFX jedes Containers einschlägt -
+    /// StartTime des Containers + first_ms der Unter-GFX, parallel zu sub_paths; -1 = Dummy oder Unter-GFX fehlt.
+    /// attack_fx.gd legt damit die Schadenszahlen auf die Einschläge (Naturwut: beide Blitze sind Unter-GFX der Wolke)
+    #[func]
+    fn sub_starts(&mut self, path: GString) -> PackedFloat64Array {
+        let Some(t) = self.template(&path.to_string()) else {
+            return PackedFloat64Array::new();
+        };
+        let subs: Vec<(String, f32, f32, bool)> = self.templates[t].prog.containers.iter()
+            .map(|c| (c.path.clone(), c.start, c.play_speed, c.cflags & CO_DUMMY != 0)).collect();
+        subs.into_iter().map(|(sub, start, speed, dummy)| {
+            if dummy {
+                return -1.0;
+            }
+            match self.template(&sub) {
+                Some(k) => {
+                    let p = &self.templates[k].prog;
+                    start as f64 + first_ms(p) as f64 / ((speed * p.play_speed) as f64).abs().max(0.01)
+                }
+                None => -1.0,
+            }
+        }).collect()
     }
 
     /// Container: Griffe der Kind-Instanzen je Container (-1 = keine: Unter-GFX fehlt, zu tief oder Kreis) - für Tests
