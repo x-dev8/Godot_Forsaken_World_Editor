@@ -18,7 +18,8 @@ extends SceneTree
 # --bench: BENCH_COUNT Kopien einer GFX - Anlegen (Szene instanzieren / Kompilat laden) und Bildzeit ohne V-Sync (Wanduhr,
 # Zeichnen CPU / GPU) für Knoten (Kopf schiebt die Zeit je Bild wie bei Fertigkeits-GFX), nativ (FwGfxPlayer je Kopie) und
 # über den Effekt-Manager (Instanzen ohne Knoten).
-# Warp (G8a, an Bändern und Blitzen S3j): WARP_GFX vor einem Schachbrett, verglichen wird je Bild |Bild - Hintergrund allein|.
+# Warp (G8a, an Bändern S3j, wie das Original 2026-12-22): WARP_GFX vor einem Schachbrett, verglichen wird je Bild
+# |Bild - Hintergrund allein|.
 # Container 200 und DummyEle (CONTAINER_LIST): Knoten-GFX wie der Importer gegen den Manager mit allen Unter-GFX im Paket
 # (Grenzen wie Knoten <-> Abspieler); die Kamera umfasst die Kind-Instanzen mit der gelernten Reichweite ihrer Vorlagen.
 # BindEle (BIND_LIST, S3b): Abspieler gegen Manager; die Knoten ohne BindEle nur zur Auskunft.
@@ -94,13 +95,21 @@ const GFX_LIST = [
 	"人物/技能/战士/战士_乱舞武器gfx.gfx", # 8 x 150 gerade in der Keypoint-Lage, Bildfolge / Kacheln
 	"人物/武器效果/重甲战士_拦截刀光.gfx", # 152 nachwachsend, Kacheln, U spiegeln, Bildfolge, Schweif
 	"人物/技能/血袭者/聚影斩_闪电.gfx", # 4 x 152 nachwachsend mit ResetLoopEnd
-	# Warp an Bändern und Blitzen (S3j) vor dem Schachbrett (WARP_GFX)
+	# Warp an Bändern (S3j) vor dem Schachbrett (WARP_GFX); Blitze mit "Warp: 1" zeichnen wie das Original normal
 	"人物/技能/法师/冥想_手效果.gfx", # Warp-Band 110 neben einem Band, Warp-Partikel
 	"人物/技能/狼人/暗伤轨迹.gfx", # Warp-Band über einem Band (NODES_INFO)
-	"怪物/技能/技能攻击3_抓痕.gfx", # Warp-Blitz 152 gebogen
-	"人物/飞行/狼人_败坏之攫_锁链.gfx", # 2 Warp-Blitze 150
-	"怪物/怪物身上效果/思想家亚希_身上效果.gfx", # Warp-Blitz 150 zwischen 6 Blitzen
+	"怪物/技能/技能攻击3_抓痕.gfx", # Blitz 152 gebogen mit Warp 1 (normal)
+	"人物/飞行/狼人_败坏之攫_锁链.gfx", # 2 Blitze 150 mit Warp 1 (normal)
+	"怪物/怪物身上效果/思想家亚希_身上效果.gfx", # Blitz 150 mit Warp 1 zwischen 6 Blitzen (normal)
+	# Warp wie das Original (gfx_parser.gd warp_fragment) vor dem Schachbrett (WARP_GFX)
+	"策划联入/加速.gfx", # Treibwind / alle Tempo-Buffs: 2D-Partikel mit Bildschirm-Warp
+	"人物/击中/法师_冥想击中.gfx", # Magische Meditation (Treffer): 2D-Partikel mit Bildschirm-Warp
+	"人物/技能/法师/飞火流星回魂身上效果.gfx", # Decal 101 mit Bildschirm-Warp
+	"场景/神魔场景特效/狼族顶光.gfx", # Decal 100 mit 3D-Warp (Alpha * 0,5)
+	"场景/水/下落的水2.gfx", # fallendes Wasser am Wolfsbrunnen: Warp-Textur mit kurzer Mipmap-Kette, 3D-Partikel 124
+	"人物/击中/血魔_暗影之痕_一段击中2.gfx", # 3D-Partikel mit Warp (Alpha)
 ]
+# (Beispiele ohne Container 200: der Abspieler zeigt keine - 冥想_圣经 / 刺客_闷棍击中子效果1 wichen deshalb zu den Knoten ab)
 # Prozessor-Weg (Abspieler) nicht vergleichbar: 3D-Streifen entlang der Flugrichtung (Facing) mit Tempo 0 - die Richtung kommt aus
 # einem winzigen Ortsunterschied in 20 ms und kippt mit Rundungsunterschieden zwischen Prozessor und Grafikkarte. Hier vergleicht
 # der Test die Knoten direkt mit dem Effekt-Manager (beide rechnen die Partikel auf der Grafikkarte gleich).
@@ -112,7 +121,8 @@ const LTN_END_POS = ["怪物/怪物身上效果/宠物_漂浮鬼身体连接闪�
 const WARP_GFX = ["场景/神魔场景特效/苏科莱斯海港路灯.gfx", "场景/火/篝火.gfx", "场景/烟雾/烟.gfx",
 	"怪物/怪物身上效果/黑灵翅膀流光.gfx", "人物/击中/神版断罪者_贪婪折磨_击中花子效果.gfx",
 	"人物/技能/法师/冥想_手效果.gfx", "人物/技能/狼人/暗伤轨迹.gfx", "怪物/技能/技能攻击3_抓痕.gfx", "人物/飞行/狼人_败坏之攫_锁链.gfx",
-	"怪物/怪物身上效果/思想家亚希_身上效果.gfx"]
+	"怪物/怪物身上效果/思想家亚希_身上效果.gfx", "策划联入/加速.gfx", "人物/击中/法师_冥想击中.gfx", "人物/技能/法师/飞火流星回魂身上效果.gfx",
+	"场景/神魔场景特效/狼族顶光.gfx", "场景/水/下落的水2.gfx", "人物/击中/血魔_暗影之痕_一段击中2.gfx"]
 # (Überlappen sich zwei Warp-Flächen mit demselben Material, zeichnet der Manager sie gebündelt in anderer Reihenfolge als Abspieler
 # und Knoten (Tiefe) - oben liegt dann ein anderes verschobenes Bild, z.B. 普通_巨人男守护巨锤00_00_标志 / 极限狙击瞄准; daher
 # hier Warp-GFX ohne solche Überlappung.)

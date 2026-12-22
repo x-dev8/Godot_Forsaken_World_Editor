@@ -41,7 +41,7 @@ extends SceneTree
 # DummyEle: für vier GFX stimmen Sichtbarkeit, Lage, Zeit und Alpha jeder Kopie (Kind-Instanz je Pool-Platz) zu 60 Zeiten mit
 # der Rechnung des Knoten-Treibers (gfx_dummy_particles.gd, Partikel aus gfx_particle_eval.gd) überein.
 # Bänder 110: eine Klingen-Spur (Bind 0) an einem bewegten Knoten bleibt über SegLife in der Welt zurück, an einem stehenden
-# nicht; Warp-Bänder und Warp-Blitze nativ (S3j). S3g: Bänder auf Pfaden wie das Original - der neueste Querschnitt
+# nicht; Warp-Bänder nativ (S3j). S3g: Bänder auf Pfaden wie das Original - der neueste Querschnitt
 # liegt dort und zeigt dorthin, wo die Keypoint-Rechnung der Knoten (gfx_keypoint_eval.gd) ihn hinsetzt.
 # G3 (Partikel im Shader): das Lagerfeuer 20 Mal über den Manager - ein GPU-Bündel je Partikel-Material, Plätze = Summe der
 # Pools der aktiven Emitter, jedes Programm einmal in der Programm-Textur; mit gpu_particles aus wieder auf dem Prozessor.
@@ -53,6 +53,10 @@ extends SceneTree
 # S3b: Kurven-Partikel 125 - die Kurve des Übersetzers (FwGfxRuntime.curve_path) gleicht gfx_curve_path.gd gen_path für jedes
 # 125-Element aller Fertigkeits-GFX; Beispiele mit Radius, gleichmäßigen Schritten und ungebundenen Partikeln übersetzt und im
 # Manager mit lebenden Partikeln (Bildvergleich mit den Knoten: native_compare.gd).
+# Warp wie das Original (gfx_parser.gd warp_fragment): Treibwind-Partikel (2D) mit Bildschirm-Warp, Meditation (3D-Partikel)
+# und Decal 100 mit 3D-Warp, Decal 101 auf dem Bildschirm, Ring und Blitze mit "Warp: 1" normal - nativ (element_info) und bei
+# den Knoten (Shader-Text, Zeichenrang); Warp-Shader ohne Nebel; die Textur normalmap\气连续03.dds (5 von 10 Mipmap-Stufen)
+# lädt, das fallende Wasser des Wolfsbrunnens ist mit strengen Texturen nativ.
 # Aufrufe über ClassDB: fehlt die Erweiterung, meldet der Test das, statt am Klassennamen zu scheitern.
 # Ende: "NATIV-TEST OK" (Exit 0) oder "NATIV-TEST FEHLER" (Exit 1).
 # ====================================================
@@ -84,7 +88,17 @@ const DUMMY_GFX = ["怪物/怪物身上效果/npc牧琳风舞蝴蝶.gfx", "怪�
 	"人物/技能/牧师/冰封世界吟唱手上效果.gfx", "怪物/通用/睡觉z.gfx"]
 const DummyDriver = preload("res://addons/PWE-Manager/GFX/gfx_dummy_particles.gd")
 const RIBBON_GFX = "怪物/怪物身上效果/npc威尼斯卫兵刀光1.gfx" # Band 110: Klingen-Spur (Bind 0, SegLife 500, ohne eigene Bewegung)
-const WARP_LTN_GFX = "人物/飞行/狼人_败坏之攫_锁链.gfx" # 2 Warp-Blitze 150 (S3j)
+const WARP_LTN_GFX = "人物/飞行/狼人_败坏之攫_锁链.gfx" # 2 Blitze 150 mit "Warp: 1" - im Original ohne Warp (normal gezeichnet)
+# Warp wie das Original (2026-12-22): Treibwind / alle Tempo-Buffs (2D-Partikel: Bildschirm-Warp), Magische Meditation (3D-Partikel
+# 124), Decal 101 (Bildschirm), Decal 100 (3D, Alpha * 0,5), Ring 140 mit "Warp: 1" (normal), fallendes Wasser am Wolfsbrunnen
+# (Textur normalmap\气连续03.dds mit unvollständiger Mipmap-Kette)
+const SPEED_GFX = "策划联入/加速.gfx"
+const MEDITATION_GFX = "人物/技能/法师/冥想_圣经.gfx"
+const WARP_101_GFX = "人物/击中/刺客_闷棍击中子效果1.gfx"
+const WARP_100_GFX = "场景/神魔场景特效/狼族顶光.gfx"
+const WARP_RING_GFX = "人物/通用/狼人恶魔双人舞蹈_地面光束.gfx"
+const FALL_GFX = "场景/水/下落的水2.gfx"
+const FALL_TEX = "normalmap\\气连续03.dds"
 # S3a: FaceToViewer + Klang, NoChangeDir + Klang, FadeByDist (0 .. 250 m), ShakeCam (Rauschen, 0 - 0,2 s) + Klang
 const FACE_GFX = "人物/击中/巨人_重击.gfx"
 const NODIR_GFX = "人物/击中/圣光护甲击中.gfx"
@@ -147,6 +161,7 @@ func _run() -> void:
 		await _check_s3g()
 		_check_s3g2()
 		_check_s3g_ribbons()
+		_check_warp_original()
 	Sources.release()
 	Parser.release_decoder()
 	FwGfx.release()
@@ -1536,7 +1551,7 @@ func _check_ribbons() -> void:
 	m.free()
 	moving.free()
 	still.free()
-	# S3j: Warp an Bändern und Blitzen nativ (Element mit warp, Zeichenrang zuerst)
+	# S3j: Warp an Bändern nativ (Element mit warp, Zeichenrang zuerst); Blitze mit "Warp: 1" zeichnen wie das Original normal
 	var warp_info = func(c2: Dictionary) -> Array:
 		var out = [false, 0]
 		if c2["ok"]:
@@ -1550,11 +1565,108 @@ func _check_ribbons() -> void:
 	var wb = warp_info.call(warp)
 	var lt = FwGfx.compile_path(WARP_LTN_GFX)
 	var wl = warp_info.call(lt)
-	_check("Band %s: vorbereitet %s, bewegt (2 m in 0,4 s) %d Ecken von %.2f bis %.2f m zur GFX, stehend %d Ecken %.2f bis %.2f m; Warp-Band nativ %s %s (Element mit warp %s, Rang %d), Warp-Blitz %s nativ %s (warp %s, Rang %d)" % [
+	_check("Band %s: vorbereitet %s, bewegt (2 m in 0,4 s) %d Ecken von %.2f bis %.2f m zur GFX, stehend %d Ecken %.2f bis %.2f m; Warp-Band nativ %s %s (Element mit warp %s, Rang %d), Blitz mit Warp 1 %s nativ %s (warp %s - erwartet nein, Rang %d)" % [
 		RIBBON_GFX, prepared, pm.size(), sm[0], sm[1], ps.size(), ss[0], ss[1], warp["ok"], str(warp["problems"]), wb[0], wb[1],
 		WARP_LTN_GFX, lt["ok"], wl[0], wl[1]],
 		prepared and pm.size() > 0 and ps.size() > 0 and sm[0] < ss[0] - 1.5 and warp["ok"] and wb[0] and wb[1] == -128
-		and lt["ok"] and wl[0] and wl[1] == -128)
+		and lt["ok"] and not wl[0])
+
+# Warp wie das Original (gfx_parser.gd warp_fragment): Stärke je Art, Bildschirm-Warp, ohne Nebel, Ringe / Blitze normal,
+# Textur mit kurzer Mipmap-Kette
+func _check_warp_original() -> void:
+	# nativ: element_info warp / warp_tl je Art
+	var infos = func(path: String) -> Array:
+		var out = []
+		var c = FwGfx.compile_path(path)
+		if c["ok"]:
+			var pl: Node3D = FwGfx.spawn(c["data"])
+			for i in pl.element_count():
+				out.append(pl.element_info(i))
+			pl.free()
+		return out
+	var kinds = func(list: Array) -> Array: # [Art, warp, warp_tl] der Elemente mit Warp-Angabe
+		var out = []
+		for info in list:
+			if bool(info.get("warp", false)):
+				out.append([int(info.get("kind", 0)), true, bool(info.get("warp_tl", false))])
+		return out
+	var speed = kinds.call(infos.call(SPEED_GFX))
+	var medi = kinds.call(infos.call(MEDITATION_GFX))
+	var d101 = kinds.call(infos.call(WARP_101_GFX))
+	var d100 = kinds.call(infos.call(WARP_100_GFX))
+	var ring = infos.call(WARP_RING_GFX)
+	var ring_warp = ring.filter(func(i): return bool(i.get("warp", false)))
+	_check("Warp wie das Original nativ: Treibwind %s (2D-Partikel: Bildschirm), Meditation %s (3D-Partikel 124), Decal 101 %s, Decal 100 %s, Ring mit Warp 1: %d Elemente, davon mit warp %d" % [
+		str(speed), str(medi), str(d101), str(d100), ring.size(), ring_warp.size()],
+		speed == [[123, true, true]] and not medi.is_empty() and medi.all(func(x): return x[0] == 124 and not x[2])
+		and d101.any(func(x): return x[0] == 101 and x[2]) and not d100.is_empty() and d100.all(func(x): return x[0] == 100 and not x[2])
+		and ring.size() > 0 and ring_warp.is_empty())
+	# Shader: ohne Nebel, Bildschirm-Warp aus den Ecken in UV2 bzw. im Partikel-Shader aus Größe und Tiefe
+	var s3d = FwGfx.shader(false, false, true, false).code
+	var stl = FwGfx.shader(false, false, true, true).code
+	var sp = FwGfx.particle_shader(false, false, true).code
+	var sp0 = FwGfx.particle_shader(false, false, false).code
+	var fog_off = "FOG = vec4(0.0)"
+	_check("Warp-Shader: 3D ohne Nebel %s / ohne Bildschirm-Rechnung %s, Bildschirm aus UV2 %s, GPU-Partikel %s (ohne Warp ohne %s), vorgewärmt %d Varianten" % [
+		fog_off in s3d, not "dFdx" in s3d, "dFdx(UV2.x)" in stl and "warp_tl(" in stl and fog_off in stl,
+		"v_warp = tl_half.x >= 0.0" in sp and "PROJECTION_MATRIX" in sp and fog_off in sp, not "tl_half" in sp0,
+		FwGfx.warm_materials().size()],
+		fog_off in s3d and not "dFdx" in s3d and "dFdx(UV2.x)" in stl and "warp_tl(" in stl and fog_off in stl
+		and "v_warp = tl_half.x >= 0.0" in sp and "PROJECTION_MATRIX" in sp and not "tl_half" in sp0 and not "v_warp" in sp0
+		and FwGfx.warm_materials().size() == 8)
+	# Textur mit 5 von 10 Mipmap-Stufen (vorher "fehlt"): lädt, und das fallende Wasser ist mit strengen Texturen nativ
+	var tex = Sources.texture(FALL_TEX)
+	var fall = FwGfx.compile_path(FALL_GFX)
+	var mats = []
+	if fall["ok"]:
+		var pl: Node3D = FwGfx.spawn(fall["data"])
+		var list = []
+		for i in pl.element_count():
+			list.append(pl.element_info(i))
+		pl.free()
+		mats = FwGfx.element_materials(list, Callable(), true)
+	_check("Warp-Textur %s: %s; %s nativ %s %s, Materialien (streng) %d" % [FALL_TEX, str(tex.get_size()) if tex != null else "fehlt",
+		FALL_GFX, fall["ok"], str(fall["problems"]), mats.size()], tex != null and tex.get_size() == Vector2(256, 512) and fall["ok"] and mats.size() > 0)
+	# Knoten: dieselben Regeln (Treibwind-Partikel mit Bildschirm-Warp im Vertex-Shader, Ring ohne Warp, Decal ohne Warp ohne
+	# Bildschirm-Textur)
+	var holder = Node3D.new()
+	root.add_child(holder)
+	var sn = _s3a_node(SPEED_GFX, holder)
+	var rn = _s3a_node(WARP_RING_GFX, holder)
+	var dn = _s3a_node(WARP_100_GFX, holder)
+	var pn = _s3a_node(WARP_101_GFX, holder) # dazu Decals ohne Warp
+	var speed_ok = false
+	var ring_ok = true
+	var ring_n = 0
+	var plain_ok = true
+	var plain_n = 0
+	var d100_ok = false
+	for pair in [[sn, "s"], [rn, "r"], [dn, "d"], [pn, "p"]]:
+		for g in (pair[0] as Node).find_children("*", "GeometryInstance3D", true, false):
+			var m = (g as GeometryInstance3D).material_override as ShaderMaterial
+			var el = g.get_parent()
+			if m == null or m.shader == null or el == null or not ("parsed_data" in el):
+				continue
+			var pd = el.get("parsed_data")
+			if typeof(pd) != TYPE_DICTIONARY:
+				continue
+			var warp = str(pd.get("Warp", "0")).strip_edges() == "1"
+			var code = m.shader.code
+			if pair[1] == "s" and warp:
+				speed_ok = "v_warp" in code and "warp_tl(" in code and "PROJECTION_MATRIX" in code and "FOG = vec4(0.0)" in code \
+					and m.render_priority == Parser.WARP_PRIORITY
+			elif pair[1] == "r" and warp:
+				ring_n += 1
+				ring_ok = ring_ok and not "warp_off" in code and m.render_priority != Parser.WARP_PRIORITY
+			elif pair[1] == "d" and warp:
+				d100_ok = "* 0.5" in code and "FOG = vec4(0.0)" in code and not "dFdx" in code
+			elif not warp and (str(el.name).contains("_ID_100") or str(el.name).contains("_ID_101")):
+				# (die sRGB-Mischung additiver Elemente liest die Bildschirm-Textur ohnehin - b29_screen, srgb_blend)
+				plain_n += 1
+				plain_ok = plain_ok and not "warp_off" in code and not "uniform sampler2D screen_texture" in code
+	holder.queue_free()
+	_check("Warp der Knoten: Treibwind-Partikel %s, Ring mit Warp 1 normal %s (%d), Decal 100 mit 0,5 %s, Decals ohne Warp ohne Bildschirm-Textur %s (%d)" % [
+		speed_ok, ring_ok, ring_n, d100_ok, plain_ok, plain_n], speed_ok and ring_ok and ring_n > 0 and d100_ok and plain_ok and plain_n > 0)
 
 # Texte der GFX samt aller Unter-GFX (Container, Dummies) über alle Ebenen: {Pfad klein: Text}
 func _texts_with_subs(paths: Array) -> Dictionary:

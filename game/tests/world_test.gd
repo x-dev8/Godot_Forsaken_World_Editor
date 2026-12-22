@@ -4120,12 +4120,12 @@ func _native_fx(w) -> void:
 		typeof(o) == TYPE_INT and o_mid and not fx.attached(o))
 	# C1d: native Karten-GFX als Platzhalter (fw_gfx_slot.gd) - jede spielt bzw. ist zur Tageszeit / im Abstand versteckt, keine
 	# Knoten-GFX mit nativem Pfad mehr in der Karte; native CoGfx der NPC-Modelle in neu gepackten Szenen
-	# C3: feste Shader-Menge im Ladebildschirm vorgewärmt (G8a: additiv / Alpha / Warp, je mit und ohne Tiefentest; G3: dasselbe
-	# für den GPU-Partikel-Shader), alles
-	# Laufende in wenigen gebündelten Zeichenaufrufen
+	# C3: feste Shader-Menge im Ladebildschirm vorgewärmt (G8a: additiv / Alpha / Warp 3D / Warp Bildschirm, je mit und ohne
+	# Tiefentest; G3: additiv / Alpha / Warp für den GPU-Partikel-Shader, je mit und ohne Tiefentest), alles Laufende in wenigen
+	# gebündelten Zeichenaufrufen
 	_check("Native GFX gebündelt (C3): %d Shader-Varianten vorgewärmt, %d Bündel, %d Instanzen in %d Zeichenaufrufen" % [fx.warmed,
 		mgr.batch_count(), mgr.live_count(), mgr.last_draw_count()], fx.warmed == FwGfxRef.warm_materials().size() + FwGfxRef.warm_particle_materials().size()
-		and fx.warmed == 12
+		and fx.warmed == 14
 		and mgr.batch_count() > 0
 		and mgr.last_draw_count() <= mgr.batch_count())
 	var Slot = load("res://addons/PWE-Manager/Runtime/fw_gfx_slot.gd")

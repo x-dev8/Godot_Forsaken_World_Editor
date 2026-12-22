@@ -126,7 +126,7 @@ Aufbau
                           Zeit und Alpha jeder Unter-GFX (Kind-Instanz) zu 120 Zeiten wie der Knoten-Container, 4 GFX bis
                           4 Ebenen tief, ohne Unter-GFX nicht im Paket; DummyEle: jede Kopie an den Partikeln wie die
                           Rechnung des Knoten-Treibers (gfx_dummy_particles.gd), 4 GFX zu 60 Zeiten; Band 110: Klingen-
-                          Spur an einem bewegten Knoten bleibt zurück, Warp-Band und Warp-Blitz nativ (S3j); S3a: FaceToViewer /
+                          Spur an einem bewegten Knoten bleibt zurück, Warp-Band nativ (S3j); S3a: FaceToViewer /
                           NoChangeDir / FadeByDist wie der Knoten-Kopf, Kamerawackeln nur in seiner Zeit und genau zurück,
                           Klang 170 wie der Knoten-Treiber (Wiederholung, Ort, Ende, Spieler-Vorrat), Loop-Kopie; S3b:
                           Kurve der Kurven-Partikel 125 wie gfx_curve_path.gd für alle Fertigkeits-GFX, Beispiele im
@@ -139,12 +139,17 @@ Aufbau
                           S3g: Container auf einem Pfad 110 (Lage der Unter-GFX wie die Knoten), Decals auf Pfaden
                           (Ankerpunkt und Ausrichtung wie die Keypoint-Rechnung der Knoten, 8 Decals zu 40 Zeiten),
                           Bänder auf Pfaden (neuester Querschnitt: Mitte und Kante, 47 Bänder zu 376 Zeiten);
+                          Warp wie das Original: Bildschirm-Warp der 2D-Partikel (Treibwind) und des Decals 101, 3D-Warp
+                          (Meditation, Decal 100 mit 0,5), Ring / Blitze mit "Warp: 1" normal - nativ und bei den Knoten,
+                          Warp-Shader ohne Nebel, Warp-Textur mit kurzer Mipmap-Kette (fallendes Wasser in s31) nativ;
                           ohne Server
   tests/native_compare.gd Bildvergleich Knoten-GFX <-> native Laufzeit (Performance-Fahrplan-3 N2), mit Fenster: 14 Decal-GFX
                           (dazu ein Zielring mit MatchSurface), 7 Partikel-GFX (C2a), 3 Warp-GFX vor einem Schachbrett und
                           2 Ring-GFX (G8a), 7 Band-GFX (110), 6 Gitter-GFX (210), 5 Kurven-Partikel-GFX (125, S3b; eine davon
                           Knoten gegen Manager: CPU_UNSTABLE), 9 Blitz-GFX (150 / 152, S3c; ohne Ausschlag, 152 um 0,37 ms
-                          versetzt), 5 GFX mit Warp an Bändern / Blitzen vor dem Schachbrett (S3j) je 6 Zeitpunkte,
+                          versetzt), 5 GFX mit Warp an Bändern bzw. "Warp: 1" an Blitzen (normal) vor dem Schachbrett
+                          (S3j), 6 GFX mit Warp wie das Original (Treibwind, Meditations-Treffer, Decal 101 / 100,
+                          fallendes Wasser, 3D-Partikel) vor dem Schachbrett je 6 Zeitpunkte,
                           Rauschen mit Amplitude 0, dazu Effekt-Manager (Partikel dort auf der GPU, G3: Grenze GPU_MAX_MEAN gegen den Abspieler auf dem Prozessor); 4 Container-GFX
                           (200) und 3 DummyEle-GFX nur über den Manager gegen die Knoten-GFX (Unter-GFX als Kind-Instanzen)
                           = Abspieler; 7 BindEle-GFX (S3b, nativ wie das Original) nur Abspieler gegen Manager, die Knoten
