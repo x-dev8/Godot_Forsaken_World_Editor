@@ -256,7 +256,7 @@ func _begin(peer: int, p: Dictionary, sk: Dictionary, level: int, ctx: Dictionar
 	_to_viewers(p, p["pos"], "skill_start", {"src": p["id"], "id": id, "dst": target, "time": total, "act": act}, false)
 	log_line.call("Fertigkeit: %s setzt %d (%s) auf %d ein, %d ms%s" % [p["name"], id, sk["name"], target, total,
 		" (Gegenstand %d)" % int(c["item"]["id"]) if c.has("item") else ""])
-	if c["done"]:
+	if c.get("perform_now", false):
 		_perform(peer, p, sk, c, nm, o)
 	var data = {"id": id, "time": total, "act": act}
 	if melee_end:
@@ -306,6 +306,20 @@ func gen_state(p: Dictionary, id: int, time_ms: int, extra: Dictionary) -> int:
 	if sk.is_empty() or buffs == null:
 		return 0
 	return _skill_states(p, sk, 1, time_ms, extra)
+
+# Aura (stateeffect.h Aura::Heartbeat): je Aura-Takt die Fertigkeit noch einmal - ihre Ziel-Effekte (self false) wie Enchant
+# auf den Träger (ohne Gruppe; Gruppen gibt es noch nicht, im Original dann alle Mitglieder im Radius der Fertigkeit). Keine
+# Zauber-Aktion, kein Treffer: zu sehen sind die Heilzahlen (Meldung heal) und das GFX der Aura am Träger (light des Effekts).
+# Z.B. Engelsharmonie 259: Effekt 445 "天使之歌-光环" (10 s, alle 2 s, kostet je Takt Mana über decMp) -> Heilung 120 -
+# der Heil-DoT. -> Anzahl angelegter Effekte
+func aura_tick(p: Dictionary, skill_id: int, level: int) -> int:
+	var sk: Dictionary = templates.get(skill_id, {})
+	if sk.is_empty() or buffs == null or int(p.get("hp", 0)) <= 0 or not p.has("map"):
+		return 0
+	var ctx = _ctx(p, sk, level)
+	var before = p.get("buffs", []).size()
+	_states(p, p, sk, ctx, false, false)
+	return maxi(0, p.get("buffs", []).size() - before)
 
 # Alle Effekte einer Fertigkeit ohne Zaubern auf die Figur (ohne Erfolgs-Formel 100 %) -> Anzahl angelegter
 func _skill_states(p: Dictionary, sk: Dictionary, level: int, time_ms: int, extra: Dictionary) -> int:
@@ -404,7 +418,7 @@ func tick() -> void:
 			cancel(peer, p, true, "Ziel weg") # vor der Wirkung gestorben / verschwunden
 			continue
 		c["next"] = now + _run_proc(sk, c, idx)
-		if c["done"] and not c.get("performed", false):
+		if c.get("perform_now", false): # jede Prozedur mit player.perform = 1 wirkt (SetPerform, z.B. Naturwut: 2 Schläge)
 			_perform(peer, p, sk, c, nm, o)
 
 # Prozedur idx: rechnen, -> Dauer ms; player.perform = 1 markiert die Wirkung (done)
@@ -414,14 +428,24 @@ func _run_proc(sk: Dictionary, c: Dictionary, idx: int) -> int:
 	var ctx: Dictionary = c["ctx"]
 	ctx["player.perform"] = 0
 	Expr.value(str(proc["calc"]), ctx)
-	if int(ctx.get("player.perform", 0)) == 1:
+	c["perform_now"] = int(ctx.get("player.perform", 0)) == 1
+	if c["perform_now"]:
 		c["done"] = true
 	return maxi(MIN_TIME, int(Expr.value(str(proc["time"]), ctx) * float(c.get("time_f", 1.0))))
 
-# Wirkung: Mana, Abklingzeit, Schaden
+# Wirkung (PlayerWrapper::SetPerform / DoPerform): jede Prozedur mit player.perform = 1 wirkt - Effekte und Schaden mit den
+# Werten dieser Prozedur, der Zähler counter (Talente wie t8 = counter+1 bei Naturwut) steigt je Wirkung; Mana, Abklingzeit
+# und Gegenstand nur bei der ersten. Treffer tragen perform (1, 2 ...): der Client zeigt die GFX nur einmal (die Treffer-GFX
+# z.B. 雷鸣术_击中 enthält beide Blitze der Naturwut)
 func _perform(peer: int, p: Dictionary, sk: Dictionary, c: Dictionary, nm, o) -> void:
+	var first = not c.get("performed", false)
 	c["performed"] = true
+	c["performs"] = int(c.get("performs", 0)) + 1
+	_count(sk, c["ctx"], int(c["performs"]) - 1)
 	var now = Time.get_ticks_msec()
+	if not first:
+		_strike(peer, p, sk, c, nm, o, now)
+		return
 	if c.has("item"): # Fertigkeits-Gegenstand: Abklingzeit, ein Stück weg (ohne keep / permenent)
 		var it: Dictionary = c["item"]
 		if int(it.get("cool", 0)) > 0:
@@ -438,6 +462,10 @@ func _perform(peer: int, p: Dictionary, sk: Dictionary, c: Dictionary, nm, o) ->
 		net.push(peer, "cooldown", {"id": c["id"], "ms": c["cool"]})
 	if stats_push.is_valid():
 		stats_push.call(peer, p)
+	_strike(peer, p, sk, c, nm, o, now)
+
+# Eine Wirkung: eigene Effekte, Treffer, Ziel-Effekte, Schaden (je player.perform)
+func _strike(peer: int, p: Dictionary, sk: Dictionary, c: Dictionary, nm, o, now: int) -> void:
 	var ctx: Dictionary = c["ctx"]
 	_states(p, p, sk, ctx, true, false) # BlessMe: auf sich, unabhängig vom Treffer
 	if o == null or int(o["hp"]) <= 0:
@@ -452,7 +480,7 @@ func _perform(peer: int, p: Dictionary, sk: Dictionary, c: Dictionary, nm, o) ->
 		return
 	if not monster: # Stärkung: Treffer (für das Treffer-GFX), Ziel-Effekte auf den Spieler bzw. sich selbst, kein Schaden
 		_to_viewers(p, p["pos"], "hit", {"src": p["id"], "dst": o["id"], "dmg": 0, "miss": false, "crit": false, "bless": true,
-			"hp": o["hp"], "max_hp": o["max_hp"], "skill": c["id"], "elapsed": now - int(c["start"])}, true)
+			"hp": o["hp"], "max_hp": o["max_hp"], "skill": c["id"], "elapsed": now - int(c["start"]), "perform": int(c["performs"])}, true)
 		_states(p, o, sk, ctx, false, false)
 		return
 	var mprop = combat.monster_props(nm, o)
@@ -468,14 +496,24 @@ func _perform(peer: int, p: Dictionary, sk: Dictionary, c: Dictionary, nm, o) ->
 	att["crit_dmg"] = float(att.get("crit_dmg", 100)) + 100.0 * float(ctx.get("critdamage", 0.0))
 	if Buffs.sealed(o, "invincible"):
 		combat.hit_monster(peer, p, nm, o, {"dmg": 0, "miss": false, "crit": false, "immune": true}, now / 1000.0,
-			{"skill": c["id"], "elapsed": now - int(c["start"])})
+			{"skill": c["id"], "elapsed": now - int(c["start"]), "perform": int(c["performs"])})
 		return
 	var r = combat.damage(att, Buffs.with_mods(mprop, o))
 	if int(sk["type"]) == 3 and not _sets_damage(sk):
 		r = {"dmg": 0, "miss": r["miss"], "crit": false, "nodmg": true} # Fluch ohne Schaden: nur Treffer und Effekte
 	if not r["miss"]:
 		_states(p, o, sk, ctx, false, r["crit"]) # StateAttack: nur bei Treffer, vor dem Schaden
-	combat.hit_monster(peer, p, nm, o, r, now / 1000.0, {"skill": c["id"], "elapsed": now - int(c["start"])})
+	combat.hit_monster(peer, p, nm, o, r, now / 1000.0, {"skill": c["id"], "elapsed": now - int(c["start"]),
+		"perform": int(c["performs"])})
+
+# Zähler der Wirkungen (Skill::IncCounter nach jeder Wirkung): counter = bisherige Wirkungen; Talente, die ihn nennen
+# (Naturwut t8 = counter+1: 1. / 2. Schlag), neu rechnen
+func _count(sk: Dictionary, ctx: Dictionary, n: int) -> void:
+	ctx["counter"] = n
+	for i in 16:
+		var k = "t%d" % i
+		if sk["talents"].has(k) and str(sk["talents"][k]).contains("counter"):
+			ctx[k] = int(Expr.value(str(sk["talents"][k]), ctx))
 
 # Statuseffekte der Fertigkeit (SkillStub BuildSkillState): Ziel-Plätze (self false) bzw. eigene; Erfolg, Dauer
 # und Werte aus den Formeln; ohne Erfolgs-Formel 0 % (StateFilter _succeedparam)
@@ -494,6 +532,8 @@ func _states(p: Dictionary, target: Dictionary, sk: Dictionary, ctx: Dictionary,
 		# Schalter: seine Effekte auf der eigenen Figur halten ihn an (StateFilter SWITCH_BUFF)
 		var extra = {"switch": int(sk["id"])} if int(sk["use"]) == 7 and target == p else {}
 		extra.merge(_mob(sk))
+		extra["skill"] = int(sk["id"]) # für die Aura (buffs.gd aura: die Fertigkeit noch einmal)
+		extra["skill_level"] = int(ctx.get("level", 1))
 		buffs.apply(target, p["map"], int(e["id"]), values, int(Expr.value(str(e["time"]), ctx, 0)), chance, p, crit, extra)
 
 

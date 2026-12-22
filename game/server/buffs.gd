@@ -25,7 +25,8 @@ extends RefCounted
 #     Krit-Schaden / Krit-Abwehr (Bruchteil -> %), Höchst-Leben / -Mana fest und in Promille, Tempo (m/s),
 #     Regeneration und Heilung in Promille; mods_of(obj), with_mods(Werte, obj) für den Kampf
 #   über Zeit (alle param ms, Takt je Effekt ab dem Anlegen): decHp2Death / decHp (bis 1 HP) Schaden * Stapel,
-#     persistHeal, incMp, decMp * Stapel
+#     persistHeal, incMp, decMp * Stapel; aura (alle Wert ms, ab dem ersten Herzschlag): die Fertigkeit des Effekts noch
+#     einmal auf den Träger (skill_cast.gd aura_tick, z.B. Engelsharmonie 259 -> 445 "天使之歌-光环": Heilung alle 2 s)
 #   sofort: heal, subHp, subHpNotDeath, addMp, subMp
 #   Kontrolle (F5) wie active_seal: Siegel als Zähler aus den aktiven Effekten (seal: root, silent, melee, idle, diet,
 #     disarm, invincible); stun = idle + root + silent + melee, stop = root, silent, melee, diet, disArm, invincible;
@@ -87,7 +88,10 @@ const KNOWN_NOOP = ["modifyMountSpeed", "enhanceFlySpeed", "empty"]
 const SHIELDS = ["hpShield", "magicShield"] # Vorrat value, Anteil param % (shield)
 const TO_PERCENT = ["crit", "crit_dmg", "anti_crit", "anti_crit_dmg"] # Bruchteil -> % wie die Kampfwerte
 const PERMILLE = ["dmg%", "def%", "hit%", "eva%", "max_hp%", "max_mp%", "hp_gen%", "mp_gen%", "heal%"] # Wert * 1000
-const PERIODIC = ["decHp2Death", "decHp", "persistHeal", "incMp", "decMp"]
+const PERIODIC = ["decHp2Death", "decHp", "persistHeal", "incMp", "decMp", "aura"]
+# Aura (stateeffect.h Aura::Heartbeat): Takt = Wert in ms (nicht param), schon im ersten Herzschlag (_elapse_time beginnt bei
+# einem Takt) - dann die Fertigkeit, die den Effekt angelegt hat, noch einmal (skill_cast.gd aura_tick)
+const AURA = "aura"
 const INSTANT = ["heal", "subHp", "subHpNotDeath", "addMp", "subMp", # dazu die Kontrolle (F5):
 	"break", "repel", "taunt", "assault", "dispel", "dispelOnce", "clearFilter", "gohome",
 	"genMob"] # Monster erzeugen (B22): Werte von der Fertigkeit (extra mob, skill_templates.json aus der Tabelle skillmob)
@@ -200,7 +204,8 @@ func apply(obj: Dictionary, map_name: String, state_id: int, values: Array, time
 		var param = str(e["param"]).to_int()
 		if kind["signed"] and param == 0:
 			v = -v
-		effects.append({"name": kind["name"], "hs": int(e["hs"]), "param": param, "value": v, "times": 0, "elapsed": 0})
+		effects.append({"name": kind["name"], "hs": int(e["hs"]), "param": param, "value": v, "times": 0,
+			"elapsed": maxi(1, int(absf(v)) / 1000) if kind["name"] == AURA else 0})
 	if effects.is_empty():
 		return false
 	var src_id = int(src.get("id", 0))
@@ -533,7 +538,7 @@ func tick() -> void:
 				for e in b["effects"]:
 					if e["name"] in PERIODIC:
 						e["elapsed"] = int(e["elapsed"]) + 1
-						var interval = maxi(1, int(e["param"]) / 1000)
+						var interval = maxi(1, (int(absf(float(e["value"]))) if e["name"] == AURA else int(e["param"])) / 1000)
 						if int(e["elapsed"]) >= interval:
 							e["elapsed"] = int(e["elapsed"]) - interval
 							_periodic(obj, b, e)
@@ -559,6 +564,9 @@ func _periodic(obj: Dictionary, b: Dictionary, e: Dictionary) -> void:
 			_mana(obj, int(v))
 		"decMp":
 			_mana(obj, -int(v) * stack)
+		"aura":
+			if casting != null and casting.has_method("aura_tick") and b.has("skill"):
+				casting.aura_tick(obj, int(b["skill"]), int(b.get("skill_level", 1)))
 
 func _instant(obj: Dictionary, b: Dictionary, e: Dictionary) -> void:
 	var v = float(e["value"])
