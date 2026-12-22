@@ -542,7 +542,7 @@ func att_of(att_path: String) -> Dictionary:
 	if conv != "" and FileAccess.file_exists(conv):
 		var f = FileAccess.open(conv, FileAccess.READ)
 		var v = f.get_var() if f != null else null
-		if v is Dictionary:
+		if v is Dictionary and int(v.get("parser", 1)) == Att.PARSER: # älterer Leser: neu lesen (bis zum nächsten EXPORT)
 			return v
 	return Att.read(files, src)
 

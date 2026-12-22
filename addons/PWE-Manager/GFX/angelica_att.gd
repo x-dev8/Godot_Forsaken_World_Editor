@@ -7,7 +7,8 @@ extends RefCounted
 #   var att = AttFile.read(files, Pfad)  -> {} wenn unlesbar, sonst
 #   {version,
 #    fly: {gfx, pos, end_pos, scale}  Flug-GFX vom Angreifer zum Ziel (gfx "" = keine)
-#    move_mode   GfxMoveMode: 0 gerade, 1 Parabel, 7 am Ziel (OnTarget), 13 am Ziel fest ...
+#    move_mode   GfxMoveMode: 0 gerade, 1 Parabel, 7 am Ziel (OnTarget), 10 eigene Parabel, 13 am Ziel fest ...
+#    custom      Parameter der eigenen Bahnen ab Version 18 (Link, eigene Parabel; Rakete / Meteor nur überlesen)
 #    target_mode, fly_speed (m/s), fly_time (ms), one_hit, fade_out,
 #    hit: {gfx, pos, scale, rel_scale, target_scale, min_scale, max_scale, trace, stay}
 #                Treffer-GFX am Ziel (rel_scale: Scale = Zielhöhe / target_scale, begrenzt)
@@ -17,9 +18,17 @@ extends RefCounted
 # nach gelesen statt nach Schlüsseln.
 # ====================================================
 
+# Stand des Lesers: umgewandelte .att (<att>_att.bin der Leiste EXPORT) mit anderem Stand liest ecm_importer.gd att_of neu
+# (2: eigene Bahn-Parameter ab Version 18)
+const PARSER = 2
+
 const MOVE_LINEAR = 0
 const MOVE_PARABOLIC = 1
 const MOVE_ON_TARGET = 7
+const MOVE_LINK = 8
+const MOVE_CUSTOM_PARABOLIC = 10 # eigene Parabel (custom: init_yaw, angle_speed, fix_amplitude, proportional_amplitude ...)
+const MOVE_CUSTOM_MISSILE = 11
+const MOVE_CUSTOM_METEORIC = 12
 const MOVE_ON_TARGET_FIX = 13
 
 var _lines: PackedStringArray
@@ -37,15 +46,28 @@ func _parse() -> Dictionary:
 	var v = _int(_next().trim_prefix("MOXT"))
 	if _lines.is_empty():
 		return {}
-	var out = {"version": v}
+	var out = {"version": v, "parser": PARSER}
 	var fly = {"gfx": _next() if v > 0 else "", "pos": _pos(v), "end_pos": _pos(v) if v >= 13 else {}}
 	var ground = {"gfx": _next()}
 	if v >= 5:
 		_next() # unbenutzte Zeile (Path)
 	fly["scale"] = _float(_next()) if v >= 3 else 1.0
 	out["move_mode"] = _int(_next())
-	if v >= 18:
-		out["custom_move"] = true # eigene Bahn-Parameter: noch nicht gelesen
+	if v >= 18: # GFX_CUSTOM_MOVE_PARAM::Load je Art (sonst verschieben sich alle folgenden Zeilen: Werwolf-Priester 狼人法系普攻1)
+		match int(out["move_mode"]):
+			MOVE_LINK:
+				if v >= 23:
+					out["custom"] = {"moving": _int(_next()) != 0, "acc": _float(_next())}
+			MOVE_CUSTOM_PARABOLIC:
+				out["custom"] = {"init_yaw": _float(_next()), "angle_speed": _float(_next()), "fix_amplitude": _float(_next()),
+					"proportional_amplitude": _float(_next()), "average": _int(_next()) != 0, "half_average": _int(_next()) != 0,
+					"group": _int(_next()) != 0, "group_delay": _float(_next()), "seg": _int(_next()), "lasting": _int(_next()) != 0}
+			MOVE_CUSTOM_MISSILE:
+				for k in 9:
+					_next()
+			MOVE_CUSTOM_METEORIC:
+				for k in 8:
+					_next()
 	out["target_mode"] = _int(_next())
 	_next() # AttMode
 	_next() # Count
