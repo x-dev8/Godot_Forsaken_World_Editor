@@ -16,7 +16,8 @@ extends Node
 # Renderer Texturen aus Threads nicht sicher an ("Attempting to initialize the wrong RID", texture_2d_initialize "t is null"
 # - gesehen im ersten Testlauf), OpenGL hing beim Kartenlader mit Threads. Dort bleibt der Vorrat aus (mode "aus") und alles
 # lädt wie bisher beim ersten Abspielen; im Hauptthread wären es ~49 ms je Datei, ~85 s für alle.
-# Ebenfalls aus bei wenig Arbeitsspeicher (memory_ok: Rechner unter MIN_RAM_MB oder beim Start unter MIN_FREE_MB frei) -
+# Ebenfalls aus bei wenig Arbeitsspeicher (memory_ok: Rechner unter MIN_RAM_MB oder beim Start unter MIN_FREE_MB verfügbar,
+# memory_info: unter Linux MemAvailable samt freigebbarem Datei-Zwischenspeicher) -
 # Laptop des Spielers (4 GB, ~2,7 GB frei): mit Vorrat 1,9 GB RAM in 80 s, danach meldete der Intel-Treiber "out of device
 # memory" (Performance-Fahrplan 3, L-g / L2).
 # Messung (Testprojekt, Vulkan, 1730 GFX umgewandelt): ~8,5 s im Hintergrund, VRAM +290 MB (Texturen 190 MB, Puffer 65 MB),
@@ -58,7 +59,7 @@ func start(data_root: String) -> String:
 		return ""
 	started = true
 	_t0 = Time.get_ticks_msec()
-	var mem = OS.get_memory_info()
+	var mem = memory_info()
 	mode = "threads" if threads_ok() and memory_ok(mem) and not "--fx_store=aus" in OS.get_cmdline_user_args() else "aus" # P8
 	if threads_ok() and not memory_ok(mem):
 		print("Effekt-Vorrat aus: wenig Arbeitsspeicher (%d MB, davon %d MB frei)" % [int(mem.get("physical", -1)) / 1048576,
@@ -107,7 +108,28 @@ func progress() -> float:
 static func threads_ok() -> bool:
 	return DisplayServer.get_name() != "headless" and RenderingServer.get_current_rendering_method() != "gl_compatibility"
 
-# Genug Arbeitsspeicher für den Vorrat? (OS.get_memory_info(): physical / available in Byte, -1 = unbekannt)
+# Arbeitsspeicher wie OS.get_memory_info() (physical / available in Byte, -1 = unbekannt), unter Linux "available" aus
+# /proc/meminfo MemAvailable: Godot zählt dort nur freien Speicher und Auslagerung (MemFree + SwapFree) - mit vollem
+# Datei-Zwischenspeicher z.B. 1 GB statt 32 GB verfügbar, und der Vorrat blieb aus (Welt-Test 2026-12-22)
+static func memory_info() -> Dictionary:
+	var mem = OS.get_memory_info()
+	var avail = _meminfo_kb("MemAvailable:")
+	if avail > 0:
+		mem["available"] = avail * 1024
+	return mem
+
+# Wert einer Zeile von /proc/meminfo in kB (0 = nicht vorhanden, z.B. nicht Linux)
+static func _meminfo_kb(key: String) -> int:
+	var f = FileAccess.open("/proc/meminfo", FileAccess.READ)
+	if f == null:
+		return 0
+	while not f.eof_reached():
+		var l = f.get_line()
+		if l.begins_with(key):
+			return int(l.trim_prefix(key).strip_edges().split(" ")[0])
+	return 0
+
+# Genug Arbeitsspeicher für den Vorrat? (memory_info(): physical / available in Byte, -1 = unbekannt)
 static func memory_ok(info: Dictionary) -> bool:
 	var physical = int(info.get("physical", -1))
 	var available = int(info.get("available", -1))
