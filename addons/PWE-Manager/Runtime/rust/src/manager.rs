@@ -130,6 +130,10 @@ struct Inst {
     lights: Vec<LightSlot>,
     check_in: f64, // G2: s bis zum nächsten Rechnen trotz Auslassung
     hist: Vec<(f64, Transform3D)>, // G7: Lage in der Welt zur GFX-Zeit (ms), neueste zuerst
+    // Unter-GFX eines Containers, der gerade nicht läuft (vor StartTime, Pause, nach dem Ende): ohne Lage-Geschichte - sonst
+    // hing ein Band mit Bind 0 beim Start an der alten Lage (gerade Speiche zum Ring, Runenring von Segen des Lebens);
+    // A3DTrail beginnt mit dem ersten Stück an der Lage des ersten Takts (m_bFirstSeg)
+    idle: bool,
     level: u8,                     // 0 = oberste Instanz, sonst Unter-GFX eines Containers dieser Ebene
     kids: Vec<usize>,              // je Container der Vorlage die Kind-Instanz (NO_KID: keine)
     dkids: Vec<Vec<usize>>,        // DummyEle: je dummy_elems der Vorlage je Pool-Platz die Kind-Instanz
@@ -492,7 +496,11 @@ impl FwGfxManager {
                 let inst = &mut self.insts[i];
                 let step = self.templates[inst.tpl].trail_step_ms;
                 if step > 0.0 {
-                    record(&mut inst.hist, inst.time_ms, inst.world, step);
+                    if inst.idle {
+                        inst.hist.clear(); // Container läuft nicht: Band beginnt beim Start neu (m_bFirstSeg)
+                    } else {
+                        record(&mut inst.hist, inst.time_ms, inst.world, step);
+                    }
                 }
                 if !self.insts[i].kids.is_empty() {
                     self.drive_kids(i);
@@ -1295,7 +1303,7 @@ impl FwGfxManager {
                 self.insts.push(Inst {
                     gen: 0, live: false, tpl: 0, time_ms: 0.0, speed: 1.0, alpha: 1.0, once: false, life: -1.0,
                     life_fade: 0.0, fading: None, bind: Bind::World, world: Transform3D::IDENTITY, shown: false,
-                    lights: Vec::new(), check_in: 0.0, hist: Vec::new(), level: 0, kids: Vec::new(), dkids: Vec::new(),
+                    lights: Vec::new(), check_in: 0.0, hist: Vec::new(), idle: false, level: 0, kids: Vec::new(), dkids: Vec::new(),
                     eff_alpha: 1.0, eff_fading: false, sounds: Vec::new(), shake: None, models: Vec::new(),
                 });
                 self.insts.len() - 1
@@ -1314,6 +1322,7 @@ impl FwGfxManager {
             life_fade: 0.0, fading: None, bind, world, shown, lights,
             check_in: (i % 30) as f64 * CULL_REFRESH / 30.0, // Nachrechnen ausgelassener Instanzen über die Bilder verteilt
             hist: std::mem::take(&mut self.insts[i].hist), // Speicher wiederverwenden
+            idle: false,
             level, kids: Vec::new(), dkids: Vec::new(), eff_alpha: 1.0, eff_fading: false, sounds, shake, models: Vec::new(),
         };
         self.insts[i].hist.clear();
@@ -1823,6 +1832,16 @@ impl FwGfxManager {
         let kids = std::mem::take(&mut self.insts[i].kids);
         let p = &self.insts[i];
         let (t, time, world, alpha, shown, fading) = (p.tpl, p.time_ms, p.world, p.eff_alpha, p.shown, p.eff_fading);
+        if p.idle {
+            // läuft der eigene Container nicht, laufen die Unter-GFX auch nicht (A3DGFXContainer::TickAnimation tickt sie
+            // dann nicht) - sonst stünden sie mit der Lage von vorher im Ursprung (Speichen im Runenring)
+            for &k in kids.iter().filter(|&&k| k != NO_KID) {
+                self.insts[k].shown = false;
+                self.insts[k].idle = true;
+            }
+            self.insts[i].kids = kids;
+            return;
+        }
         let global_loop = if p.once { NO_LOOP_MS } else { self.templates[t].prog.global_loop } as f64;
         for (j, &k) in kids.iter().enumerate() {
             if k == NO_KID {
@@ -1838,8 +1857,10 @@ impl FwGfxManager {
             }
             let Some((st, sub_ms)) = container_state(c, time, global_loop) else {
                 kid.shown = false; // vor StartTime, in der RepeatDelay-Pause, nach dem Ende
+                kid.idle = true;
                 continue;
             };
+            kid.idle = false;
             let sc = st.scale * sub.default_scale as f64;
             if sc.abs() < 0.000001 {
                 kid.shown = false;
