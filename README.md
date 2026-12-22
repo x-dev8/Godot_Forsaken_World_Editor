@@ -116,6 +116,13 @@ an editor plugin that reads the original game data, plus a playable client/serve
   particles with simple physics (falling, bouncing on the effect's ground) and models that turn along their movement
   run natively too.
 
+**Performance**
+- Fixed a strong FPS drop in the exported client: a single effect took most of each frame. The glow of the Nightmare
+  Essence monsters next to the first teleporter in Port Kalaires attaches a small effect made of five wavy grids to every
+  one of its particles, about 50 per monster, and the processor calculated every corner of them in every frame. The grids of
+  all effects are now calculated by the graphics card, in the same draw calls as the particles; the picture stays the same.
+  At that place, with view distance 5 and shadow 2: 7.3 → 1.4 ms per frame (137 → 712 FPS without VSync).
+
 **Skills**
 - Skills with several strikes take effect once per strike, like the original. Nature's Wrath now hits twice, half a
   second apart, out of its thunder cloud (mana and cooldown only once). Talents that count strikes count along.
