@@ -907,83 +907,134 @@ fn ribbons() {
     assert!(r.rflags & RB_WORLD != 0 && r.has(EL_BLEND_ADD) && r.seg_life == 500.0 && r.total == 2000.0);
     assert_eq!(r.path.len(), 2);
     assert!(r.path[1].ctrls.iter().any(|x| x.ty == 110) && r.path[1].curves.len() == 1);
-    assert_eq!(r.ctrls.iter().map(|e| e.ty).collect::<Vec<_>>(), vec![100]);
     assert_eq!(&pack::read_single(&pack::single(p)).expect("lesbar"), p);
-    // nach 800 ms: Stück 300 - 800 ms, Kopf bei z = 1,6 (+ Versatz), hinten bei z = 0,6; Ränder weich (Alpha 0)
-    let mut q = Quad::default();
-    let (mut zmin, mut zmax, mut n, mut amax) = (f32::MAX, f32::MIN, 0, 0.0f32);
-    crate::ribbon::ribbon_quads(r, 800.0, p.global_loop, 1.0, None, &mut q, &mut |qd: &Quad| {
-        n += 1;
-        for k in 0..4 {
-            zmin = zmin.min(qd.pos[k][2]);
-            zmax = zmax.max(qd.pos[k][2]);
-            amax = amax.max(qd.ccol[k][3]);
-        }
-    });
-    assert!(n > 60 && n <= crate::ribbon::MAX_QUADS, "{}", n); // 2 s aktiv: ~25 Segmente im Stück, je 3 Streifen
-    assert!((zmax - 1.601).abs() < 0.01 && (zmin - 0.601).abs() < 0.01, "{} {}", zmin, zmax);
-    assert!((amax - 1.0).abs() < 1e-5);
-    assert!(n <= crate::ribbon::max_quads(r), "{} > {}", n, crate::ribbon::max_quads(r));
-    // über die ganze Laufzeit nie mehr Vierecke als max_quads
-    for step in 0..400 {
-        let mut k = 0;
-        crate::ribbon::ribbon_quads(r, step as f32 * 5.3, p.global_loop, 1.0, None, &mut q, &mut |_q: &Quad| k += 1);
-        assert!(k <= crate::ribbon::max_quads(r), "t {} {} > {}", step as f32 * 5.3, k, crate::ribbon::max_quads(r));
-    }
-    // zweiter Keypoint: Pfad 110 setzt absolut auf die Punkte (0, 1 - 3, 0) wie das Original - nicht mehr um 1 - 3 m über
-    // die Lage nach der Bewegung (z = 2) geschoben; die Breite (OrgPos 0, +-0,5, 0) liegt entlang Y (ohne Richtung)
-    let (mut ymin, mut ymax, mut zmin2, mut zmax2) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
-    crate::ribbon::ribbon_quads(r, 1900.0, p.global_loop, 1.0, None, &mut q, &mut |qd: &Quad| {
-        for k in 0..4 {
-            ymin = ymin.min(qd.pos[k][1]);
-            ymax = ymax.max(qd.pos[k][1]);
-            zmin2 = zmin2.min(qd.pos[k][2]);
-            zmax2 = zmax2.max(qd.pos[k][2]);
-        }
-    });
-    let at = |ms: f64| crate::kpeval::evaluate(&r.path, ms).pos[1] as f32;
-    assert!((ymax - 0.5 - at(1900.0)).abs() < 0.01 && (ymin + 0.5 - at(1400.0)).abs() < 0.01, "{} {} / {} {}", ymin, ymax,
-        at(1400.0), at(1900.0));
-    assert!(at(1900.0) > 2.5 && at(1400.0) > 1.5, "{} {}", at(1400.0), at(1900.0));
-    assert!(zmax2.abs() < 0.01 && zmin2.abs() < 0.01, "{} {}", zmin2, zmax2);
-    // nach dem Ende nichts
-    let mut late = 0;
-    crate::ribbon::ribbon_quads(r, 2500.0, 1.0e9, 1.0, None, &mut q, &mut |_q: &Quad| late += 1);
-    assert_eq!(late, 0);
-    // Bahn 102 um X hinter dem Pfad: die Fläche dreht wie bei den Knoten (Keypoint ohne Richtung -> 90 Grad um X, die Bahn
-    // darauf) - Kante des neuesten Querschnitts gegen dasselbe Band ohne Pfad
-    let path_block = "CtrlMethodCount: 1\nCtrlType: 110\nStartTime: 0.000000\nEndTime: -1.000000\nCalcDir: 0\nCount: 3\n\
-        Pos: 0.000000, 1.000000, 0.000000\nPos: 0.000000, 2.000000, 0.000000\nPos: 0.000000, 3.000000, 0.000000\n";
-    let orbit = "CtrlType: 102\nStartTime: 0.000000\nEndTime: -1.000000\nPos: 0.000000, 0.000000, 0.000000\n\
-        Axis: 1.000000, 0.000000, 0.000000\nVel: 2.000000\nAcc: 0.000000\n";
-    assert!(RIBBON.contains(path_block));
-    let with_path = RIBBON.replace(path_block, &(path_block.replace("CtrlMethodCount: 1", "CtrlMethodCount: 2") + orbit));
-    let no_path = RIBBON.replace(path_block, &("CtrlMethodCount: 1\n".to_string() + orbit));
-    let ca = compile(&with_path);
-    let cb = compile(&no_path);
-    assert!(ca.problems.is_empty() && cb.problems.is_empty(), "{:?} {:?}", ca.problems, cb.problems);
-    let (ra, rb) = (&ca.program.ribbons[0], &cb.program.ribbons[0]);
-    assert!(!ra.path.is_empty() && rb.path.is_empty());
-    let head = |r: &Ribbon, active: f32| -> ([f32; 3], [f32; 3]) {
-        let mut pts: Vec<[f32; 3]> = Vec::new();
-        crate::ribbon::ribbon_quads(r, active, 1.0e9, 1.0, None, &mut Quad::default(), &mut |qd: &Quad| pts.extend_from_slice(&qd.pos[..4]));
-        let n = pts.len() / 4;
-        let (a, b) = (pts[(n - 3) * 4 + 2], pts[(n - 1) * 4 + 3]);
-        ([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5], [b[0] - a[0], b[1] - a[1], b[2] - a[2]])
+    let gl = p.global_loop;
+    let quads = |r: &Ribbon, at: f32| -> Vec<Quad> {
+        let mut v = Vec::new();
+        crate::ribbon::ribbon_quads(r, at, gl, 1.0, None, &mut Quad::default(), &mut |q: &Quad| v.push(q.clone()));
+        v
     };
-    let col_w = 2000.0 / 97.0;
-    for k in [55.0f32, 70.0, 85.0, 96.0] {
-        let (ma, ea) = head(ra, k * col_w);
-        let (_, eb) = head(rb, k * col_w);
-        let d = (ea[0] - eb[0]).abs() + (ea[1] - eb[1]).abs() + (ea[2] - eb[2]).abs();
-        assert!(d < 1e-3, "k {}: {:?} {:?}", k, ea, eb);
-        // Breite 1 m; die Bahn hat die Kante aus -Y gedreht (Winkel 2 rad/s * Zeit im Keypoint)
-        let a = 2.0 * (k * col_w - 1000.0) / 1000.0;
-        assert!((ea[1] + a.cos()).abs() < 1e-3 && (ea[2].abs() - a.sin().abs()).abs() < 1e-3, "k {}: {:?} Winkel {}", k, ea, a);
-        let st = crate::kpeval::evaluate(&ra.path, (k * col_w) as f64);
-        let e = (ma[0] - st.pos[0] as f32).abs() + (ma[1] - st.pos[1] as f32).abs() + (ma[2] - st.pos[2] as f32).abs();
-        assert!(e < 0.002, "k {}: Mitte {:?} Pfad {:?}", k, ma, st.pos);
+    // nach 800 ms: Stück 300 - 800 ms, Kopf bei z = 1,6, hinten bei z = 0,6; Breite OrgPos1 (0, 0,5, 0) - OrgPos2 entlang Y;
+    // Deckkraft und V = Rest der Lebensdauer: Kopf 1, Schwanz 0, dazwischen gleichmäßig; U von OrgPos1 (0) nach OrgPos2 (1)
+    let v = quads(r, 800.0);
+    assert!(!v.is_empty() && v.len() <= crate::ribbon::max_quads(r, gl), "{}", v.len());
+    let (a, b) = (&v[0], v.last().unwrap());
+    assert!((a.pos[0][2] - 0.6).abs() < 2e-3 && (b.pos[2][2] - 1.6).abs() < 2e-3, "{:?} {:?}", a.pos, b.pos);
+    assert!((a.pos[1][1] - 0.5).abs() < 1e-5 && (a.pos[0][1] + 0.5).abs() < 1e-5, "{:?}", a.pos);
+    assert!((b.pos[2][1] - 0.5).abs() < 1e-5 && (b.pos[3][1] + 0.5).abs() < 1e-5, "{:?}", b.pos);
+    assert!(a.ccol[0][3].abs() < 1e-5 && a.ccol[1][3].abs() < 1e-5 && (b.ccol[2][3] - 1.0).abs() < 1e-5);
+    assert_eq!((a.uv[1], a.uv[0]), ([0.0, 0.0], [1.0, 0.0]));
+    assert_eq!((b.uv[2], b.uv[3]), ([0.0, 1.0], [1.0, 1.0]));
+    for q in &v {
+        for k in 0..4 {
+            let left = (q.pos[k][2] - 0.6) / 1.0; // 2 m/s über 0,5 s
+            assert!((q.ccol[k][3] - left).abs() < 3e-3 && (q.uv[k][1] - left).abs() < 3e-3, "{:?} {:?}", q.pos[k], q.ccol[k]);
+        }
     }
+    // am Anfang ist es kurz: kein Stück vor StartTime
+    let v = quads(r, 100.0);
+    assert!((v[0].pos[0][2]).abs() < 2e-3 && (v.last().unwrap().pos[2][2] - 0.2).abs() < 2e-3);
+    assert!((v[0].ccol[0][3] - 0.8).abs() < 1e-3, "{:?}", v[0].ccol);
+    // über die ganze Laufzeit nie mehr Vierecke als max_quads, nach dem Ende nichts
+    for step in 0..400 {
+        let n = quads(r, step as f32 * 5.3).len();
+        assert!(n <= crate::ribbon::max_quads(r, gl), "t {} {}", step as f32 * 5.3, n);
+    }
+    let mut late = 0;
+    crate::ribbon::ribbon_quads(r, 2500.0, 1.0e9, 1.0, None, &mut Quad::default(), &mut |_q: &Quad| late += 1);
+    assert_eq!(late, 0);
+    // zweiter Keypoint: Pfad 110 setzt absolut auf die Punkte (0, 1 - 3, 0) wie das Original
+    let v = quads(r, 1900.0);
+    let at = |ms: f64| crate::kpeval::evaluate(&r.path, ms).pos[1] as f32;
+    let (lo, hi) = (v[0].pos, v.last().unwrap().pos);
+    assert!((hi[2][1] - 0.5 - at(1900.0)).abs() < 5e-3 && (lo[1][1] - 0.5 - at(1400.0)).abs() < 5e-3, "{:?} {:?}", lo, hi);
+    assert!(at(1900.0) > 2.5 && at(1400.0) > 1.5, "{} {}", at(1400.0), at(1900.0));
+
+    // Tabelle: gleichmäßige Bewegung braucht wenige Stücke, Tabelle = direkte Rechnung; Farb-Stufen 108 (rot -> grün -> aus)
+    // und eine schnelle Bahn 102 um X mit Rad_2D
+    let first = "CtrlMethodCount: 1\nCtrlType: 100\nStartTime: 0.000000\nEndTime: -1.000000\nDir: 0.000000, 0.000000, 1.000000\n\
+        Vel: 2.000000\nAcc: 0.000000\n";
+    let orbit = "CtrlType: 102\nStartTime: 0.000000\nEndTime: -1.000000\nPos: 0.000000, 0.000000, 0.000000\n\
+        Axis: 1.000000, 0.000000, 0.000000\nVel: 6.283185\nAcc: 0.000000\n";
+    let stages = "CtrlType: 108\nStartTime: 0.000000\nEndTime: -1.000000\nColor: -65536\nCount: 2\nAlphaOnly: 0\n\
+        Color: -16711936\nTimeSpan: 400.000000\nColor: 0\nTimeSpan: 400.000000\n";
+    assert!(RIBBON.contains(first));
+    let more = RIBBON.replace(first, &(first.replace("CtrlMethodCount: 1", "CtrlMethodCount: 3") + orbit + stages));
+    let c = compile(&more);
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    let m = &c.program.ribbons[0];
+    let plain = crate::ribbon::build_table(r, gl).unwrap();
+    assert!(plain.wrap == 0.0 && (plain.cover - 2.0).abs() < 1e-6 && plain.pieces.len() <= 65, "{}", plain.pieces.len());
+    let t = crate::ribbon::build_table(m, gl).unwrap();
+    assert!(t.pieces.len() > plain.pieces.len().min(33), "{}", t.pieces.len());
+    for k in 0..100 {
+        let s = k as f32 * 0.0096; // vor dem Sprung auf den Pfad bei 1 s (dort verschmiert ein Abstand)
+        let st = crate::kpeval::evaluate(&m.path, s as f64 * 1000.0);
+        let p = t.at(s);
+        let a = s * std::f32::consts::TAU;
+        assert!((p.ends[0][1] - 0.5 * a.cos()).abs() < 0.01 && (p.ends[0][2] - 2.0 * s - 0.5 * a.sin()).abs() < 0.01
+            || (p.ends[0][2] + p.ends[1][2]).abs() > 0.0, "{} {:?}", s, p);
+        let mid = [0, 1, 2].map(|k| (p.ends[0][k] + p.ends[1][k]) * 0.5);
+        for k in 0..3 {
+            assert!((mid[k] - st.pos[k] as f32).abs() < 0.01, "{} {:?} {:?}", s, mid, st.pos);
+        }
+        let w: f32 = (0..3).map(|k| (p.ends[0][k] - p.ends[1][k]).powi(2)).sum::<f32>().sqrt();
+        assert!((w - 1.0).abs() < 0.01, "{} Breite {}", s, w);
+        for k in 0..4 {
+            assert!((p.color[k] - st.color[k] as f32).abs() < 0.02, "{} {:?} {:?}", s, p.color, st.color);
+        }
+    }
+    let c0 = t.at(0.0).color;
+    let c4 = t.at(0.4).color;
+    assert!((c0[0] - 1.0).abs() < 0.01 && c0[1] < 0.01 && (c4[1] - 1.0).abs() < 0.03 && c4[0] < 0.03, "{:?} {:?}", c0, c4);
+
+    // sehr schnelle Drehung 101 (40 Umdrehungen je s): ein Stück je Bild (1/60 s), dazwischen Ort gerade und Drehung auf dem
+    // kürzesten Weg wie das Original; mit Spline stetig
+    let spin = "CtrlMethodCount: 1\nCtrlType: 101\nStartTime: 0.000000\nEndTime: -1.000000\nVel: 251.327412\nAcc: 0.000000\n";
+    let c = compile(&RIBBON.replace(first, spin));
+    let sp = &c.program.ribbons[0];
+    let t = crate::ribbon::build_table(sp, gl).unwrap();
+    let edge = |t: &crate::ribbon::Table, s: f32| {
+        let p = t.at(s);
+        (p.ends[0][1]).atan2(p.ends[0][0]) - std::f32::consts::FRAC_PI_2 // OrgPos1 liegt auf +Y
+    };
+    let wrap = |a: f32| (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    // 251,3 rad/s = 240 Grad je Bild: von Bild zu Bild 120 Grad zurück
+    let third = std::f32::consts::TAU / 3.0;
+    assert!((wrap(edge(&t, 1.0 / 60.0) + third)).abs() < 0.05, "{}", edge(&t, 1.0 / 60.0));
+    assert!((wrap(edge(&t, 0.5 / 60.0) + 0.5 * third)).abs() < 0.05, "{}", edge(&t, 0.5 / 60.0));
+    let c = compile(&RIBBON.replace(first, spin).replace("SegLife: 500", "SegLife: 500\nSpline: 1"));
+    let sp = &c.program.ribbons[0];
+    assert!(sp.rflags & RB_SPLINE != 0);
+    let t = crate::ribbon::build_table(sp, gl).unwrap();
+    assert!((wrap(edge(&t, 0.5 / 60.0) - third)).abs() < 0.05, "{}", edge(&t, 0.5 / 60.0));
+
+    // endlos (TimeSpan -1, einziger Keypoint) mit Bahn: läuft weiter, die Tabelle wiederholt eine Runde
+    let i = RIBBON.find("InterpolateMode: 0\nTimeSpan: 1000\nPosition").unwrap();
+    let second = RIBBON[i + 10..].find("InterpolateMode").unwrap() + i + 10;
+    let endless = RIBBON[..second].replace("KEYPOINTCOUNT: 2", "KEYPOINTCOUNT: 1").replace("TimeSpan: 1000", "TimeSpan: -1")
+        .replace(first, &("CtrlMethodCount: 1\n".to_string() + orbit)).replace("Position: 0.000000, 0.000000, 0.000000", "Position: 0.000000, 0.000000, 2.000000");
+    let c = compile(&endless);
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    let e = &c.program.ribbons[0];
+    let t = crate::ribbon::build_table(e, gl).unwrap();
+    assert!((t.wrap - 1.0).abs() < 1e-3 && (t.cover - 1.0).abs() < 1e-3 && crate::ribbon::on_gpu(e), "{} {}", t.cover, t.wrap);
+    for at in [0.3f32, 1.25, 7.8, 100.1] {
+        let st = crate::kpeval::evaluate(&e.path, at as f64 * 1000.0);
+        let v = quads(e, at * 1000.0);
+        let q = v.last().unwrap();
+        for k in 0..3 {
+            let mid = (q.pos[2][k] + q.pos[3][k]) * 0.5;
+            assert!((mid - st.pos[k] as f32).abs() < 0.02, "{} s: {:?} {:?}", at, q.pos, st.pos);
+        }
+        assert!((q.ccol[2][3] - 1.0).abs() < 1e-4);
+    }
+    // endlos und nie wiederkehrend (Bewegung 100 ohne Ende): keine Tabelle, der Prozessor rechnet
+    let c = compile(&RIBBON[..second].replace("KEYPOINTCOUNT: 2", "KEYPOINTCOUNT: 1").replace("TimeSpan: 1000", "TimeSpan: -1"));
+    let e = &c.program.ribbons[0];
+    assert!(crate::ribbon::build_table(e, gl).is_none() && !crate::ribbon::on_gpu(e));
+    let v = quads(e, 9000.0);
+    assert!((v.last().unwrap().pos[2][2] - 18.0).abs() < 1e-2 && (v[0].pos[0][2] - 17.0).abs() < 1e-2);
 }
 
 // Gitter 210: 2 x 2 Punkte, Keypoint hebt um 1 m, Farbe (Punkt * Keypoint) >> 8, Grid-Animation mit zwei Schlüsseln
@@ -1341,8 +1392,8 @@ fn bind_ele() {
         crate::ribbon::ribbon_quads(r, at, gl, 1.0, None, &mut q, &mut |qd: &Quad| {
             n += 1;
             for k in 0..4 {
-                xs = (xs.0.min(qd.pos[k][0] - r.shift[0]), xs.1.max(qd.pos[k][0] - r.shift[0]));
-                ys = (ys.0.min(qd.pos[k][1] - r.shift[1]), ys.1.max(qd.pos[k][1] - r.shift[1]));
+                xs = (xs.0.min(qd.pos[k][0]), xs.1.max(qd.pos[k][0]));
+                ys = (ys.0.min(qd.pos[k][1]), ys.1.max(qd.pos[k][1]));
             }
         });
         (n, xs, ys)

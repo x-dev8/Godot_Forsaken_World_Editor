@@ -724,9 +724,9 @@ fn keypoint_ctrls(e: &Element, ctrls: &[&Ctrl]) -> (Vec<CtrlEntry>, Vec<OrbitEnt
 
 // ---------------------------------------------------------------------------------------------------------------- Band
 
-// Band 110 wie create_id_110.gd mit dem Universal-Shader (gfx_universal_decal.gd build_trail / _pack): Mischen, Zeichenrang,
-// Warp, Tiefentest, Zeiten, SegLife, OrgPos1 / OrgPos2, Bildfolge / Kacheln, Keypoint 0 und die CtrlMethods (dazu Pfad 110),
-// Bind 0 (Weltlage über die Lage-Geschichte), Versatz um die Elementnummer
+// Band 110 (A3DTrail::Load): Mischen, Zeichenrang, Warp, Tiefentest und Zeiten wie die anderen Flächen, SegLife, OrgPos1 / OrgPos2,
+// Bildfolge / Kacheln, alle Keypoints mit ihren CtrlMethods (ribbon.rs rechnet daraus die Stücke wie das Original), Bind 0
+// (Weltlage über die Lage-Geschichte)
 #[allow(clippy::too_many_arguments)]
 fn compile_ribbon(e: &Element, idx: usize, p: &mut Program, label: &str, problems: &mut Vec<String>, notes: &mut Vec<String>,
     head: &Block) -> Option<Ribbon> {
@@ -739,8 +739,8 @@ fn compile_ribbon(e: &Element, idx: usize, p: &mut Program, label: &str, problem
         problems.push(format!("{}: CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
     // Warp (S3j): wie das Original nur das gezeigte Stück (A3DTrail hat nur die lebenden Stücke im Netz), Stärke = Alpha je
-    // Ecke samt der weichen Enden wie die Knoten (v_base_color.a * mask). Der Knoten-Shader zeichnet das ganze Netz deckend
-    // (Verschiebung 0 außerhalb des Stücks) und überdeckt dort andere Warp-Flächen (暗伤轨迹) - das bleibt den Knoten.
+    // Ecke. Der Knoten-Shader zeichnet das ganze Netz deckend (Verschiebung 0 außerhalb des Stücks) und überdeckt dort andere
+    // Warp-Flächen (暗伤轨迹) - das bleibt den Knoten.
     if truthy("IsDummy") {
         notes.push(format!("{}: IsDummy - nicht gezeichnet", label));
         return None;
@@ -751,11 +751,9 @@ fn compile_ribbon(e: &Element, idx: usize, p: &mut Program, label: &str, problem
     if !e.affectors.is_empty() {
         notes.push(format!("{}: Affektoren am Band - wie bei den Knoten nicht ausgewertet", label));
     }
-    let ctrls: Vec<&Ctrl> = e.all_ctrls();
-    for c in &ctrls {
-        if !CTRL_TYPES.contains(&c.ctype) && c.ctype != 102 && c.ctype != 103 {
-            notes.push(format!("{}: CtrlType {} wird wie bei den Knoten nicht ausgewertet", label, c.ctype));
-        }
+    if e.keypoints.is_empty() {
+        notes.push(format!("{}: Band ohne Keypoints - nicht gezeichnet", label));
+        return None;
     }
     let (start, total0, endless) = element_times(e);
     let zero = total0 <= start && !endless;
@@ -785,7 +783,7 @@ fn compile_ribbon(e: &Element, idx: usize, p: &mut Program, label: &str, problem
         }
         _ => -1,
     };
-    let mut r = Ribbon {
+    Some(Ribbon {
         priority,
         tex,
         flags: bit(blend_add, EL_BLEND_ADD)
@@ -799,14 +797,13 @@ fn compile_ribbon(e: &Element, idx: usize, p: &mut Program, label: &str, problem
             | bit(zero, EL_ZERO_SPAN)
             | bit(two_d, EL_NO_ZTEST)
             | bit(warp, EL_WARP),
-        rflags: bit(d0.get("Bind").map(|v| v.trim() == "0").unwrap_or(false), RB_WORLD),
+        rflags: bit(d0.get("Bind").map(|v| v.trim() == "0").unwrap_or(false), RB_WORLD) | bit(truthy("Spline"), RB_SPLINE),
         start,
         total,
         // fehlende Hauptparameter: GLSL-Standard 0 (Universal-Shader ohne Ersatzwert)
         repeat: d0.get("RepeatCount").map(|v| text::to_int(v) as f32).unwrap_or(0.0),
         delay: d0.get("RepeatDelay").map(|v| text::to_int(v) as f32).unwrap_or(0.0),
         seg_life: d0.get("SegLife").map(|v| text::to_int(v) as f32).unwrap_or(1000.0),
-        fade_len: f(d0, "FadeLength", 0.15),
         org1: d0.get("OrgPos1").map(text::to_vec::<3>).unwrap_or([0.0; 3]),
         org2: d0.get("OrgPos2").map(text::to_vec::<3>).unwrap_or([0.0; 3]),
         tex_row: d0.get("TexRow").map(|v| text::to_int(v) as f32).unwrap_or(0.0),
@@ -814,47 +811,9 @@ fn compile_ribbon(e: &Element, idx: usize, p: &mut Program, label: &str, problem
         tex_interval: d0.get("TexInterval").map(|v| text::to_int(v) as f32).unwrap_or(50.0),
         speed1: d0.nth("TexSpeed", 0).map(text::to_float).unwrap_or(0.0),
         speed2: d0.nth("TexSpeed", 1).map(text::to_float).unwrap_or(0.0),
-        kp0_color: [1.0; 4],
-        kp0_dir: [0.0, 0.0, 0.0, 1.0],
-        kp0_pos: [0.0; 3],
-        kp0_scale: 1.0,
+        path: keypoints_of(e),
         ..Default::default()
-    };
-    let mut face = [0.0f32, 0.0, 1.0];
-    if let Some(kp0) = e.keypoints.first() {
-        let k = &kp0.data;
-        if let Some(v) = k.get("Color") {
-            r.kp0_color = text::argb_int(v);
-        }
-        if let Some(v) = k.get("Direction") {
-            r.kp0_dir = text::to_vec::<4>(v);
-            face = crate::eval::qrot_pub(r.kp0_dir, [0.0, 0.0, 1.0]);
-        }
-        if let Some(v) = k.get("Position") {
-            r.kp0_pos = text::to_vec::<3>(v);
-        }
-        if let Some(v) = k.get("Scale") {
-            r.kp0_scale = text::to_float(v);
-        }
-    }
-    // Versatz wie create_id_110.gd am Ende: Elementnummer * 0,001 entlang der Richtung von Keypoint 0
-    let fl = (face[0] * face[0] + face[1] * face[1] + face[2] * face[2]).sqrt();
-    let n = (idx + 1) as f32 * 0.001;
-    if fl > 0.0 {
-        r.shift = [face[0] / fl * n, face[1] / fl * n, face[2] / fl * n];
-    }
-    let (c, o) = keypoint_ctrls(e, &ctrls);
-    r.ctrls = c;
-    r.orbits = o;
-    r.path = path_keypoints(e, &ctrls);
-    // Keypoint ohne Richtung (xyz 0): 90 Grad um X wie create_id_110.gd (ribbon.rs) - schon hier als Grundrichtung, damit Bahnen
-    // 102 darauf weiterdrehen wie bei den Knoten; CalcDir ersetzt sie wie eine gegebene Richtung
-    for k in &mut r.path {
-        if (k.dir[0] * k.dir[0] + k.dir[1] * k.dir[1] + k.dir[2] * k.dir[2]).sqrt() < 0.001 {
-            k.dir = [std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2];
-        }
-    }
-    Some(r)
+    })
 }
 
 // Blitz-Schweif 180 (S3k, A3DLtnTrail wie create_id_180.gd): als Band mit RB_LTN (ltrail.rs)
@@ -922,9 +881,6 @@ fn ribbon_base(e: &Element, idx: usize, p: &mut Program, head: &Block) -> Ribbon
         total: if zero { start + 3000.0 } else { total0 },
         repeat: d0.get("RepeatCount").map(|v| text::to_int(v) as f32).unwrap_or(1.0),
         delay: d0.get("RepeatDelay").map(|v| text::to_int(v) as f32).unwrap_or(0.0),
-        kp0_color: [1.0; 4],
-        kp0_dir: [0.0, 0.0, 0.0, 1.0],
-        kp0_scale: 1.0,
         path: keypoints_of(e),
         ..Default::default()
     }

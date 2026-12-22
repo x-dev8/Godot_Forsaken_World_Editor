@@ -16,8 +16,8 @@
 //       Ort und Farbe, bei einer Grid-Animation je Schlüssel), Zeile grid_row; ein Platz ist ein Feld des Gitters. Erkennung:
 //       Texel 0.w = GRID_MARK. Albtraum-Essenz (噩梦精华.gfx: je Monster ~50 Kopien einer Unter-GFX mit 5 Gittern zu 25 Feldern)
 //       kostete auf dem Prozessor 0,4 ms je Monster und Bild.
-//   Bänder 110 (G5) ebenso: Block ribbon_block (alle Querschnitte), Zeile ribbon_row (RIBBON_MARK), ein Platz ist ein Streifen
-//       eines Segments im gezeigten Stück. Bänder an Partikeln (ptrail.rs): Block trail_block mit Verweis auf den Block des
+//   Bänder 110 (G5) ebenso: Block ribbon_block (Tabelle aller Stücke, ribbon.rs), Zeile ribbon_row (RIBBON_MARK), ein Platz
+//       ist ein Viereck im gezeigten Stück. Bänder an Partikeln (ptrail.rs): Block trail_block mit Verweis auf den Block des
 //       Partikel-Elements, Zeile trail_row (TRAIL_MARK), ein Platz ist ein Stück am Band eines Partikels - seine Bahn rechnet
 //       eval_particle des Shaders. 神族水之乐章地面风.gfx kostete auf dem Prozessor 3,1 ms je Bild.
 // Prozessor je Bild: eine Zeile je Emitter statt je Partikel - unabhängig von der Pool-Größe.
@@ -119,44 +119,51 @@ fn sphere(points: impl Iterator<Item = [f32; 3]>) -> (Vector3, f32) {
     ((lo + hi) * 0.5, (hi - lo).length() * 0.5)
 }
 
-// G5: Block eines Bands 110 und die Kugel um alle Querschnitte: (Dauer s, SegLife s, weiches Ende s, 1 = UVExchg),
-// (Versatz shift, Texel je Querschnitt), Farbe, dann je Querschnitt (Ecke unten, 0), (Ecke oben, 0), bei wechselnder Farbe auch
-// (Farbe). None: es zeichnet nie etwas
-pub fn ribbon_block(r: &Ribbon, global_loop: f32) -> Option<(Vec<T4>, Vector3, f32)> {
-    let secs = crate::ribbon::sections(r, global_loop);
-    let first = secs.first()?.1;
-    let plain = secs.iter().all(|s| s.1 == first);
-    let seg = (r.seg_life / 1000.0).max(0.001);
+// G5: Block eines Bands 110 (ribbon.rs Table), die Kugel um alle Stücke, Abstand zum Zeichnen und Anfang: (Abstand der Tabelle s,
+// Abstände, SegLife s, 1 = UVExchg), (Dauer der Tabelle s, davon wiederholt s, Texel je Stück, 0), Farbe, dann je Stück (Ecke
+// OrgPos1, 0), (Ecke OrgPos2, 0), bei wechselnder Farbe auch (Farbe). None: es zeichnet nie etwas
+pub struct RibbonBlock {
+    pub data: Vec<T4>,
+    pub center: Vector3,
+    pub radius: f32,
+    pub step: f32, // ribbon.rs table_step
+    pub from: f32, // Table::from
+}
+
+pub fn ribbon_block(r: &Ribbon, global_loop: f32) -> Option<RibbonBlock> {
+    let t = crate::ribbon::build_table(r, global_loop)?;
+    let first = t.pieces[0].color;
+    let plain = t.pieces.iter().all(|p| p.color == first);
     let stride = if plain { 2 } else { 3 };
-    let mut o: Vec<T4> = Vec::with_capacity(3 + secs.len() * stride);
-    o.push([crate::ribbon::duration(r), seg, (r.fade_len * seg).max(0.001), if r.has(EL_UV_EXCHG) { 1.0 } else { 0.0 }]);
-    o.push([r.shift[0], r.shift[1], r.shift[2], stride as f32]);
+    let mut o: Vec<T4> = Vec::with_capacity(3 + t.pieces.len() * stride);
+    o.push([t.step(), f(t.pieces.len() as u32 - 1), (r.seg_life * 0.001).max(0.001), if r.has(EL_UV_EXCHG) { 1.0 } else { 0.0 }]);
+    o.push([t.cover, t.wrap, stride as f32, 0.0]);
     o.push(first);
-    for ([a, b], c) in &secs {
-        o.push([a[0], a[1], a[2], 0.0]);
-        o.push([b[0], b[1], b[2], 0.0]);
+    for p in &t.pieces {
+        o.push([p.ends[0][0], p.ends[0][1], p.ends[0][2], 0.0]);
+        o.push([p.ends[1][0], p.ends[1][1], p.ends[1][2], 0.0]);
         if !plain {
-            o.push(*c);
+            o.push(p.color);
         }
     }
-    let (c, rad) = sphere(secs.iter().flat_map(|s| s.0));
-    Some((o, c, rad + 0.05))
+    let (center, radius) = sphere(t.pieces.iter().flat_map(|p| p.ends));
+    Some(RibbonBlock { data: o, center, radius, step: crate::ribbon::table_step(&t), from: t.from })
 }
 
 // G5: Zeile eines Bands: 0 (erster Platz, Versatz des Blocks, Vierecke, RIBBON_MARK), 1 (Elementzeit ms, Alpha der GFX,
-// Versatz und Proben der Lage-Geschichte), 2 - 4 Lage in der Welt, 5 (gezeigtes Stück von / bis, Schwanz, Kopf in s),
-// 6 Bildkoordinaten (u * x + y, v * z + w), 7 (erster Querschnitt im Stück, wie viele, 0, 0)
-pub fn ribbon_row(w: &crate::ribbon::Window, uv: T4, slots: usize, quads: usize, off: i32, gfx_alpha: f32, trail: (f32, f32),
+// Versatz und Proben der Lage-Geschichte), 2 - 4 Lage in der Welt, 5 (Anfang des gezeigten Stücks, Kopf, Schwanz in s, Abstand
+// der Teilungen), 6 Bildkoordinaten (u * x + y, v * z + w), 7 (erste Teilung, wie viele, 0, 0)
+pub fn ribbon_row(w: &crate::ribbon::Window, step: f32, uv: T4, slots: usize, off: i32, gfx_alpha: f32, trail: (f32, f32),
                   world: &Transform3D) -> [T4; EMIT_ROW] {
     let r = world.basis.rows;
     let o = world.origin;
     [
-        [slots as f32, off as f32, quads as f32, RIBBON_MARK],
+        [slots as f32, off as f32, (w.inner + 1) as f32, RIBBON_MARK],
         [w.t_el, gfx_alpha, trail.0, trail.1],
         [r[0].x, r[0].y, r[0].z, o.x],
         [r[1].x, r[1].y, r[1].z, o.y],
         [r[2].x, r[2].y, r[2].z, o.z],
-        [w.lo, w.hi, w.tail, w.head],
+        [w.lo, w.head, w.tail, step],
         uv,
         [w.first as f32, w.inner as f32, 0.0, 0.0],
     ]

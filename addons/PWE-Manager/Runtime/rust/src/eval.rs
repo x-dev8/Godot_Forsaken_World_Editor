@@ -138,6 +138,7 @@ pub fn fbm1d_pub(x: f32, octaves: i32, persistence: f32) -> f32 {
     fbm1d(x, octaves, persistence)
 }
 
+#[derive(Clone)] // Kopien nur in den Tests
 pub struct Quad {
     pub visible: bool,
     pub pos: [V3; 8], // 0..4 Fläche, 4..8 zweite Fläche des Kreuzes (102)

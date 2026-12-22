@@ -767,57 +767,36 @@ vec3 grid_vertex(int R, int P, int slot, vec2 corner, out vec4 color, out vec2 u
 	return xfp(em(R + 2), em(R + 3), em(R + 4), p);
 }
 
-float sstep(float e0, float e1, float x) {
-	float t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
-	return t * t * (3.0 - 2.0 * t);
-}
-
-// Band 110 (G5, gpu.rs ribbon_block / ribbon_row; Vergleichsrechnung ribbon.rs ribbon_quads): Ecke des Streifens slot, je
-// Segment des gezeigten Stücks drei; geschnitten wird nur am Kopf und am Schwanz
+// Band 110 (G5, gpu.rs ribbon_block / ribbon_row; Vergleichsrechnung ribbon.rs ribbon_quads): Ecke des Vierecks slot
 vec3 ribbon_vertex(int R, int P, int slot, vec2 corner, out vec4 color, out vec2 uv) {
-	vec4 h = pg(P); // Dauer, SegLife, weiches Ende, UVExchg
-	vec4 sh = pg(P + 1); // Versatz, Texel je Querschnitt
+	vec4 h = pg(P); // Abstand der Tabelle, Abstände, SegLife, UVExchg
+	vec4 h1 = pg(P + 1); // Dauer der Tabelle, davon wiederholt, Texel je Stück
 	vec4 r1 = em(R + 1);
-	vec4 win = em(R + 5); // von, bis, Schwanz, Kopf
+	vec4 win = em(R + 5); // Anfang, Kopf, Schwanz, Abstand der Teilungen
 	vec4 uvm = em(R + 6);
 	vec4 e7 = em(R + 7);
-	int stride = int(sh.w);
-	int n = slot / 3 + int(corner.y + 0.5);
-	float y = (float(slot % 3) + 1.0 - corner.x) / 3.0;
-	float col_w = h.x / 97.0;
-	int i;
-	float w = 0.0;
-	float s;
-	if (n == 0 || n > int(e7.y)) {
-		s = n == 0 ? win.x : win.y;
-		float f = clamp(s / col_w, 0.0, 97.0);
-		i = min(int(floor(f)), 96);
-		w = f - float(i);
-	} else {
-		i = int(e7.x) + n - 1;
-		s = float(i) * col_w;
-	}
+	int stride = int(h1.z);
+	int n = slot + int(corner.y + 0.5);
+	float side = 1.0 - corner.x; // 0 OrgPos1, 1 OrgPos2
+	float s = n == 0 ? win.x : (n > int(e7.y) ? win.y : (e7.x + float(n - 1)) * win.w);
+	float t = s;
+	if (h1.y > 0.0 && t > h1.x) t = h1.x - h1.y + mod(t - (h1.x - h1.y), h1.y);
+	float f = clamp(t / h.x, 0.0, h.y);
+	int i = min(int(floor(f)), int(h.y) - 1);
+	float w = f - float(i);
 	int A = P + 3 + i * stride;
-	vec3 p = mix(pg(A).xyz, pg(A + 1).xyz, y);
-	vec4 c = stride > 2 ? pg(A + 2) : pg(P + 2);
-	int tb = r1.z < 0.0 ? -1 : int(em(0).x) + int(r1.z);
-	int tn = int(r1.w);
+	int B = A + stride;
+	vec3 p = mix(mix(pg(A).xyz, pg(A + 1).xyz, side), mix(pg(B).xyz, pg(B + 1).xyz, side), w);
+	vec4 c = stride > 2 ? mix(pg(A + 2), pg(B + 2), w) : pg(P + 2);
 	vec4 t_rot;
 	vec3 t_off;
-	trail_at(tb, tn, win.w - float(i) * col_w, t_rot, t_off);
-	p = qrot(t_rot, p) + t_off;
-	if (w > 0.0) {
-		int B = A + stride;
-		vec3 q = mix(pg(B).xyz, pg(B + 1).xyz, y);
-		trail_at(tb, tn, win.w - float(i + 1) * col_w, t_rot, t_off);
-		p = mix(p, qrot(t_rot, q) + t_off, w);
-		if (stride > 2) c = mix(c, pg(B + 2), w);
-	}
-	float mask = sstep(win.z, win.z + h.z, s) * sstep(win.w, win.w - h.z, s);
-	color = vec4(max(c.rgb, vec3(0.0)), clamp(c.a * mask * r1.y, 0.0, 1.0));
-	uv = vec2(y, clamp((s - win.z) / h.y, 0.0, 1.0)) * uvm.xz + uvm.yw;
+	trail_at(r1.z < 0.0 ? -1 : int(em(0).x) + int(r1.z), int(r1.w), win.y - s, t_rot, t_off);
+	// Rest der Lebensdauer: Deckkraft und V (A3DTrail::FillVertexBuffer)
+	float portion = clamp((s - win.z) / h.z, 0.0, 1.0);
+	color = vec4(c.rgb, clamp(c.a * portion * r1.y, 0.0, 1.0));
+	uv = vec2(side, portion) * uvm.xz + uvm.yw;
 	if (h.w > 0.5) uv = uv.yx;
-	return xfp(em(R + 2), em(R + 3), em(R + 4), p + sh.xyz);
+	return xfp(em(R + 2), em(R + 3), em(R + 4), qrot(t_rot, p) + t_off);
 }
 
 void vertex() {

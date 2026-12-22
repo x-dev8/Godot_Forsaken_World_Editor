@@ -40,7 +40,7 @@ pub fn ribbon_cap(p: &Program, r: &Ribbon) -> usize {
     } else if r.rflags & RB_PHYS != 0 {
         crate::phys::max_quads(r)
     } else {
-        crate::ribbon::max_quads(r)
+        crate::ribbon::max_quads(r, p.global_loop)
     }
 }
 

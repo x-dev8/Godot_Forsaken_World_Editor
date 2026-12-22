@@ -81,6 +81,17 @@ const TRAIL_STEP_MAX_MS: f64 = 250.0;
 const MAX_NESTING: u8 = 4; // create_id_200.gd MAX_NESTING: tiefere Unter-GFX baut auch der Knoten-Weg nicht
 const NO_KID: usize = usize::MAX;
 
+// G5: Band über die Grafikkarte: Bündel, Versatz seines Blocks in der Programm-Textur, Kugel um seine Stücke, Abstand und Anfang
+#[derive(Clone, Copy)]
+struct RibbonSlot {
+    batch: usize,
+    off: i32,
+    center: Vector3,
+    radius: f32,
+    step: f32,
+    from: f32,
+}
+
 struct Template {
     path: String,
     hash: u64,
@@ -97,7 +108,7 @@ struct Template {
     gpu: bool,                    // G3: Partikel über die Grafikkarte (beim Zuordnen der Bündel festgelegt)
     elem_pbatch: Vec<Option<usize>>, // G3: Partikel-Element -> GPU-Bündel
     prog_off: Vec<i32>,           // G3: Partikel-Element -> Versatz seines Blocks in der Programm-Textur
-    ribbon_pbatch: Vec<Option<(usize, i32, Vector3, f32)>>, // G5: Band -> GPU-Bündel, Versatz seines Blocks, Kugel um seine Querschnitte
+    ribbon_pbatch: Vec<Option<RibbonSlot>>, // G5: Bänder über die Grafikkarte
     grid_pbatch: Vec<Option<(usize, i32, Vector3, f32)>>, // G5: Gitter -> GPU-Bündel, Versatz seines Blocks, Kugel um seine Punkte
     reach_frame: u64,             // G3: Bild, in dem zuletzt eine Instanz die Partikel-Reichweite gemessen hat
     subs: Option<Vec<Option<usize>>>, // Container: Vorlage der Unter-GFX je Container (beim ersten Start gesucht)
@@ -1280,19 +1291,25 @@ impl FwGfxManager {
                     prog_off[e] = pt.data.len() as i32;
                     pt.data.extend(gpu::particle_block(&prog.particles[e]));
                 }
-                Some((gpu::trail_block(r, &prog.particles[e], prog_off[e]), Vector3::ZERO, 0.0))
+                Some(gpu::RibbonBlock {
+                    data: gpu::trail_block(r, &prog.particles[e], prog_off[e]),
+                    center: Vector3::ZERO,
+                    radius: 0.0,
+                    step: 0.0,
+                    from: 0.0,
+                })
             } else {
                 gpu::ribbon_block(r, prog.global_loop)
             };
             self.prog_dirty = true;
-            let Some((block, c, rad)) = made else {
+            let Some(block) = made else {
                 ribbon_pbatch.push(None); // zeichnet nie (Ziel von BindEle nie aktiv)
                 continue;
             };
             let off = pt.data.len() as i32;
-            pt.data.extend(block);
-            let b = self.pbatch_of(&m, scenario);
-            ribbon_pbatch.push(Some((b, off, c, rad)));
+            pt.data.extend(block.data);
+            let batch = self.pbatch_of(&m, scenario);
+            ribbon_pbatch.push(Some(RibbonSlot { batch, off, center: block.center, radius: block.radius, step: block.step, from: block.from }));
         }
         // G5: Gitter über dieselben Bündel und Texturen (gpu.rs grid_block)
         let ngrid = self.templates[t].prog.grids.len();
@@ -1316,7 +1333,10 @@ impl FwGfxManager {
         let per: Vec<usize> = self.templates[t].prog.decals.iter().map(|d| if d.kind == 102 { 2 } else { 1 })
             .chain(self.templates[t].prog.particles.iter().map(|q| if gpu { 0 } else { q.pool as usize }))
             .chain(self.templates[t].prog.rings.iter().map(|r| if r.sects == 0 { ring::DEFAULT_SECTS } else { r.sects } as usize))
-            .chain(self.templates[t].prog.ribbons.iter().map(|r| crate::draw::ribbon_cap(&self.templates[t].prog, r)))
+            .chain(self.templates[t].prog.ribbons.iter().map(|r| {
+                let prog = &self.templates[t].prog;
+                if gpu && crate::draw::ribbon_on_gpu(prog, r) { 0 } else { crate::draw::ribbon_cap(prog, r) }
+            }))
             .chain(self.templates[t].prog.grids.iter().map(crate::grid::max_quads))
             .chain(self.templates[t].prog.lightnings.iter().map(crate::ltn::max_quads))
             .collect();
@@ -2349,7 +2369,7 @@ fn history(trail: Option<&Trail>, data: &mut Vec<[f32; 4]>, at: &mut Option<(f32
 }
 
 // G5: je sichtbarem Band 110 der Instanz eine Zeile in sein Bündel -> weitester Punkt vom Ursprung der GFX (Raum der GFX, Kugel
-// um alle Querschnitte; Bind 0 an jeder Lage der Geschichte innerhalb der SegLife)
+// um alle Stücke; Bind 0 an jeder Lage der Geschichte innerhalb der SegLife)
 #[allow(clippy::too_many_arguments)]
 fn ribbon_rows(tpl: &Template, pbatches: &mut [PBatch], trail_data: &mut Vec<[f32; 4]>, trail_at: &mut Option<(f32, f32)>, time_ms: f64,
                once: bool, alpha: f64, fading: bool, world: &Transform3D, trail: Option<&Trail>, scale: f32) -> f32 {
@@ -2360,21 +2380,21 @@ fn ribbon_rows(tpl: &Template, pbatches: &mut [PBatch], trail_data: &mut Vec<[f3
     let mut ext = 0.0f32;
     let global_loop = if once { NO_LOOP_MS } else { tpl.prog.global_loop };
     for (r, slot) in tpl.prog.ribbons.iter().zip(tpl.ribbon_pbatch.iter()) {
-        let Some((b, off, c, rad)) = slot else {
+        let Some(RibbonSlot { batch, off, center: c, radius: rad, step, from }) = slot else {
             continue;
         };
         if r.rflags & RB_DUMMY != 0 || (fading && r.has(EL_NO_FADE)) {
             continue; // Bänder an Partikeln: trail_rows
         }
-        let Some(w) = crate::ribbon::window(r, time_ms as f32, global_loop) else {
+        let trail = trail.filter(|t| r.rflags & RB_WORLD != 0 && t.n > 1);
+        let step = crate::ribbon::draw_step(r, Some(*step), trail.is_some());
+        let Some(w) = crate::ribbon::window(r, time_ms as f32, global_loop, step, *from) else {
             continue;
         };
-        let trail = trail.filter(|t| r.rflags & RB_WORLD != 0 && t.n > 1);
         let hist = history(trail, trail_data, trail_at);
-        let quads = (w.inner + 1) * crate::ribbon::ROWS;
-        let pb = &mut pbatches[*b];
-        pb.rows.extend_from_slice(&gpu::ribbon_row(&w, crate::ribbon::uv_map(r, w.t_el), pb.slots, quads, *off, gfx_alpha, hist, world));
-        pb.slots += quads;
+        let pb = &mut pbatches[*batch];
+        pb.rows.extend_from_slice(&gpu::ribbon_row(&w, step, crate::ribbon::uv_map(r, w.t_el), pb.slots, *off, gfx_alpha, hist, world));
+        pb.slots += w.inner + 1;
         pb.grow_bounds(*world * *c, rad * scale + 0.01);
         ext = ext.max(c.length() + rad);
         if let Some(t) = trail {
@@ -2402,7 +2422,7 @@ fn trail_rows(tpl: &Template, pbatches: &mut [PBatch], trail_data: &mut Vec<[f32
     }
     let global_loop = if once { NO_LOOP_MS } else { tpl.prog.global_loop };
     for (r, slot) in tpl.prog.ribbons.iter().zip(tpl.ribbon_pbatch.iter()) {
-        let Some((b, off, _, _)) = slot.filter(|_| r.rflags & RB_DUMMY != 0) else {
+        let Some(RibbonSlot { batch: b, off, .. }) = slot.filter(|_| r.rflags & RB_DUMMY != 0) else {
             continue;
         };
         let part = &tpl.prog.particles[r.emitter as usize];

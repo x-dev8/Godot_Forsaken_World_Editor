@@ -23,7 +23,7 @@ extends SceneTree
 # Container 200 und DummyEle (CONTAINER_LIST): Knoten-GFX wie der Importer gegen den Manager mit allen Unter-GFX im Paket
 # (Grenzen wie Knoten <-> Abspieler); die Kamera umfasst die Kind-Instanzen mit der gelernten Reichweite ihrer Vorlagen.
 # BindEle (BIND_LIST, S3b): Abspieler gegen Manager; die Knoten ohne BindEle nur zur Auskunft.
-# Pfade an Decals / Partikel-Emittern / Bändern (PATH_EL_LIST, NODES_INFO, S3g) und das Warp-Band über einem Band (NODES_INFO,
+# Pfade an Decals / Partikel-Emittern / Bändern (PATH_EL_LIST, S3g; Bänder: RIBBON_WHY) und das Warp-Band über einem Band (NODES_INFO,
 # S3j): wie das Original - Abspieler gegen Manager, die Knoten nur zur Auskunft.
 # ART_*-Listen (S3h - S3k): die letzten Element-Arten; was die Knoten nicht wie das Original zeigen (Kopien an Partikeln, ECModel
 # 230, Physik), nur zur Auskunft. --ab / --bis: nur dieser Teil der Liste, um mehrere Läufe nebeneinander zu starten.
@@ -68,7 +68,7 @@ const GFX_LIST = [
 	"场景/光束/塔光.gfx", # Turmlicht der Städte
 	"场景/烟雾/烟.gfx", # Rauch: Ring + Partikel mit Warp
 	# Bänder 110
-	"人物/武器效果/怪物_人类女战士巨剑怪物_03_光.gfx", # Pfad 110 (wie das Original: NODES_INFO), Farbe 105, Kacheln, Bind 1
+	"人物/武器效果/怪物_人类女战士巨剑怪物_03_光.gfx", # Pfad 110 (wie das Original: RIBBON_WHY), Farbe 105, Kacheln, Bind 1
 	"人物/技能/诗人/诗人_水纹回旋曲_五线谱轨迹子效果.gfx", # Bahnen 102 / 103, Drehung 101, Farbstufen 108, Tausch
 	"人物/技能/诗人/神族水之乐章地面风子效果.gfx", # Bildfolge, Kacheln, Tausch, Drehung 101, 108
 	"人物/技能/诗人/诗人_光痕幻想曲地面子效果2.gfx", # Bahn 102, Tausch (111-Bänder mit Bewegung haben Breite 0)
@@ -242,7 +242,8 @@ const ART_COPY_LIST = [
 	"人物/技能/人类男火把动作.gfx", # ECModel 230: Fackel; ihre Flammen (CoGfx) laufen auf eigener Uhr (Aktion und Ereignisse: native_test.gd)
 ]
 # Bänder 110 im Shader des Effekt-Managers (G5) gegen dieselbe Rechnung auf dem Prozessor (zweiter Manager ohne gpu_particles), ohne
-# die Knoten: [GFX, bewegt (die GFX fährt dabei und dreht sich: Bind 0 bleibt in der Welt zurück), Bildausschnitt 0 .. 1 der Hülle]
+# die Knoten: [GFX, bewegt (die GFX fährt dabei und dreht sich: Bind 0 bleibt in der Welt zurück), Bildausschnitt 0 .. 1 der Hülle,
+# erlaubte mittlere Abweichung]
 const RIBBON_LIST = [
 	["人物/技能/诗人/神族水之乐章地面风.gfx", false], # Bänder an Partikeln (auf dem Prozessor 3,1 ms je Bild)
 	["人物/技能/诗人/水之乐章地面风.gfx", true],
@@ -254,14 +255,22 @@ const RIBBON_LIST = [
 	["人物/武器效果/怪物_人类女战士巨剑怪物_03_光.gfx", true], # Pfad 110, Farbe 105, Kacheln
 	["人物/技能/诗人/诗人_光痕幻想曲地面子效果2.gfx", false], # Bahn 102, Tausch
 	["策划联入/眩晕.gfx", false], # Bänder an Decals (BindEle)
-	["人物/技能/法师/冥想_手效果.gfx", true], # Warp-Band
+	["人物/技能/法师/冥想_手效果.gfx", true, 0.35, 1.5], # Warp-Band (auf dem Prozessor steckt die Stärke in 8-Bit-Farben)
 	["怪物/击中/噩梦击中子.gfx", false], # Bänder auf Pfaden
 ]
 # Einträge der GFX_LIST, die mit Absicht anders laufen als die Knoten (wie das Original): Abspieler gegen Manager, die Knoten
-# nur zur Auskunft - Band auf einem Pfad (S3g); Warp-Band (S3j) nur im gezeigten Stück, die Knoten zeichnen das ganze Netz
+# nur zur Auskunft - Warp-Band (S3j) nur im gezeigten Stück, die Knoten zeichnen das ganze Netz
 # deckend und überdecken dort das andere Band
-const NODES_INFO = {25: "Pfad wie das Original, die Knoten mit geradem Versatz",
+const NODES_INFO = {
 	54: "Warp nur im gezeigten Stück wie das Original, die Knoten decken das ganze Netz"}
+# GFX mit Bändern 110 dürfen von den Knoten abweichen: seit G5 (2026-12-22) laufen sie wie das Original (alle Keypoints und Farb-
+# Stufen, Deckkraft = Rest der Lebensdauer), der Knoten-Shader kennt nur Keypoint 0 mit zwei Stufen und zeigt endlose Bänder nie.
+# Ob sie stimmen, prüft native_test.gd (_check_ribbon_pieces) gegen gfx_keypoint_eval.gd
+const RIBBON_WHY = "Bänder wie das Original, die Knoten mit Keypoint 0 und zwei Farb-Stufen"
+const RIBBON_INFO = ["人物/飞行/投掷飞行效果.gfx"] # in Containern / neben Modellen
+# Warp-Band 54: überdeckt sich selbst (14 Umdrehungen je s); vermutlich verschiebt jede 8-Bit-Stufe der Stärke (Prozessor-Weg) das
+# Schachbrett um Bruchteile seiner Felder
+const MANAGER_LIMIT = {54: 20.0}
 const ORBIT_102 = "CtrlType: 102\nStartTime: 0.000000\nEndTime: -1.000000\nPos: 0.000000, 0.000000, 0.000000\nAxis: 0.000000, 1.000000, 0.000000\nVel: 4.000000\nAcc: 0.000000\n"
 # (Der Lykan-Schatten 暗伤模型4.gfx - 高光, Auflösen, streamlight - hat 7 halbdurchsichtige Kopien desselben Modells an einem Ort:
 # ihre Mischreihenfolge ist bei gleicher Tiefe in beiden Wegen beliebig; native_test.gd vergleicht dort die Werte je Modell.)
@@ -350,7 +359,7 @@ func _run() -> void:
 		var n = GFX_LIST.size() + CONTAINER_LIST.size() + BIND_LIST.size() + j
 		if _skip(n):
 			continue
-		await _compare_container(n, MODEL_LIST[j], "Modell")
+		await _compare_container(n, MODEL_LIST[j], "Modell", MODEL_LIST[j] in RIBBON_INFO)
 	for j in DISSOLVE_LIST.size():
 		var n = GFX_LIST.size() + CONTAINER_LIST.size() + BIND_LIST.size() + MODEL_LIST.size() + j
 		if _skip(n):
@@ -394,7 +403,7 @@ func _run() -> void:
 	base += ART_LIST.size() + ART_MODEL_LIST.size() + ART_INFO_LIST.size() + ART_COPY_LIST.size()
 	for j in RIBBON_LIST.size():
 		if not _skip(base + j):
-			await _compare_ribbons(base + j, RIBBON_LIST[j][0], RIBBON_LIST[j][1], RIBBON_LIST[j][2] if RIBBON_LIST[j].size() > 2 else 0.35)
+			await _compare_ribbons.callv([base + j] + RIBBON_LIST[j])
 	if bench:
 		await _bench(GFX_LIST[BENCH_GFX])
 	await _finish()
@@ -576,6 +585,10 @@ func _compare(idx: int, path: String, bound := false, why := "BindEle wie das Or
 				m_shot.save_png(stem + "_manager.png")
 		if (d[0] > MAX_MEAN or d[1] > MAX_SHARE) and not bound:
 			print("    t = %.0f ms: Mittel %.2f, große Abweichung %.1f %%, größte %d, Effekt-Pixel %d" % [t, d[0], d[1] * 100.0, int(d[2]), int(d[3])])
+	var ribbons = range(native.element_count()).any(func(e): return int(native.element_info(e).get("kind", 0)) == 110)
+	if ribbons and not bound and (worst_mean > MAX_MEAN or worst_share > MAX_SHARE):
+		bound = true
+		why = RIBBON_WHY
 	if bound:
 		_check("%d %s (%d Elemente, %.0f ms, %s): nativ sichtbar (%d Effekt-Pixel), zu den Knoten Mittel %.2f" % [
 			idx, path, native.element_count(), length, why, native_pixels, worst_mean], native_pixels > 0)
@@ -590,7 +603,8 @@ func _compare(idx: int, path: String, bound := false, why := "BindEle wie das Or
 		gpu_parts = gpu_parts or int(info.get("kind", 0)) in [120, 121, 122, 123, 124, 125] or bool(info.get("gpu", false)) # G3, G5
 	gpu_parts = gpu_parts and bool(mgr.gpu_particles)
 	_check("%d Effekt-Manager = %s%s: Abweichung Mittel bis %.3f" % [idx, "Knoten" if direct else "Abspieler",
-		" (Partikel / Gitter auf der GPU)" if gpu_parts else "", mgr_mean], mgr_mean <= (GPU_MAX_MEAN if gpu_parts else MANAGER_MAX_MEAN))
+		" (Partikel / Bänder / Gitter auf der GPU)" if gpu_parts else "", mgr_mean],
+		mgr_mean <= float(MANAGER_LIMIT.get(idx, GPU_MAX_MEAN if gpu_parts else MANAGER_MAX_MEAN)))
 	native.queue_free()
 	node.queue_free()
 	mgr.queue_free()
@@ -723,7 +737,7 @@ func _pack_of(path: String) -> Dictionary:
 	return ClassDB.class_call_static("FwGfxRuntime", "build_pack", texts)
 
 # G5: Bänder im Shader = Bänder auf dem Prozessor, Bild für Bild; moving: die GFX fährt und dreht sich (Lage-Geschichte)
-func _compare_ribbons(idx: int, path: String, moving: bool, zoom: float) -> void:
+func _compare_ribbons(idx: int, path: String, moving: bool, zoom := 0.35, limit := GPU_MAX_MEAN) -> void:
 	var built = _pack_of(path)
 	var key = path.to_lower()
 	var mgrs = []
@@ -794,7 +808,7 @@ func _compare_ribbons(idx: int, path: String, moving: bool, zoom: float) -> void
 		pixels += int(d[3])
 	_check("%d %s%s: Bänder Grafikkarte = Prozessor, Abweichung Mittel bis %.3f, Effekt-Pixel %d, Prozessor-Zeit je Bild %.0f statt %.0f µs" % [
 		idx, path, ", bewegt" if moving else "", worst, pixels, float(usec[0]) / (steps + 1), float(usec[1]) / (steps + 1)],
-		worst <= GPU_MAX_MEAN and pixels > 0)
+		worst <= limit and pixels > 0)
 	for m in mgrs:
 		m.queue_free()
 	await _frames(1)

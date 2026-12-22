@@ -46,11 +46,12 @@ use std::collections::HashMap;
 use crate::program::*;
 
 pub const MAGIC: &[u8; 4] = b"FWGX";
-pub const FORMAT: u32 = 18; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
+pub const FORMAT: u32 = 19; // 1 = einzelne GFX (N2), 2 = nur Decals (X1), 3 = mit Partikeln (C2a), 4 = Lichter / Ringe
                             // (G8a), 5 = Container, 6 = DummyEle, 7 = Bänder, 8 = Gitter, 9 = Klänge / Kopf-Werte (S3a),
                             // 10 = Kurven-Partikel (S3b), 11 = BindEle, 12 = Blitze (S3c), 13 = Modelle (S3d), 14 = Pixel-
                             // Shader (S3f), 15 = Pfade an Keypoints (S3g), 16 = Pfade an Decals /
-                            // Partikeln, Bänder noch mit Pfad-Punkten, 18 = Bänder an Partikeln (S3h); ältere nicht mehr gelesen
+                            // Partikeln, Bänder noch mit Pfad-Punkten, 18 = Bänder an Partikeln (S3h), 19 =
+                            // Bänder mit allen Keypoints statt Keypoint 0 (G5); ältere nicht mehr gelesen
 
 pub const TEXT_PATH: u32 = 0; // Pfad eines Eintrags
 pub const TEXT_TEXTURE: u32 = 1;
@@ -84,9 +85,8 @@ const KP_WORDS: usize = 17; // Keypoint: TimeSpan, Interp, Pos 3, Richtung 4, Fa
 const CURVE_PT_WORDS: usize = 8;
 const R_HEAD: usize = 20; // Ring (G8a): Art 140, Länge, Bits, Zeichenrang, Textur, Form-Bits, Zeiten 4, Radius, Height, Pitch,
                           // Sects, Bildfolge 3, TexSpeed 2, Keypoints
-const B_HEAD: usize = 42; // Band: Art 110, Länge, Bits, Zeichenrang, Textur, Band-Bits, Zeiten 4, SegLife, FadeLength,
-                          // OrgPos1 / 2, Bildfolge 3, TexSpeed 2, Keypoint 0 (Farbe 4, Richtung 4, Pos 3, Scale), Versatz 3,
-                          // Partikel-Element (RB_DUMMY), Anzahl Controller / Bahnen / Sonderwerte
+const B_HEAD: usize = 24; // Band: Art 110, Länge, Bits, Zeichenrang, Textur, Band-Bits, Zeiten 4, SegLife, OrgPos1 / 2,
+                          // Bildfolge 3, TexSpeed 2, Partikel-Element (RB_DUMMY), Anzahl Sonderwerte
 const G_HEAD: usize = 18; // Gitter: Art 210, Länge, Bits, Zeichenrang, Textur, Gitter-Bits, Zeiten 4, Bildfolge 3, TexSpeed 2,
                           // w, h, Anzahl Schlüssel
 const C_HEAD: usize = 11; // Container: Art 200, Länge, Bits, Container-Bits, GfxPath (Text), Zeiten 4, PlaySpeed, Keypoints
@@ -363,25 +363,12 @@ fn write_ribbon(w: &mut W, p: &Program, d: &Ribbon, strings: &mut Strings) {
     w.i(d.priority);
     w.i(tex);
     w.u(d.rflags);
-    w.fs(&[d.start, d.total, d.repeat, d.delay, d.seg_life, d.fade_len]);
+    w.fs(&[d.start, d.total, d.repeat, d.delay, d.seg_life]);
     w.fs(&d.org1);
     w.fs(&d.org2);
     w.fs(&[d.tex_row, d.tex_col, d.tex_interval, d.speed1, d.speed2]);
-    w.fs(&d.kp0_color);
-    w.fs(&d.kp0_dir);
-    w.fs(&d.kp0_pos);
-    w.f(d.kp0_scale);
-    w.fs(&d.shift);
     w.i(d.emitter);
-    w.u(d.ctrls.len() as u32);
-    w.u(d.orbits.len() as u32);
     w.u(d.extra.len() as u32);
-    for c in &d.ctrls {
-        write_ctrl(w, c);
-    }
-    for o in &d.orbits {
-        write_orbit(w, o);
-    }
     w.fs(&d.extra);
     let words = (w.0.len() - start) / 4;
     w.set_u(start + 4, words as u32);
@@ -1175,13 +1162,12 @@ impl Pack {
         let tex = r.i()?;
         d.tex = self.texture_of(tex, p, local)?;
         d.rflags = r.u()?;
-        let v: [f32; 6] = r.fa()?;
+        let v: [f32; 5] = r.fa()?;
         d.start = v[0];
         d.total = v[1];
         d.repeat = v[2];
         d.delay = v[3];
         d.seg_life = v[4];
-        d.fade_len = v[5];
         d.org1 = r.fa()?;
         d.org2 = r.fa()?;
         let t: [f32; 5] = r.fa()?;
@@ -1190,23 +1176,10 @@ impl Pack {
         d.tex_interval = t[2];
         d.speed1 = t[3];
         d.speed2 = t[4];
-        d.kp0_color = r.fa()?;
-        d.kp0_dir = r.fa()?;
-        d.kp0_pos = r.fa()?;
-        d.kp0_scale = r.f()?;
-        d.shift = r.fa()?;
         d.emitter = r.i()?;
-        let nc = r.u()? as usize;
-        let no = r.u()? as usize;
         let nx = r.u()? as usize;
-        if B_HEAD + nc * CTRL_WORDS + no * ORBIT_WORDS + nx != words {
+        if B_HEAD + nx != words {
             return Err("Band-Block hat eine falsche Länge".to_string());
-        }
-        for _ in 0..nc {
-            d.ctrls.push(read_ctrl(r)?);
-        }
-        for _ in 0..no {
-            d.orbits.push(read_orbit(r)?);
         }
         for _ in 0..nx {
             d.extra.push(r.f()?);

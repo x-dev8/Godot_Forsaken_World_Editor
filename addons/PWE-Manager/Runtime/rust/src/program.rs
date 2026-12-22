@@ -398,6 +398,7 @@ pub const RB_WORLD: u32 = 1; // Bind 0
 pub const RB_DUMMY: u32 = 2; // Band an jedem Partikel des Elements emitter (DummyEle, ptrail.rs), selbst nicht gezeichnet
 pub const RB_PHYS: u32 = 8; // Physik-Partikel 220 (phys.rs): extra = Werte, path = Keypoints
 pub const RB_LTN: u32 = 4; // Blitz-Schweif 180 (ltrail.rs): org1 / org2 = Pos / Pos_2, extra = [Amp, Amp_2, Zufall], path = Keypoints
+pub const RB_SPLINE: u32 = 16; // Spline 1: Kurve durch die Stücke (ribbon.rs ticked)
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ribbon {
@@ -410,7 +411,6 @@ pub struct Ribbon {
     pub repeat: f32,
     pub delay: f32,
     pub seg_life: f32, // ms
-    pub fade_len: f32, // Anteil von SegLife
     pub org1: [f32; 3],
     pub org2: [f32; 3],
     pub tex_row: f32,
@@ -418,16 +418,8 @@ pub struct Ribbon {
     pub tex_interval: f32,
     pub speed1: f32,
     pub speed2: f32,
-    pub kp0_color: [f32; 4],
-    pub kp0_dir: [f32; 4],
-    pub kp0_pos: [f32; 3],
-    pub kp0_scale: f32,
-    pub shift: [f32; 3], // Versatz der Fläche (Elementnummer * 1 mm entlang der Richtung von Keypoint 0)
-    pub ctrls: Vec<CtrlEntry>,
-    pub orbits: Vec<OrbitEntry>,
-    // Pfad 110 (S3g): alle Keypoints, wenn einer einen Pfad hat (sonst leer) - Ort und Richtung jedes Querschnitts dann wie
-    // im Original aus kpeval.rs (Bezier-Kurve absolut, CalcDir), Farbe / Breite / Drehung 101 wie bisher
-    pub path: Vec<KeyPoint>,
+    pub path: Vec<KeyPoint>, // alle Keypoints (kpeval.rs)
+    pub table: std::sync::OnceLock<Option<std::sync::Arc<crate::ribbon::Table>>>, // Querschnitte (ribbon.rs), beim ersten Rechnen auf dem Prozessor
     pub emitter: i32, // RB_DUMMY: Partikel-Element, an dessen Partikeln das Band hängt (sonst 0)
     pub extra: Vec<f32>, // Werte der Sonderformen (RB_LTN, RB_PHYS)
     pub bind: Option<Box<BindTrack>>, // BindEle (S3b)
