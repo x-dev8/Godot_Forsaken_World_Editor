@@ -322,13 +322,13 @@ func _system(w) -> String:
 	return "Grafikkarte %s (%s), Treiber %s, Renderer %s, Anzeige %s, Effekt-Vorrat %s (%d GFX, %d ms)" % [
 		RenderingServer.get_video_adapter_name(), RenderingServer.get_video_adapter_vendor(),
 		" ".join(OS.get_video_adapter_driver_info()), RenderingServer.get_current_rendering_method(), DisplayServer.get_name(),
-		store.mode if store != null else "-", store.scenes.size() if store != null else 0, store.ms if store != null else 0]
+		store.mode if store != null else "-", int(store.counts["gfx"]) if store != null else 0, store.ms if store != null else 0]
 
 func _save(w) -> void:
 	var store = ls.fx_store if ls != null else null
 	var d = {"time": Time.get_datetime_string_from_system(), "system": _system(w), "gpu": RenderingServer.get_video_adapter_name(),
 		"renderer": RenderingServer.get_current_rendering_method(), "display": DisplayServer.get_name(),
-		"fx_store": {"mode": store.mode if store != null else "-", "gfx": store.scenes.size() if store != null else 0,
+		"fx_store": {"mode": store.mode if store != null else "-", "gfx": int(store.counts["gfx"]) if store != null else 0,
 		"ms": store.ms if store != null else 0, "counts": store.counts if store != null else {}}, "rows": rows, "problems": problems}
 	var f = FileAccess.open(out_path, FileAccess.WRITE)
 	if f != null:
