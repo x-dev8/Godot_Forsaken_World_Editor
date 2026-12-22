@@ -243,6 +243,8 @@ func _run(game: Node) -> void:
 			var m = await _measure(vp, fx, split, frames)
 			census.full_pass()
 			_out("Blick %d: %s" % [k, _m_text(m)])
+			if _cost_text(m["cost"]) != "":
+				_out("Blick %d: %s" % [k, _cost_text(m["cost"])])
 			_out("        Knoten %s (im Baum %s), mit Skript %s, takten %s, Physik %s, eingehängt %s/s, ausgehängt %s/s" % [
 				_int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)), _int(census.in_tree), _int(census.scripted()),
 				_int(census.processing), _int(census.physics), _int((census.added - a0) / m["sec"]), _int((census.removed - r0) / m["sec"])])
@@ -266,13 +268,61 @@ func _run(game: Node) -> void:
 		_int(_rss_mb()), _int(Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0),
 		_int(Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1048576.0), _int(Performance.get_monitor(Performance.OBJECT_COUNT)),
 		_int(Performance.get_monitor(Performance.OBJECT_RESOURCE_COUNT)), _int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT))])
+	_out(_texture_text())
 	_out("BILDRATE OK")
 	_quit(0)
+
+const COST_NAMES = ["Decals", "Ringe", "Bänder", "Gitter", "Partikel", "Blitze und übrige", "Bündel schreiben", "GPU-Bündel",
+	"Zustand", "davon Kopien an Partikeln", "Klänge und Modelle"]
+# Byte je Pixel nach Image.Format (Rest: 4)
+const TEX_BYTES = {Image.FORMAT_L8: 1.0, Image.FORMAT_R8: 1.0, Image.FORMAT_LA8: 2.0, Image.FORMAT_RG8: 2.0, Image.FORMAT_DXT1: 0.5,
+	Image.FORMAT_DXT3: 1.0, Image.FORMAT_DXT5: 1.0, Image.FORMAT_BPTC_RGBA: 1.0, Image.FORMAT_RGBAH: 8.0, Image.FORMAT_RGBAF: 16.0}
+
+# Grafikspeicher: Texturen und Puffer, dazu die Texturen an den Materialien im Baum und was halbe Auflösung ab 256 Pixeln
+# Kantenlänge an ihnen sparen würde (Größe aus Format und Pixeln, mit Mipmaps)
+func _texture_text() -> String:
+	var seen = {} # Textur -> [Byte, kleinere Kante]
+	var mats = {}
+	for g in get_root().find_children("*", "GeometryInstance3D", true, false):
+		if g.material_override != null:
+			mats[g.material_override] = true
+		var mesh = g.mesh if g is MeshInstance3D else (g.multimesh.mesh if g is MultiMeshInstance3D and g.multimesh != null else null)
+		for i in mesh.get_surface_count() if mesh != null else 0:
+			var m = mesh.surface_get_material(i)
+			if m != null:
+				mats[m] = true
+			if g is MeshInstance3D and g.get_surface_override_material(i) != null:
+				mats[g.get_surface_override_material(i)] = true
+	for m in mats:
+		var values = []
+		if m is ShaderMaterial and m.shader != null:
+			values = m.shader.get_shader_uniform_list().map(func(u): return m.get_shader_parameter(u["name"]))
+		elif m is BaseMaterial3D:
+			values = range(BaseMaterial3D.TEXTURE_MAX).map(func(t): return m.get_texture(t))
+		for v in values:
+			if (v is Texture2D or v is Texture2DArray) and not seen.has(v):
+				var layers = v.get_layers() if v is Texture2DArray else 1
+				var format = v.get_format() if v is Texture2DArray else RenderingServer.texture_get_format(v.get_rid())
+				seen[v] = [float(v.get_width()) * v.get_height() * layers * TEX_BYTES.get(format, 4.0) * 4.0 / 3.0,
+					mini(v.get_width(), v.get_height())]
+	var all = 0.0
+	var saved = 0.0
+	var n = 0
+	for t in seen:
+		all += seen[t][0]
+		if seen[t][1] >= 256:
+			saved += seen[t][0] * 0.75
+			n += 1
+	return "Grafikspeicher: Texturen %s MB (an Materialien der Welt: %d Stück, %s MB; %d davon ab 256 Pixeln, halbe Auflösung spart %s MB), Puffer %s MB" % [
+		_int(Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1048576.0), seen.size(), _int(all / 1048576.0), n,
+		_int(saved / 1048576.0), _int(Performance.get_monitor(Performance.RENDER_BUFFER_MEM_USED) / 1048576.0)]
 
 # Eine Messung über frames Bilder -> {sec, wall, fps, worst, physics, process, draw, rest, separate, cpu, gpu, draws, objs,
 # prims, mgr, live}
 func _measure(vp: RID, fx, split, frames: int) -> Dictionary:
 	split.take()
+	if fx != null and fx.has_method("set_cost"):
+		fx.set_cost(true)
 	var t0 = Time.get_ticks_usec()
 	var upd = 0
 	var drawn = 0
@@ -307,7 +357,20 @@ func _measure(vp: RID, fx, split, frames: int) -> Dictionary:
 	m["mgr"] = upd / 1000.0 / frames
 	m["live"] = fx.live_count() if fx != null else 0
 	m["drawn"] = drawn / float(frames)
+	m["cost"] = fx.cost() if fx != null and fx.has_method("cost") else PackedInt64Array()
+	if fx != null and fx.has_method("set_cost"):
+		fx.set_cost(false)
 	return m
+
+# Kosten des Effekt-Managers je Art von Fläche (FwGfxManager.cost, mit etwas Aufschlag der Messung selbst)
+func _cost_text(c: PackedInt64Array) -> String:
+	if c.size() < 1 + COST_NAMES.size() * 2 or c[0] == 0:
+		return ""
+	var parts = []
+	for k in COST_NAMES.size():
+		if c[2 + k * 2] > 0:
+			parts.append("%s %.0f µs (%.0f)" % [COST_NAMES[k], c[1 + k * 2] / 1000.0 / c[0], c[2 + k * 2] / float(c[0])])
+	return "Effekt-Manager je Bild: " + ", ".join(parts)
 
 func _m_text(m: Dictionary) -> String:
 	return "Bild %.2f ms (%.0f FPS, längstes %.1f) | Hauptthread Physik %.2f / Takt %.2f / Zeichnen %.2f / Rest %.2f ms%s | Zeichnen CPU %.2f / GPU %.2f ms | Aufrufe %d, Objekte %d, Dreiecke %.2f M | Manager %.3f ms (%d laufend, %.0f gerechnet)" % [

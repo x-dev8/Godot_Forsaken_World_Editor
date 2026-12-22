@@ -157,12 +157,14 @@ func _memory() -> void:
 	var unknown = FxStore.memory_ok({"physical": -1, "available": -1})
 	_check("Effekt-Vorrat: Laptop 4 GB aus %s, 32 GB an %s, 16 GB mit 2 GB frei aus %s, unbekannt an %s" % [str(not laptop), str(big),
 		str(not busy), str(unknown)], not laptop and big and not busy and unknown)
+	# (zwei Lesungen nacheinander: bis 256 MB Unterschied unter Last)
 	# verfügbar wie Linux MemAvailable (samt Datei-Zwischenspeicher), nicht Godots MemFree + SwapFree
 	var mi = FxStore.memory_info()
 	var godot = int(OS.get_memory_info().get("available", -1))
 	var linux = FileAccess.file_exists("/proc/meminfo")
 	_check("Effekt-Vorrat: verfügbarer Speicher %d MB (Godot meldet %d MB, Linux %s)" % [int(mi.get("available", -1)) / 1048576,
-		godot / 1048576, str(linux)], not linux or int(mi.get("available", -1)) == FxStore._meminfo_kb("MemAvailable:") * 1024)
+		godot / 1048576, str(linux)], not linux
+		or absi(int(mi.get("available", -1)) - FxStore._meminfo_kb("MemAvailable:") * 1024) < 256 * 1048576)
 
 func _check(what: String, ok: bool) -> void:
 	checks += 1

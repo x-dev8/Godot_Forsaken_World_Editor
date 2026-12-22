@@ -300,7 +300,7 @@ func _run(game: Node) -> void:
 		await _world_change(ls)
 		_check("Weltwechsel-Test lief bis zum Ende (kein Skriptfehler)", _world_done)
 		_check("Effekt-Vorrat übersteht den Weltwechsel (derselbe, %d GFX, an den Angriffs-Effekten der neuen Welt %s)" % [
-			ls.fx_store.scenes.size() if ls.fx_store != null else -1, str(ls.world != null and ls.world.attack_fx != null
+			int(ls.fx_store.counts["gfx"]) if ls.fx_store != null else -1, str(ls.world != null and ls.world.attack_fx != null
 			and ls.world.attack_fx.store == store_before)], ls.fx_store != null and ls.fx_store == store_before and ls.fx_store.done
 			and ls.world != null and ls.world.attack_fx.store == store_before)
 		_travel_done = false
@@ -1860,7 +1860,8 @@ func _fog_and_sight(w) -> void:
 	await _frames(10)
 	var sp = split.take()
 	cen.full_pass()
-	var cen_out = [cen.scripted() - base_s, cen.removed]
+	var row_out: Array = cen.by_script.get("(ohne Datei: Zaehlprobe)", [0, 0, 0])
+	var cen_out = [row_out[0] - base_row[0], cen.removed] # nur die Probe: in 10 Bildern verschwinden auch andere Knoten
 	cen.stop()
 	split.stop()
 	_check("Knoten-Zähler: +%d mit Skript, +%d im Baum, Zeile %s; danach %d, ausgehängt %d; Hauptthread %d Bilder, Bild %.1f ms (Takt %.1f, Zeichnen %.1f)" % [
@@ -3486,7 +3487,8 @@ func _market(w) -> void:
 	await _items(w)
 
 # Effekt-Vorrat (fx_store.gd, 07.12.): seit dem Programmstart im Hintergrund geladen, beim ersten Betreten fertig (der
-# Ladebildschirm wartet darauf); ein GFX einer fremden Klasse kommt beim Abspielen aus dem Vorrat - ohne Nachladen
+# Ladebildschirm wartet darauf); er hält Texturen, Modelle und Klänge, keine Knoten-Szenen (R1, 22.12.); GFX fremder Klassen
+# sind beim ersten Abspielen in wenigen ms bereit - alle Dateien kommen aus dem Vorrat
 func _fx_store(ls_node) -> void:
 	var store = ls_node.fx_store
 	var w = ls_node.world
@@ -3496,20 +3498,26 @@ func _fx_store(ls_node) -> void:
 	var c: Dictionary = store.counts
 	if store.mode == "aus": # ohne Fenster / OpenGL: kein Vorrat (Platzhalter-Renderer nicht thread-sicher), alles wie bisher
 		_check("Effekt-Vorrat ohne Fenster bzw. mit OpenGL aus (%s), fertig, leer, an den Angriffs-Effekten" % DisplayServer.get_name(),
-			store.done and store.scenes.is_empty() and w.attack_fx.store == store and not store.threads_ok())
+			store.done and store.scenes.is_empty() and store.assets.is_empty() and w.attack_fx.store == store and not store.threads_ok())
 		return
-	var other = ""
-	for k in store.scenes:
-		if not w.attack_fx._gfx.has(k):
-			other = k
-			break
-	var late0 = w.attack_fx.late_loads.size()
+	var list: Array = JSON.parse_string(FileAccess.get_file_as_string(store.LIST))["gfx"]
+	var fresh = list.filter(func(g): return not w.attack_fx._native.has(g) and not w.attack_fx.fx.is_prepared(g) and not FwGfxRef.has_ecm(w.attack_fx.fx, g))
+	fresh = fresh.slice(-40) # seltene: von Klassen, die hier niemand spielt
 	var built0 = w.attack_fx.built
-	var got = w.attack_fx._scene(other) if other != "" else null
-	_check("Effekt-Vorrat beim Betreten fertig: %d GFX, %d Klänge in %d ms (VRAM %d MB, Grenze %d; nicht umgewandelt %d, veraltet %d, Fehler %d); '%s' ohne Nachladen %s" % [
-		int(c["gfx"]), int(c["sounds"]), store.ms, store.vram_mb, store.BUDGET_MB, int(c["missing"]), int(c["outdated"]), int(c["failed"]),
-		other.get_file(), str(got == store.scene(other))], store.done and int(c["gfx"]) > 0 and int(c["failed"]) == 0 and other != ""
-		and got != null and got == store.scene(other) and w.attack_fx.late_loads.size() == late0 and w.attack_fx.built == built0
+	var worst = 0.0
+	var sum = 0.0
+	var ok = 0
+	for g in fresh:
+		var t0 = Time.get_ticks_usec()
+		ok += int(w.attack_fx.native(g))
+		var took = (Time.get_ticks_usec() - t0) / 1000.0
+		worst = maxf(worst, took)
+		sum += took
+	_check("Effekt-Vorrat beim Betreten fertig: %d GFX, %d Texturen, %d Modelle, %d Klänge in %d ms, %d Knoten-Szenen (VRAM %d MB, Grenze %d; nicht umgewandelt %d, Fehler %d); %d GFX fremder Klassen: nativ bereit %d, im Mittel %.1f ms, höchstens %.1f ms" % [
+		int(c["gfx"]), int(c["textures"]), int(c["models"]), int(c["sounds"]), store.ms, store.scenes.size(), store.vram_mb, store.BUDGET_MB,
+		int(c["missing"]), int(c["failed"]), fresh.size(), ok, sum / maxi(1, fresh.size()), worst],
+		store.done and int(c["gfx"]) == list.size() and int(c["textures"]) > 500 and int(c["models"]) > 0 and int(c["failed"]) == 0
+		and store.scenes.is_empty() and fresh.size() == 40 and ok == 40 and sum / 40.0 < 10.0 and w.attack_fx.built == built0
 		and w.attack_fx.store == store)
 
 # Gratis-Tränke (custom_items.gd FREE_POTIONS, 07.12.): im Reiter "Erhalten" ein Lebens- und ein Manatrank nach der Stufe der

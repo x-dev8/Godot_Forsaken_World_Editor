@@ -603,7 +603,7 @@ func _compare(idx: int, path: String, bound := false, why := "BindEle wie das Or
 		gpu_parts = gpu_parts or int(info.get("kind", 0)) in [120, 121, 122, 123, 124, 125] or bool(info.get("gpu", false)) # G3, G5
 	gpu_parts = gpu_parts and bool(mgr.gpu_particles)
 	_check("%d Effekt-Manager = %s%s: Abweichung Mittel bis %.3f" % [idx, "Knoten" if direct else "Abspieler",
-		" (Partikel / Bänder / Gitter auf der GPU)" if gpu_parts else "", mgr_mean],
+		" (Partikel / Bänder / Gitter / Ringe auf der GPU)" if gpu_parts else "", mgr_mean],
 		mgr_mean <= float(MANAGER_LIMIT.get(idx, GPU_MAX_MEAN if gpu_parts else MANAGER_MAX_MEAN)))
 	native.queue_free()
 	node.queue_free()

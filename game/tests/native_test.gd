@@ -585,6 +585,26 @@ func _check_export_packs() -> void:
 		and rb["total"] == b.count() + 1 and not why.is_empty() and not b.has(NOT_NATIVE) and not reasons.is_empty()
 		and not str(reasons[0]).begins_with("Element ") and rb["missing"] == [MISSING_GFX] and rb["doubles"] == 1
 		and packs.written.size() == 2 and b.has(COMPARE.GFX_LIST[split]))
+	# R2: dieselbe Datei mit open_file - nur Kopf und Verzeichnis im Speicher, jede GFX einzeln gelesen, dieselben Programme
+	var by_file: RefCounted = ClassDB.instantiate(FwGfx.PACK)
+	var file_ok = by_file.open_file(res["b"]["path"])
+	var none: RefCounted = ClassDB.instantiate(FwGfx.PACK)
+	var none_ok = none.open_file(PACK_TEST_DIR.path_join("fehlt.fwgx"))
+	var m_file: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
+	var m_whole: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
+	m_file.add_pack(by_file)
+	m_whole.add_pack(b)
+	var same = 0
+	for p in b.paths():
+		same += int(str(m_file.element_infos(p)) == str(m_whole.element_infos(p)) and m_file.end_ms(p) == m_whole.end_ms(p)
+			and m_file.sub_paths(p) == m_whole.sub_paths(p) and str(m_file.model_infos(p)) == str(m_whole.model_infos(p)))
+	_check("Paket nach Bedarf gelesen: %d von %d GFX gleich, im Speicher %d statt %d Byte; fehlende Datei: '%s'" % [same, b.count(),
+		by_file.held_bytes(), b.held_bytes(), none.error()], file_ok and same == b.count() and same > 0
+		and by_file.paths() == b.paths() and by_file.size_bytes() == b.size_bytes() and by_file.held_bytes() < b.held_bytes() / 2
+		and b.held_bytes() == b.size_bytes() and not none_ok and none.error() != "")
+	m_file.free()
+	m_whole.free()
+	by_file = null # die Datei wird unten gelöscht
 	for p in packs.written:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(p))
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(PACK_TEST_DIR))
