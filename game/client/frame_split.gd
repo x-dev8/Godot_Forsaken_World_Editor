@@ -16,6 +16,7 @@ extends RefCounted
 #   var f = FrameSplit.new(); f.start(get_tree()) ... f.take() -> {"frames", "frame", "physics", "process", "draw", "rest",
 #   "separate"}
 #   (ms je Bild seit dem letzten take) ... f.stop()
+#   f.last = das letzte vollständige Bild einzeln: [Bild, Physik, Takt, Zeichnen] in ms (Diagramm im Ressourcenmonitor)
 # ====================================================
 
 var _tree: SceneTree = null
@@ -24,6 +25,9 @@ var _proc_at = 0
 var _pre_at = 0
 var _last_proc = 0 # process_frame des letzten Bildes (Bildzeit)
 var _sum = {"frames": 0, "frame": 0, "physics": 0, "process": 0, "draw": 0, "posts": 0}
+var last = PackedFloat32Array([0.0, 0.0, 0.0, 0.0])
+var _cur_process = 0 # µs des laufenden Bildes
+var _cur_draw = 0
 var _main_thread = OS.get_main_thread_id()
 
 
@@ -69,12 +73,15 @@ func _on_physics() -> void:
 
 func _on_process() -> void:
 	var now = Time.get_ticks_usec()
-	if _phys_at > 0:
-		_sum["physics"] += now - _phys_at
+	var phys = now - _phys_at if _phys_at > 0 else 0
+	_sum["physics"] += phys
 	_phys_at = 0
 	if _last_proc > 0:
 		_sum["frames"] += 1
 		_sum["frame"] += now - _last_proc
+		last = PackedFloat32Array([(now - _last_proc) / 1000.0, phys / 1000.0, _cur_process / 1000.0, _cur_draw / 1000.0])
+	_cur_process = 0
+	_cur_draw = 0
 	_last_proc = now
 	_proc_at = now
 	_pre_at = 0
@@ -82,12 +89,14 @@ func _on_process() -> void:
 func _on_pre_draw() -> void:
 	if _proc_at > 0:
 		_pre_at = Time.get_ticks_usec()
-		_sum["process"] += _pre_at - _proc_at
+		_cur_process = _pre_at - _proc_at
+		_sum["process"] += _cur_process
 
 func _on_post_draw() -> void:
 	if OS.get_thread_caller_id() != _main_thread: # Render-Thread: nichts anfassen
 		return
 	_sum["posts"] += 1
 	if _pre_at > 0:
-		_sum["draw"] += Time.get_ticks_usec() - _pre_at
+		_cur_draw = Time.get_ticks_usec() - _pre_at
+		_sum["draw"] += _cur_draw
 		_pre_at = 0

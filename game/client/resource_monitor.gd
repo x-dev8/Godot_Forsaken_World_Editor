@@ -22,6 +22,7 @@ extends CanvasLayer
 #   Knoten   gesamt (im Baum), mit Skript, davon mit _process / _physics_process an, ein- / ausgehängt je Sekunde
 #            (node_census.gd, Performance-Fahrplan 4 A1: was die alte Technik - Knoten mit GDScript - kostet)
 #   Skripte  die Skript-Dateien mit den meisten taktenden Knoten: Name Anzahl (takten)
+#   Diagramm die Bildzeiten der letzten 20 s mit den Ausreißern und woran der größte lag (frame_graph.gd)
 # Die Zähler laufen nur, solange die ausführliche Anzeige an ist (Kosten: ein Skript-Aufruf je ein- / ausgehängtem Knoten,
 # 400 Prüfungen je Bild).
 # Die ausführlichen Zeilen stehen in einem eigenen Kasten unter dem Figurenfeld (DETAIL_POS), damit Name und Balken der
@@ -39,6 +40,7 @@ const GFX_SLOT = "res://addons/PWE-Manager/Runtime/fw_gfx_slot.gd" # static mana
 const NodeCensus = preload("node_census.gd")
 const Renderer = preload("renderer.gd")
 const FrameSplit = preload("frame_split.gd")
+const FrameGraph = preload("frame_graph.gd")
 const TOP_SCRIPTS = 4 # Skript-Dateien in der letzten Zeile
 const UPDATE_SEC = 0.5
 const WINDOW_SEC = 1.0 # längstes Bild über diese Zeit
@@ -53,6 +55,8 @@ var _panel: PanelContainer
 var _label: Label
 var _dpanel: PanelContainer # ausführliche Zeilen
 var _dlabel: Label
+var _glabel: Label # Zeile über dem Diagramm
+var _graph: FrameGraph
 var _t = 0.0
 var _cpu_ticks = -1.0
 var _cpu_at = 0
@@ -95,6 +99,9 @@ static func text() -> String:
 		return ""
 	return instance._label.text + ("\n" + instance._dlabel.text if instance._dpanel.visible and instance._dlabel.text != "" else "")
 
+static func graph() -> FrameGraph:
+	return instance._graph if detail() else null
+
 func _init() -> void:
 	layer = 120 # über HUD und Fenstern
 	var a = _box(Vector2(8, 6))
@@ -103,6 +110,15 @@ func _init() -> void:
 	var b = _box(DETAIL_POS)
 	_dpanel = b[0]
 	_dlabel = b[1]
+	var col = VBoxContainer.new()
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_dpanel.remove_child(_dlabel)
+	_dpanel.add_child(col)
+	col.add_child(_dlabel)
+	_glabel = _dlabel.duplicate()
+	col.add_child(_glabel)
+	_graph = FrameGraph.new()
+	col.add_child(_graph)
 	_dpanel.visible = false
 
 # Halbdurchsichtiger Kasten mit einer Beschriftung an pos -> [PanelContainer, Label]
@@ -174,11 +190,13 @@ func _apply() -> void:
 	_dpanel.visible = _detail
 	if not _detail:
 		_dlabel.text = ""
+		_glabel.text = ""
 		_census.stop()
 		_split.stop()
 	elif is_inside_tree() and not _census.running():
 		_census.start(get_tree())
 		_split.start(get_tree())
+		_graph.clear()
 		_census_at = [Time.get_ticks_usec(), _census.added, _census.removed]
 	if not on:
 		return
@@ -199,6 +217,8 @@ func _process(delta: float) -> void:
 	var now = Time.get_ticks_usec()
 	if _last_us > 0:
 		_frames.append([now, (now - _last_us) / 1000.0])
+		if _detail and _split.last[0] > 0.0:
+			_graph.push(now, _split.last[0], _split.last) # Bildzeit und Aufteilung desselben Bildes
 	_last_us = now
 	while not _frames.is_empty() and now - int(_frames[0][0]) > int(WINDOW_SEC * 1000000.0):
 		_frames.pop_front()
@@ -215,6 +235,7 @@ func _process(delta: float) -> void:
 	_label.text = line
 	if _detail:
 		_dlabel.text = _detail_text(now)
+		_glabel.text = _graph.summary(now)
 	_take_counts()
 
 # Drei Zeilen der ausführlichen Anzeige
