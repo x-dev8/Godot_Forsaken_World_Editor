@@ -11,7 +11,7 @@ an editor plugin that reads the original game data, plus a playable client/serve
 *Click a date to expand.*
 
 <details>
-<summary><b>2026-12-16</b> – faster loading with OpenGL, slow PCs keep their connection while loading, a patcher like the original with graphics settings before the game starts, no more freeze at the shadow slider with OpenGL, the patcher prepares the graphics so the first start runs at full speed, stutter log, effects with sounds, camera shake, curve particles, bound effect parts, lightning and models in the native runtime, calmer heat shimmer like the original, priest and mage skill fixes</summary>
+<summary><b>2026-12-16</b> – faster loading with OpenGL, slow PCs keep their connection while loading, a patcher like the original with graphics settings before the game starts, no more freeze at the shadow slider with OpenGL, the patcher prepares the graphics so the first start runs at full speed, stutter log, effects with sounds, camera shake, every effect of the game in the native runtime, calmer heat shimmer like the original, priest and mage skill fixes</summary>
 
 **Patcher**
 - The export now puts a patcher next to the game (`PWE-Patcher.x86_64`), built like the original Forsaken World
@@ -103,6 +103,18 @@ an editor plugin that reads the original game data, plus a playable client/serve
   every value after them was shifted, and the werewolf priest's basic attack had no projectile and no hit effect. It now
   flies in its arc and hits with a swirl. Flight modes "on the target" show their effect on the target for its whole
   flight time, e.g. the thunder cloud of the mage's Nature's Wrath.
+- **Every effect of the game data now runs in the native effect runtime**: all 1,730 skill effects and all 15,694
+  others (717 were left). Effects whose texture is missing in the game data (132, among them slashes of the
+  assassin's ambush) used to stay node effects as well; they now draw that part in its plain colour like the original.
+- Trails, rings and models that an effect attaches to each of its particles now appear at the particles like the
+  original: trails behind sparks, a ring around each spark, shards of ice, flies around a carcass. The old node effects
+  drew trails not at all and rings and models only once, at their own place.
+- Animated models inside effects now play the whole action like the original: every step of the action with its repeats,
+  the effects fixed to the model and all effects the action starts, including lightning between two points of the model.
+  The giants' stone wings unfold with their 48 effects; before, only the bare animation was shown.
+- Cone-shaped effects, grids that face the screen, lightning trails, particles that start on the surface of a model,
+  particles with simple physics (falling, bouncing on the effect's ground) and models that turn along their movement
+  run natively too.
 
 **Skills**
 - Skills with several strikes take effect once per strike, like the original. Nature's Wrath now hits twice, half a
@@ -888,8 +900,8 @@ an editor plugin that reads the original game data, plus a playable client/serve
   interpreter for the client's compiled Lua scripts.
 - **Data check**: compares client and server data (versions, quests, maps, spawns).
 - **Native runtime** (`Runtime/`, Rust with godot-rust/gdext, MPL-2.0): fast effect runtime for exported clients –
-  compiles `.gfx` text into a binary format and plays it natively (decals so far); the EXPORT dock builds the effect
-  packs for the client.
+  compiles `.gfx` text into a binary format and plays every effect of the game data natively, particles entirely on
+  the GPU; the EXPORT dock builds the effect packs for the client.
 
 ## The game (client + server, written in GDScript)
 

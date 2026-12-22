@@ -151,7 +151,11 @@ Aufbau
                           (Meditation, Decal 100 mit 0,5), Ring / Blitze mit "Warp: 1" normal - nativ und bei den Knoten,
                           Warp-Shader ohne Nebel, Warp-Textur mit kurzer Mipmap-Kette (fallendes Wasser in s31) nativ;
                           Zaubern (attack_fx.gd launch / resolve) nativ und mit Knoten: Naturwut und Segen des Lebens laufen
-                          nur einmal, Zahlen und Tod mit den Blitzen, auch nach einem 700-ms-Ruckler; ohne Server
+                          nur einmal, Zahlen und Tod mit den Blitzen, auch nach einem 700-ms-Ruckler; S3h / S3k: Kopien von
+                          Modellen und Ringen an Partikeln, Werte aus anderen Dateien (122, 220), ECModel 230 (Folge der
+                          Grundaktionen, GFX am Modell und Ereignisse der Aktion, Blitz-Enden an Haken, Ende und Neubeginn,
+                          Modell aus der umgewandelten Szene); GFX, deren Textur in den Spieldaten fehlt, nativ (weiß mal Farbe
+                          wie das Original); alle 1.730 Fertigkeits-GFX nativ; ohne Server
   tests/native_compare.gd Bildvergleich Knoten-GFX <-> native Laufzeit (Performance-Fahrplan-3 N2), mit Fenster: 14 Decal-GFX
                           (dazu ein Zielring mit MatchSurface), 7 Partikel-GFX (C2a), 3 Warp-GFX vor einem Schachbrett und
                           2 Ring-GFX (G8a), 7 Band-GFX (110), 6 Gitter-GFX (210), 5 Kurven-Partikel-GFX (125, S3b; eine davon
@@ -165,7 +169,10 @@ Aufbau
                           ohne BindEle zur Auskunft; 7 Modell-GFX (160, S3d) über den Manager gegen die Knoten; 7 + 4
                           Pixel-Shader-GFX (S3f) und 2 Pfad-GFX (S3g) über den Manager gegen die Knoten; 5 GFX mit
                           Decals / Partikel-Emittern / Bändern auf Pfaden, das Band Nr. 25 (S3g) und das Warp-Band Nr. 53
-                          (S3j) wie das Original nur Abspieler gegen Manager, die Knoten zur Auskunft; --bench: 300 Kopien (gebündelt gezeichnet = 300 Abspieler, C3)
+                          (S3j) wie das Original nur Abspieler gegen Manager, die Knoten zur Auskunft; 7 GFX der letzten
+                          Arten (180, 190, 211: S3i / S3k; Partikel ohne Textur), 1 Modell mit FacingDir, 6 GFX (122, 220, 230, Bänder an
+                          Partikeln) und 3 mit Kopien an Partikeln zur Auskunft (die Knoten zeigen sie nicht wie das
+                          Original); --ab= / --bis= nur ein Teil der Liste (mehrere Läufe nebeneinander); --bench: 300 Kopien (gebündelt gezeichnet = 300 Abspieler, C3)
                           (Knoten, Abspieler, Manager), Bildzeit und Anlegen; in run_all
                           als "nativbild" (nur mit Fenster: --full oder --variant=)
   tests/fx_bench.gd       Effekt-Prüfstand (Performance-Fahrplan-2 P8, kein Teil von run_all): Magier Stufe 80 bei den Wildschweinen
