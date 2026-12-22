@@ -681,6 +681,8 @@ func _prewarm_shaders() -> void:
 	var native_ms = Time.get_ticks_msec() - tn
 	if RenderingServer.get_current_rendering_method() != "gl_compatibility" or map_root == null:
 		return
+	if DisplayServer.get_name() == "headless":
+		return # ohne Fenster meldet Godot trotzdem gl_compatibility, zeichnet aber nie (frame_post_draw kommt nicht: Tests hingen)
 	var cam = get_viewport().get_camera_3d()
 	if cam == null:
 		return
