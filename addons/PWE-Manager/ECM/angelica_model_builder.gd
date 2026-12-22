@@ -32,6 +32,9 @@ const ALPHA_FORMATS = [Image.FORMAT_DXT3, Image.FORMAT_DXT5, Image.FORMAT_RGBA8,
 const BAD_NAME_CHARS = [":", "/", ",", "[", "]", "\""]
 # .dds-Kopf (DDS_HEADER)
 const DDSD_MIPMAPCOUNT = 0x20000
+const DDSD_DEPTH = 0x800000
+const DDSCAPS_COMPLEX = 0x8
+const DDSCAPS_MIPMAP = 0x400000
 const DDSCAPS2_VOLUME = 0x200000
 const DDPF_FOURCC = 0x4
 const DDS_FORMATS = {"DXT1": Image.FORMAT_DXT1, "DXT3": Image.FORMAT_DXT3, "DXT5": Image.FORMAT_DXT5}
@@ -558,12 +561,15 @@ func _file_size(path: String) -> int:
 
 # Oberste Stufe einer DXT1/3/5-.dds selbst lesen, mit neuen Mipmaps (null = andere Art).
 # DXT1 mit 1-Bit-Alpha bleibt mit Alpha (als DXT5), ohne Alpha RGB; DXT3/5 entpackt.
+# Andere Arten, die Godot so nicht liest (unvollständige Mipmap-Kette, Volumen): _dds_single_level
 func _dds_top_image(b: PackedByteArray) -> Image:
-	if b.size() < 128 or b.decode_u32(80) & DDPF_FOURCC == 0:
+	if b.size() < 128:
 		return null
+	if b.decode_u32(80) & DDPF_FOURCC == 0:
+		return null if _godot_reads_dds(b) else _dds_single_level(b)
 	var fmt = DDS_FORMATS.get(b.slice(84, 88).get_string_from_ascii(), -1)
 	if fmt < 0:
-		return null
+		return null if _godot_reads_dds(b) else _dds_single_level(b)
 	var w = b.decode_u32(16)
 	var h = b.decode_u32(12)
 	var size = maxi(1, (w + 3) / 4) * maxi(1, (h + 3) / 4) * (8 if fmt == Image.FORMAT_DXT1 else 16)
@@ -577,6 +583,35 @@ func _dds_top_image(b: PackedByteArray) -> Image:
 	img.generate_mipmaps()
 	if alpha:
 		img.compress(Image.COMPRESS_S3TC, Image.COMPRESS_SOURCE_SRGB) # DXT5, klein wie das Original (GENERIC nähme bei Grau / Rot RGTC)
+	return img
+
+# Eine .dds, die Godot so nicht liest (unvollständige Mipmap-Kette, Volumen mit Tiefe 1), auf ihre oberste Stufe kürzen und
+# dann von Godot lesen lassen - so geht jede Art, die Godot kennt, auch unkomprimiert (A8R8G8B8 der Normal-Maps: Warp-Textur
+# normalmap\气连续03.dds hat 5 von 10 Stufen und fehlte deshalb, z.B. am fallenden Wasser des Wolfsbrunnens in s31);
+# Bild unverändert (nicht komprimiert), mit neuen Mipmaps; null = nicht lesbar
+func _dds_single_level(b: PackedByteArray) -> Image:
+	var w = b.decode_u32(16)
+	var h = b.decode_u32(12)
+	var size = 0
+	if b.decode_u32(80) & DDPF_FOURCC != 0:
+		size = maxi(1, (w + 3) / 4) * maxi(1, (h + 3) / 4) * (8 if b.slice(84, 88).get_string_from_ascii() == "DXT1" else 16)
+	else:
+		size = w * h * (b.decode_u32(88) / 8) # dwRGBBitCount
+	if w == 0 or h == 0 or size <= 0 or b.size() < 128 + size:
+		return null
+	var head = b.slice(0, 128)
+	head.encode_u32(8, head.decode_u32(8) & ~(DDSD_MIPMAPCOUNT | DDSD_DEPTH))
+	head.encode_u32(24, 0) # Tiefe
+	head.encode_u32(28, 1) # Stufen
+	head.encode_u32(108, head.decode_u32(108) & ~(DDSCAPS_COMPLEX | DDSCAPS_MIPMAP))
+	head.encode_u32(112, head.decode_u32(112) & ~DDSCAPS2_VOLUME)
+	head.append_array(b.slice(128, 128 + size))
+	var img = Image.new()
+	if img.load_dds_from_buffer(head) != OK or img.is_empty():
+		return null
+	if img.is_compressed():
+		img.decompress()
+	img.generate_mipmaps()
 	return img
 
 
