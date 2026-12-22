@@ -15,26 +15,43 @@ static var manager: Node3D = null # FwGfxManager der laufenden Welt (attack_fx.g
 @export var gfx_path: String = ""
 @export var speed: float = 1.0
 @export var alpha: float = 1.0
+@export var late: bool = false # CoGfx eines ECModels in einer GFX (S3k): sein Halter (fw_gfx_ecm.gd) ruft start / stop
 var handle: int = -1
+var _by: Node3D = null # Manager, der sie spielt
 
 
 func _enter_tree() -> void:
-	var m = manager
+	if not late:
+		start(manager)
+
+func start(m: Node3D, model_alpha: float = 1.0) -> void:
 	if handle >= 0 or gfx_path == "" or m == null or not is_instance_valid(m) or not m.is_inside_tree() \
 			or not m.is_prepared(gfx_path):
 		return
 	handle = m.play_on_node(gfx_path, self, Transform3D.IDENTITY)
 	if handle >= 0:
+		_by = m
 		m.set_speed(handle, speed)
-		m.set_alpha(handle, alpha)
+		m.set_alpha(handle, alpha * model_alpha)
+
+func stop() -> void:
+	if handle >= 0 and _by != null and is_instance_valid(_by):
+		_by.stop(handle)
+	handle = -1
+
+# Alpha des Modells darüber (UseModelAlpha)
+func set_model_alpha(a: float) -> void:
+	if handle >= 0 and _by != null and is_instance_valid(_by):
+		_by.set_alpha(handle, alpha * a)
 
 func _exit_tree() -> void:
-	var m = manager
-	if handle >= 0 and m != null and is_instance_valid(m):
-		m.stop(handle)
-	handle = -1
+	if late: # der Manager kann gerade selbst rechnen oder seine Halter freigeben
+		if handle >= 0 and _by != null and is_instance_valid(_by):
+			_by.call_deferred("stop", handle)
+		handle = -1
+	else:
+		stop()
 
 # Läuft die GFX (Test)?
 func playing() -> bool:
-	var m = manager
-	return handle >= 0 and m != null and is_instance_valid(m) and m.alive(handle)
+	return handle >= 0 and _by != null and is_instance_valid(_by) and _by.alive(handle)

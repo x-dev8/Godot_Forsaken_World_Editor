@@ -229,6 +229,7 @@ func read_ecm(path: String) -> Dictionary:
 	var cogfx_num = 0
 	var ev = null
 	var aev = null # Ereignis der laufenden kombinierten Aktion
+	var aparam = null # sein laufender GfxParam (Blitz-Endpunkt an einem Haken), gesammelt in "params" (S3k)
 	for line in lines:
 		var colon = line.find(":")
 		if colon < 0:
@@ -275,6 +276,7 @@ func read_ecm(path: String) -> Dictionary:
 					out["cogfx"].append(ev)
 				elif not out["actions"].is_empty() and value.to_int() in ACTION_EVENTS:
 					aev = {"type": value.to_int(), "start": 0, "files": [], "hook": "", "atk": ""}
+					aparam = null
 					out["actions"][-1]["events"].append(aev)
 			"FxFilePath":
 				if ev != null:
@@ -297,8 +299,13 @@ func read_ecm(path: String) -> Dictionary:
 			"ParamEleName":
 				if ev != null:
 					ev["params"].append({"ele": value})
+				elif aev != null:
+					aparam = {"ele": value}
+					aev.get_or_add("params", []).append(aparam)
 			_:
-				if aev != null:
+				if aev != null and aparam != null and (key == "ParamId" or key.begins_with("ParamData")):
+					aparam[key] = value
+				elif aev != null:
 					if not aev.has(key): # TimeSpan, HookOffset, BindParent, FadeOut, GfxScale, VolMin ... (Text)
 						aev[key] = value
 				elif ev == null:
@@ -343,6 +350,16 @@ static func action_loops(ecm: Dictionary) -> Dictionary:
 		var c = maxi(1, whole)
 		var lo = maxi(1, int(bl[0][0]))
 		out[a["name"]] = [lo * c, maxi(lo, int(bl[0][1])) * c]
+	return out
+
+# Kombinierte Aktionen einer read_ecm(), die nicht nur aus der Grundaktion mit ihrem Namen bestehen: {Aktion: {"base": [Name],
+# "base_loops": [[kleinste, größte Zahl]], "loops": LoopCount der ganzen Aktion}} (A3DCombinedAction, -1 = endlos)
+static func action_sequences(ecm: Dictionary) -> Dictionary:
+	var out = {}
+	for a in ecm.get("actions", []):
+		if a["base"].is_empty() or (a["base"].size() == 1 and a["base"][0] == a["name"]):
+			continue
+		out[a["name"]] = {"base": a["base"], "base_loops": a["base_loops"], "loops": int(a.get("loops", 1))}
 	return out
 
 # GFX- und Klang-Ereignisse (100 / 101) der kombinierten Aktionen einer read_ecm(): {Aktion: [Ereignis, ...]}
@@ -429,6 +446,7 @@ func _import_ecm(ecm_path: String) -> Dictionary:
 	root.set_meta("attack_points", attack_points(model["ecm"]))
 	root.set_meta("action_events", action_events(model["ecm"]))
 	root.set_meta("action_loops", action_loops(model["ecm"])) # Durchläufe der Aktionen (Client world_npc.gd, Map-Modelle)
+	root.set_meta("action_seq", action_sequences(model["ecm"])) # ECModels in GFX (Runtime/fw_gfx_ecm.gd, S3k)
 	if not runtime:
 		import_action_assets(model["ecm"])
 	return _save_model(root, built, smd_path, scene_path)
@@ -991,7 +1009,18 @@ func source_ecm(ecm_path: String) -> Dictionary:
 	if src == "" or src.get_extension().to_lower() != "ecm":
 		warn("ECModel " + ecm_path + " nicht in den Spieldaten")
 		return {"scene": null, "ecm": ""}
+	# Zur Laufzeit wie source_model die beim Export umgewandelte Szene (Ordner der .ecm im Stand-Alone-Export: nur ihr Pfad)
+	if runtime and not _cache.has(src):
+		var conv = converted_ecm(src)
+		var sc = load(conv) as PackedScene if conv != "" else null
+		if sc != null:
+			_cache[src] = sc
 	return {"scene": _scene_of(src, import_ecm), "ecm": src}
+
+# Umgewandelte Szene einer .ecm ("" = keine)
+func converted_ecm(src: String) -> String:
+	var conv = out_path(src, SCENE_EXT)
+	return conv if conv != "" and ResourceLoader.exists(conv) else ""
 
 func _scene_of(src: String, importer: Callable) -> PackedScene:
 	if _cache.has(src):

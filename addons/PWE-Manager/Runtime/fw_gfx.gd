@@ -49,6 +49,7 @@ const Parser = preload("../GFX/gfx_parser.gd")
 const Sources = preload("../GFX/gfx_sources.gd")
 const Slot = preload("fw_gfx_slot.gd")
 const ModelHolder = preload("fw_gfx_model.gd")
+const EcmHolder = preload("fw_gfx_ecm.gd")
 const IMPORT_GFX_DIR = "res://ECM_Import/gfx/" # importierte GFX-Szenen (Karten-Effekte), wie gfx_refresh.gd
 const GFX_PATH_META = &"gfx_path" # CoGfx (ecm_cogfx.gd): GfxPath der GFX
 const PARAM_NODE = "CoGfx_Param" # Blitz-Endpunkte an Haken (ecm_cogfx_param.gd): bleibt Knoten-GFX
@@ -512,6 +513,14 @@ void emitter_init(int P, int kind, float pf, uint seed, float e_idx, bool is_bin
 			u = vec3(r * cos(phi), r * sin(phi), srnd(seed, e_idx, 13.0));
 		}
 		p_rel = area_of(u, area, is_bind, ee_rot, ee_scale);
+		move_dir = gen_direction(P, seed, e_idx, is_bind, ee_rot);
+	} else if (kind == 122) {
+		// A3DMultiPlaneEmitter::InitParticle: zufällige Stichprobe auf den Flächen des Referenzmodells
+		int mn = int(pg(P + 18).y);
+		vec4 m16 = pg(P + 16);
+		int mb = P + PHEAD + (int(m16.z) + int(pg(P + 17).x)) * PCTRL + int(m16.w) * PORBIT;
+		p_rel = mn > 0 ? pg(mb + min(int(rnd(seed, e_idx, 11.0) * float(mn)), mn - 1) * 2).xyz : vec3(0.0);
+		p_rot = pg(P + 11);
 		move_dir = gen_direction(P, seed, e_idx, is_bind, ee_rot);
 	} else if (kind == 125) {
 		// A3DCurveEmitter::InitParticle: auf der Kurve, im Schlauch mit Radius; ungebunden nur skaliert, nicht gedreht
@@ -1005,8 +1014,9 @@ static func _dress(player: Node3D, key: String, textures: Callable) -> Node3D:
 	return player
 
 # Ein Material je Element (element_info: Textur, Mischmodus, Tiefentest, SrcBlend ONE, Zeichenrang); gleiche Werte = dasselbe
-# Material über alle GFX (C3: der Manager zeichnet je Material ein Bündel). strict: fehlt eine Textur, [] (der Manager spielt
-# die GFX dann nicht)
+# Material über alle GFX (C3: der Manager zeichnet je Material ein Bündel). Eine Textur, die es in den Spieldaten nicht gibt
+# (49 Dateien, 132 GFX), hält nichts auf: das Original zeichnet dann weiß mal Farbe (A3DGFXRenderSlotMan::RegisterSlot PS_NO_TEX,
+# m_pNoTex) wie die Knoten. strict: lädt eine vorhandene nicht, [] (der Manager spielt die GFX dann nicht)
 # gpu_particles (G3, Effekt-Manager): Partikel-Elemente (120 - 124) bekommen den GPU-Partikel-Shader (PARTICLE_SHADER)
 static func element_materials(infos: Array, textures: Callable = Callable(), strict: bool = false,
 		gpu_particles: bool = false) -> Array:
@@ -1037,7 +1047,7 @@ static func element_materials(infos: Array, textures: Callable = Callable(), str
 			if not cache.has(tex_path):
 				cache[tex_path] = textures.call(tex_path) if textures.is_valid() else Sources.texture(tex_path)
 			if cache[tex_path] == null:
-				if strict:
+				if strict and _in_game_data(textures, tex_path):
 					return []
 				continue # ohne Textur nicht teilen (eine spätere Quelle findet sie vielleicht)
 			mat.set_shader_parameter("TexFile", cache[tex_path])
@@ -1053,6 +1063,14 @@ static func element_materials(infos: Array, textures: Callable = Callable(), str
 			Parser.apply_dissolve(mat, dissolve_data(ps), dis_tex)
 		_mat_cache[key] = mat
 	return mats
+
+# Gibt es die Textur (relativ zu gfx/textures) in den Spieldaten? Über den Importer hinter textures, sonst gfx_sources.gd; ohne
+# beide nicht zu sagen -> ja (dann ist sie nur nicht geladen)
+static func _in_game_data(textures: Callable, tex_path: String) -> bool:
+	var owner = textures.get_object() if textures.is_valid() else Sources.importer()
+	if owner == null or not owner.has_method("find_game_file"):
+		return true
+	return owner.find_game_file("gfx/textures/" + tex_path.replace("\\", "/")) != ""
 
 # Pixel-Shader eines Elements (element_info "shader": sdr, tex, consts) -> die Werte, die gfx_parser.gd apply_dissolve von den
 # Knoten kennt (ShaderFile, ShaderTex, _ps_consts mit PSConstIndex / PSConstValue / PSLoopCount / _targets als Text)
@@ -1137,7 +1155,7 @@ static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures:
 			return false
 		manager.set_materials(gfx_path, mats)
 		_set_sounds(manager, gfx_path, sounds)
-		_set_models(manager, gfx_path, models, textures)
+		_set_models(manager, gfx_path, models, textures, sounds, count, _busy)
 	elif count > 0:
 		for sub in manager.sub_paths(gfx_path):
 			if not _busy.has(sub.replace("\\", "/").to_lower()):
@@ -1150,7 +1168,8 @@ static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures:
 
 # Modelle 160 einer Vorlage (S3d): je Element ein Halter mit dem Modell-Treiber der Knoten (fw_gfx_model.gd); das Modell
 # kommt aus models (ModelPath -> PackedScene, im Client der Importer), sonst gfx_sources.gd
-static func _set_models(manager: Node3D, gfx_path: String, models: Callable, textures: Callable = Callable()) -> void:
+static func _set_models(manager: Node3D, gfx_path: String, models: Callable, textures: Callable = Callable(), sounds: Callable = Callable(),
+		count: int = 0, _busy: Dictionary = {}) -> void:
 	if not manager.has_method("model_infos"):
 		return
 	var infos: Array = manager.model_infos(gfx_path)
@@ -1159,10 +1178,61 @@ static func _set_models(manager: Node3D, gfx_path: String, models: Callable, tex
 	var protos = []
 	for info in infos:
 		var path = str(info["path"])
+		if bool(info.get("ecm", false)): # ECModel 230 (S3k)
+			var ready = func(p): return not has_ecm(manager, p) and prepare(manager, p, count, textures, sounds, models, _busy)
+			protos.append(_ecm_holder(info, models, ready))
+			continue
 		var res = models.call(path) if models.is_valid() else Sources.model(path)
 		var ps: Dictionary = info.get("shader", {})
 		protos.append(ModelHolder.make(info, res, _model_shader_tex(ps, textures, models) if not ps.is_empty() else null))
 	manager.set_models(gfx_path, protos)
+
+# Halter eines ECModels 230 (S3k, fw_gfx_ecm.gd): Szene der .ecm, ihre CoGfx nativ (Platzhalter, die der Halter startet), die
+# GFX-Ereignisse der Aktion vorbereitet; ready.call(Pfad) = GFX nativ vorbereiten
+static func _ecm_holder(info: Dictionary, models: Callable, ready: Callable) -> Node3D:
+	var path = str(info["path"])
+	var act = str(info.get("act", ""))
+	var owner = models.get_object() if models.is_valid() else null
+	var src: Dictionary = owner.source_ecm(path) if owner != null and owner.has_method("source_ecm") else Sources.ecm(path)
+	var packed = src["scene"] as PackedScene
+	if packed == null:
+		return EcmHolder.make_ecm(info, null, [], {})
+	var evs = []
+	for e in _root_meta(packed, "action_events", {}).get(act, []):
+		if int(e["type"]) == 100 and not e["files"].is_empty():
+			if ready.call(str(e["files"][0])):
+				evs.append(e)
+			else:
+				push_warning("ECModel %s: GFX %s der Aktion %s nicht nativ, fehlt" % [path.get_file(), str(e["files"][0]), act])
+	return EcmHolder.make_ecm(info, nativize_scene(packed, ready, true), evs, ecm_sequence(packed, act))
+
+# Grundaktionen einer kombinierten Aktion: Meta action_seq (ecm_importer.gd: nur, wenn sie nicht aus der einen Grundaktion mit
+# ihrem Namen besteht), sonst die Aktion selbst mit den Durchläufen aus action_loops
+static func ecm_sequence(packed: PackedScene, act: String) -> Dictionary:
+	if act == "":
+		return {}
+	var s = _root_meta(packed, "action_seq", {}).get(act, null)
+	if s != null:
+		return s
+	var n = _root_meta(packed, "action_loops", {}).get(act, [1, 1])
+	return {"base": [act], "base_loops": [n], "loops": 1}
+
+static func _root_meta(packed: PackedScene, key: String, def: Variant) -> Variant:
+	var st = packed.get_state()
+	var want = StringName("metadata/" + key)
+	for i in st.get_node_property_count(0):
+		if st.get_node_property_name(0, i) == want:
+			return st.get_node_property_value(0, i)
+	return def
+
+# Steckt in der GFX oder ihren Unter-GFX ein ECModel? In GFX an einem ECModel legt das Original keine an (IsCreatedByGFXECM)
+static func has_ecm(manager: Node3D, gfx_path: String, _seen: Dictionary = {}) -> bool:
+	var key = gfx_path.replace("\\", "/").to_lower()
+	if _seen.has(key):
+		return false
+	_seen[key] = true
+	return manager.model_infos(gfx_path).any(func(i): return bool(i.get("ecm", false))) \
+		or Array(manager.sub_paths(gfx_path)).any(func(p): return has_ecm(manager, p, _seen))
 
 # Stufe-1-Textur des Pixel-Shaders eines Modells (S3f Teil 2) wie gfx_parser.gd eps_texture: ShaderTex, bei den Modell-Arten
 # ohne ShaderTex die Textur der .sdr (shaders/textures/..., über den Importer hinter models, sonst gfx_sources.gd)
@@ -1236,7 +1306,7 @@ static func gfx_path_of(n: Node) -> String:
 # native.call(Pfad) true sagt (der Aufrufer bereitet sie dabei vor, attack_fx.gd native), ohne GfxParam-Knoten und nicht
 # selbst Teil einer anderen GFX (Unter-GFX eines Containers), wird ein fw_gfx_slot.gd mit Name, Lage, Sichtbarkeit, Metas,
 # Besitzer, Tempo (Play_Speed) und Alpha der alten; die alte ist danach frei. -> Anzahl getauschter
-static func nativize_tree(root: Node, native: Callable) -> int:
+static func nativize_tree(root: Node, native: Callable, late: bool = false) -> int:
 	if root == null or not native.is_valid():
 		return 0
 	var n = 0
@@ -1246,18 +1316,19 @@ static func nativize_tree(root: Node, native: Callable) -> int:
 		var p = gfx_path_of(c)
 		if p == "" or c.get_node_or_null(PARAM_NODE) != null or _inside_gfx(c, root) or not native.call(p):
 			continue
-		_swap(c, p)
+		_swap(c, p).late = late
 		n += 1
 	return n
 
 # Szene mit nativen GFX -> neu gepackte Szene mit Platzhaltern; ohne (oder Fehler beim Packen) dieselbe Szene. Prüft erst den
 # Zustand der Szene (ohne zu instanzieren)
-static func nativize_scene(packed: PackedScene, native: Callable) -> PackedScene:
+# late: die Platzhalter startet und beendet jemand anderes (CoGfx eines ECModels, fw_gfx_ecm.gd)
+static func nativize_scene(packed: PackedScene, native: Callable, late: bool = false) -> PackedScene:
 	if packed == null or not native.is_valid() or not _scene_has_native(packed, native):
 		return packed
 	var root = packed.instantiate()
 	var out = packed
-	if nativize_tree(root, native) > 0:
+	if nativize_tree(root, native, late) > 0:
 		var neu = PackedScene.new()
 		if neu.pack(root) == OK:
 			out = neu

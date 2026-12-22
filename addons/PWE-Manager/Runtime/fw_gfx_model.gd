@@ -37,15 +37,18 @@ func fw_apply(world: Transform3D, local: Transform3D, color: Color, action_ms: f
 		m.set_shader_parameter("Dis_Time", el_ms)
 	for e in driver._eps_mats:
 		e[0].set_shader_parameter("Eps_C", Parser.ps_consts_at(e[1], el_ms))
-	if driver._player != null and driver._anim_name != &"":
-		driver._apply_action(action_ms)
+	_pose(action_ms)
 	driver.visible = true
 	visible = true
 
+func _pose(action_ms: float) -> void: # ECModels: Folge der Grundaktionen (fw_gfx_ecm.gd)
+	if driver._player != null and driver._anim_name != &"":
+		driver._apply_action(action_ms)
+
 # Vorlage aus model_infos (manager.rs) und dem umgewandelten Modell (null = fehlt: zeichnet nichts wie der Knoten); shader_tex:
 # Stufe-1-Textur des Pixel-Shaders (S3f Teil 2, info "shader"), wie sie der Import als Shader_Tex setzt
-static func make(info: Dictionary, model: Resource, shader_tex: Texture2D = null) -> Node3D:
-	var h: Node3D = load(SELF).new()
+static func make(info: Dictionary, model: Resource, shader_tex: Texture2D = null, holder: String = SELF, driver_script: String = DRIVER) -> Node3D:
+	var h: Node3D = load(holder).new()
 	h.name = "Modell"
 	var el: Node3D = load(ELEMENT).new()
 	el.name = "Element_%d_0_ID_160" % (int(info.get("index", 0)) + 1)
@@ -55,7 +58,7 @@ static func make(info: Dictionary, model: Resource, shader_tex: Texture2D = null
 	h.add_child(el)
 	el.owner = h
 	var d = Node3D.new()
-	d.set_script(load(DRIVER))
+	d.set_script(load(driver_script))
 	d.name = "Model_GFX"
 	d.Model_Path = str(info.get("path", ""))
 	d.Model_Resource = model
