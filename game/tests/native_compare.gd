@@ -14,7 +14,7 @@ extends SceneTree
 # Anteil der Pixel mit großer Abweichung müssen unter den Grenzen bleiben. --shots: beide Bilder je Zeitpunkt als PNG.
 # C1a: dieselbe GFX zusätzlich über den Effekt-Manager (FwGfxManager, fw_gfx.gd prepare) - muss dem Abspieler gleichen
 # (MANAGER_MAX_MEAN), beide schreiben ihre Flächen mit draw.rs. G3: Partikel rechnet der Manager im Shader (gpu.rs,
-# fw_gfx.gd PARTICLE_SHADER), der Abspieler auf dem Prozessor (peval.rs) - Grenze GPU_MAX_MEAN.
+# fw_gfx.gd PARTICLE_SHADER), der Abspieler auf dem Prozessor (peval.rs) - Grenze GPU_MAX_MEAN; ebenso Gitter (G5, grid.rs).
 # --bench: BENCH_COUNT Kopien einer GFX - Anlegen (Szene instanzieren / Kompilat laden) und Bildzeit ohne V-Sync (Wanduhr,
 # Zeichnen CPU / GPU) für Knoten (Kopf schiebt die Zeit je Bild wie bei Fertigkeits-GFX), nativ (FwGfxPlayer je Kopie) und
 # über den Effekt-Manager (Instanzen ohne Knoten).
@@ -82,6 +82,7 @@ const GFX_LIST = [
 	"人物/时装/烟雾.gfx", # Bahn 102, Bildfolge
 	"人物/击中/神版断罪者_贪婪折磨_击中花子效果.gfx", # AffByScl, Warp, Bahn 102
 	"场景/法师塔特效文件/法师塔二层地面法阵效果.gfx", # RotFromView, dazu Decals und Ring
+	"人物/技能/狼人/暗伤地面_神版.gfx", # 10 Gitter mit Grid-Animation
 	# Kurven-Partikel 125 (Performance-Fahrplan 4, S3b)
 	"人物/技能/刺客/刺客奇袭_第3次攻击击打出的效果.gfx", # 7 x 125, gleichmäßige Schritte (IsAvgGenSeq)
 	"人物/技能/战士/战士_拦截_刀锋.gfx", # Schlauch mit Radius
@@ -120,6 +121,9 @@ const CPU_UNSTABLE = ["怪物/技能/毁灭战神_技能攻击4_刀光02.gfx"]
 # Gerade Blitze mit Pos1Enable / Pos2Enable: Anfang und Ende setzt das Spiel (in der Datei beide 0 - nichts zu sehen); für
 # den Vergleich ein Ende 2 m darüber in den Text
 const LTN_END_POS = ["怪物/怪物身上效果/宠物_漂浮鬼身体连接闪电.gfx"]
+# Container-Vergleich Grafikkarte <-> Prozessor (zweiter Manager ohne gpu_particles) nur zur Auskunft: Partikel auf einem Pfad - die
+# Grafikkarte gleicht dort den Knoten, der Prozessor-Weg nicht. Ebenso alles mit Modellen (eigene Uhr der Halter).
+const REF_INFO = ["人物/技能/牧师/圣光祝福书效果.gfx"]
 # Waffen-Spuren ohne eigene Bewegung (z.B. 狼人刺客_轨迹) zeigen erst mit bewegter Waffe etwas (Lage-Geschichte) - hier nicht
 const WARP_GFX = ["场景/神魔场景特效/苏科莱斯海港路灯.gfx", "场景/火/篝火.gfx", "场景/烟雾/烟.gfx",
 	"怪物/怪物身上效果/黑灵翅膀流光.gfx", "人物/击中/神版断罪者_贪婪折磨_击中花子效果.gfx",
@@ -229,6 +233,7 @@ const ART_INFO_LIST = [
 	["怪物/技能/独眼巨怪技能1_脚下爆炸效果.gfx", "Physik-Partikel 220 mit eigenem Zufall"],
 ]
 const ART_COPY_LIST = [
+	"怪物/怪物身上效果/噩梦精华.gfx", # Albtraum-Essenz: ~50 Kopien einer Unter-GFX mit 5 Gittern (G5)
 	"怪物/通用/小飞船加速火.gfx", # Ringe an Partikeln
 	"怪物/击中/冰封击中.gfx", # Modelle (Eis) an Partikeln
 	"人物/技能/人类男火把动作.gfx", # ECModel 230: Fackel; ihre Flammen (CoGfx) laufen auf eigener Uhr (Aktion und Ereignisse: native_test.gd)
@@ -237,7 +242,7 @@ const ART_COPY_LIST = [
 # nur zur Auskunft - Band auf einem Pfad (S3g); Warp-Band (S3j) nur im gezeigten Stück, die Knoten zeichnen das ganze Netz
 # deckend und überdecken dort das andere Band
 const NODES_INFO = {25: "Pfad wie das Original, die Knoten mit geradem Versatz",
-	53: "Warp nur im gezeigten Stück wie das Original, die Knoten decken das ganze Netz"}
+	54: "Warp nur im gezeigten Stück wie das Original, die Knoten decken das ganze Netz"}
 const ORBIT_102 = "CtrlType: 102\nStartTime: 0.000000\nEndTime: -1.000000\nPos: 0.000000, 0.000000, 0.000000\nAxis: 0.000000, 1.000000, 0.000000\nVel: 4.000000\nAcc: 0.000000\n"
 # (Der Lykan-Schatten 暗伤模型4.gfx - 高光, Auflösen, streamlight - hat 7 halbdurchsichtige Kopien desselben Modells an einem Ort:
 # ihre Mischreihenfolge ist bei gleicher Tiefe in beiden Wegen beliebig; native_test.gd vergleicht dort die Werte je Modell.)
@@ -558,10 +563,11 @@ func _compare(idx: int, path: String, bound := false, why := "BindEle wie das Or
 			worst_mean <= MAX_MEAN and worst_share <= MAX_SHARE and pixels > 0)
 	var gpu_parts = false
 	for e in native.element_count():
-		gpu_parts = gpu_parts or int(native.element_info(e).get("kind", 0)) in [120, 121, 122, 123, 124, 125]
+		var info = native.element_info(e)
+		gpu_parts = gpu_parts or int(info.get("kind", 0)) in [120, 121, 122, 123, 124, 125] or bool(info.get("gpu", false)) # G3, G5
 	gpu_parts = gpu_parts and bool(mgr.gpu_particles)
 	_check("%d Effekt-Manager = %s%s: Abweichung Mittel bis %.3f" % [idx, "Knoten" if direct else "Abspieler",
-		" (Partikel auf der GPU)" if gpu_parts else "", mgr_mean], mgr_mean <= (GPU_MAX_MEAN if gpu_parts else MANAGER_MAX_MEAN))
+		" (Partikel / Gitter auf der GPU)" if gpu_parts else "", mgr_mean], mgr_mean <= (GPU_MAX_MEAN if gpu_parts else MANAGER_MAX_MEAN))
 	native.queue_free()
 	node.queue_free()
 	mgr.queue_free()
@@ -598,6 +604,15 @@ func _compare_container(idx: int, path: String, what := "Container", info := fal
 		return
 	node.Time_Manual = true
 	root.add_child(node)
+	# derselbe Manager ohne die Grafikkarten-Rechnung (G3 / G5): Partikel und Gitter samt aller Kopien müssen gleich aussehen
+	var ref: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
+	ref.gpu_particles = false
+	ref.add_pack(FwGfx.open_pack(built["data"]))
+	root.add_child(ref)
+	ref.set_process(false)
+	FwGfx.prepare(ref, key)
+	var hr = ref.play(key, node.transform)
+	var ref_mean = 0.0
 	var light: DirectionalLight3D = null
 	if what == "Modell":
 		# Modell-Treiber erst eingehängt neu aufbauen wie eine geladene Knoten-Szene (frisch gebaut legt create_id_160.gd die
@@ -642,11 +657,20 @@ func _compare_container(idx: int, path: String, what := "Container", info := fal
 		mgr.set_time(h, t)
 		mgr.set_alpha(h, 0.0)
 		mgr.advance(0.0)
+		ref.set_time(hr, t)
+		ref.set_alpha(hr, 0.0)
+		ref.advance(0.0)
 		var a = await _shot()
 		node.visible = false
 		mgr.set_alpha(h, 1.0)
 		mgr.advance(0.0)
 		var b = await _shot()
+		mgr.set_alpha(h, 0.0)
+		mgr.advance(0.0)
+		ref.set_alpha(hr, 1.0)
+		ref.advance(0.0)
+		var on_cpu = await _shot()
+		ref_mean = maxf(ref_mean, ClassDB.class_call_static("FwGfxRuntime", "image_diff", on_cpu.get_data(), b.get_data(), FLOOR, BIG)[0])
 		var d: PackedFloat64Array = ClassDB.class_call_static("FwGfxRuntime", "image_diff", a.get_data(), b.get_data(), FLOOR, BIG)
 		worst_mean = maxf(worst_mean, d[0])
 		worst_share = maxf(worst_share, d[1])
@@ -655,14 +679,18 @@ func _compare_container(idx: int, path: String, what := "Container", info := fal
 			var stem = shots.path_join("%s_%02d_%03d" % [tag, idx, int(f * 100)])
 			a.save_png(stem + "_knoten.png")
 			b.save_png(stem + "_manager.png")
+			on_cpu.save_png(stem + "_prozessor.png")
 		shown_pixels += int(ClassDB.class_call_static("FwGfxRuntime", "image_diff", b.get_data(), b.get_data(), FLOOR, BIG)[3])
 		if (d[0] > MAX_MEAN or d[1] > MAX_SHARE) and not info:
 			print("    t = %.0f ms: Mittel %.2f, große Abweichung %.1f %%, größte %d, Effekt-Pixel %d" % [t, d[0], d[1] * 100.0, int(d[2]), int(d[3])])
 	_check("%d %s (%s, %d GFX im Paket, %.0f ms): Knoten <-> Manager Abweichung Mittel bis %.2f, groß bis %.2f %%, Effekt-Pixel %d" % [
 		idx, path, what, built["count"], length, worst_mean, worst_share * 100.0, pixels],
 		(info and shown_pixels > 0) or (not info and worst_mean <= MAX_MEAN and worst_share <= MAX_SHARE and pixels > 0))
+	_check("%d Grafikkarte = Prozessor%s: Abweichung Mittel bis %.3f" % [idx, " (Auskunft)" if what == "Modell" or path in REF_INFO else "",
+		ref_mean], ref_mean <= GPU_MAX_MEAN or what == "Modell" or path in REF_INFO)
 	node.queue_free()
 	mgr.queue_free()
+	ref.queue_free()
 	if light != null:
 		light.queue_free()
 	await _frames(1)
