@@ -3671,7 +3671,7 @@ func _start_skill(id: int, tid: int) -> void:
 	if attack_fx != null and attack_fx.importer != null:
 		attack_fx.play_events(player, player.model, act, length, t / 1000.0 if act.contains("循环") else 0.0)
 		if t > 0 and is_instance_valid(n): # Geschoss mit der Bewegung, nicht erst mit dem Treffer (attack_fx.gd launch)
-			attack_fx.launch(player, player.model, act, n, id)
+			attack_fx.launch(player, player.model, act, n, id, t)
 	if t > 0:
 		hud.set_progress(casting["name"], 0.0)
 
@@ -3770,7 +3770,7 @@ func _other_skill(d: Dictionary) -> void:
 	if attack_fx != null and attack_fx.importer != null:
 		attack_fx.play_events(r, r.model, act, length, int(d.get("time", 0)) / 1000.0 if act.contains("循环") else 0.0)
 		if int(d.get("time", 0)) > 0 and dst != null:
-			attack_fx.launch(r, r.model, act, dst, int(d.get("id", 0)))
+			attack_fx.launch(r, r.model, act, dst, int(d.get("id", 0)), int(d.get("time", 0)))
 
 # Name der Rückkehrstadt für die Fertigkeiten-Texte (GameApi.GetHostTownName im Stadtportal): das Gebiet
 # (precinct.clt) am nächsten Stadtpunkt der Welt, wie der Server ihn für Stadtportal und Wiederbeleben wählt
@@ -3874,11 +3874,12 @@ func _on_hit(d: Dictionary) -> void:
 	if dst == null:
 		return
 	if src != null and attack_fx != null and attack_fx.importer != null:
-		if skill != 0 and attack_fx.resolve(src, skill, dst, _hit_result.bind(d, dst)):
-			return # das Geschoss fliegt schon seit der Bewegung (launch beim Zaubern)
-		if skill != 0 and int(d.get("perform", 1)) > 1:
-			# weitere Wirkung derselben Fertigkeit (skill_cast.gd _perform, z.B. 2. Schlag der Naturwut) ohne eigenen
-			# Angriffspunkt: ihre GFX lief schon mit der ersten (雷鸣术_击中 enthält beide Blitze) - nur Zahl und Leben
+		var perform = int(d.get("perform", 1))
+		if skill != 0 and attack_fx.resolve(src, skill, dst, _hit_result.bind(d, dst), perform):
+			return # der Effekt läuft schon seit der Bewegung (launch beim Zaubern): Zahl und Leben mit seinem Einschlag
+		if skill != 0 and perform > 1:
+			# weitere Wirkung derselben Fertigkeit (skill_cast.gd _perform, z.B. 2. Schlag der Naturwut) ohne Abschuss (erst
+			# mitten im Zaubern in Sicht): ihre GFX lief schon mit der ersten - nur Zahl und Leben
 			_hit_result(d, dst)
 			return
 		attack_fx.play(src, src.get("model"), action, dst, _hit_result.bind(d, dst), int(d.get("elapsed", 0)) if skill != 0 else 0)

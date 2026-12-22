@@ -25,7 +25,12 @@ extends Node3D
 # (Eispfeil 675 ms), nicht erst mit der Meldung des Servers, die nach Prozedur-Zeit und 10-Hz-Takt 75 - 225 ms später kommt
 # (das Stocken vor dem Abfeuern); resolve() bindet den Treffer an das fliegende Geschoss: die Wirkung kommt beim Einschlag,
 # frühestens mit der Meldung. Abgebrochen vor dem Abschuss (stop_events) fliegt nichts; bleibt die Meldung aus, gibt der
-# Abschuss nach SHOT_WAIT s frei (Tod des Ziels sichtbar).
+# Abschuss nach SHOT_WAIT s frei (Tod des Ziels sichtbar), bleibt aber bis zum Ende des Zauberns an seine Treffer gebunden:
+# das Original spielt die .att nur mit der Seriennummer des Zauberns, nie noch einmal mit dem Schaden. Vorher lief sie bei
+# Treffern später als SHOT_WAIT ganz neu (das Buch von Segen des Lebens: Abschuss 0,2 s, Treffer 2,7 s; Naturwut: 0,35 / 2,0 s).
+# Stecken die Einschläge als spätere Unter-GFX in einem Effekt am Ziel ohne Treffer-GFX (Naturwut 雷鸣术_击中: Wolke ab 0 s,
+# Blitze bei 2,09 / 2,49 s), wartet die Wirkung des n-ten Treffers (perform) auf den n-ten Einschlag (_strikes) - der Server
+# meldet sie nach seinen Prozeduren schon 0,3 - 0,4 s vorher. Kommt die Meldung später, zeigt sie sich sofort.
 # attach: Dauer-GFX eines Statuseffekts am Haken eines Modells bzw. an der Figur (world_screen.gd gibt es frei).
 # pending(Ziel) zählt noch nicht eingeschlagene Treffer: ein Monster stirbt erst danach sichtbar
 # (after_impacts).
@@ -62,7 +67,9 @@ const MAX_EVENT_LIFE = 10.0 # s: GFX eines Aktions-Ereignisses höchstens
 # (_ANGELICA21); FadeOut 0 = sofort weg. Video 7 (0:45, Stich der Qual): der Bogen blendet nach der Aktion ~1 s aus.
 const FADE_DEFAULT = 1000 # ms, DEFAULT_GFX_FADE_OUT_TIME
 const FADE_MAX = 2000 # ms
-const SHOT_WAIT = 1.0 # s: so lange wartet ein eingeschlagener Abschuss (launch) auf seine Treffer-Meldung
+const SHOT_WAIT = 1.0 # s: so lange hält ein eingeschlagener Abschuss (launch) ohne Treffer-Meldung den Tod des Ziels zurück
+const SHOT_EXTRA = 2.0 # s: so lange nach dem Ende des Zauberns bindet ein Abschuss noch Treffer (Laufzeit der Meldung)
+const STRIKE_MIN = 500.0 # ms: ab hier gilt eine Unter-GFX eines Effekts am Ziel als eigener Einschlag (_strikes)
 const WorldTrail = preload("res://addons/PWE-Manager/GFX/gfx_world_trail.gd") # ungebundene Partikel bleiben in der Welt (B10)
 const CoGfx = preload("res://addons/PWE-Manager/ECM/ecm_cogfx.gd") # Lage am Haken (tran_matrix), Knochen-Maßstab
 const FwGfx = preload("res://addons/PWE-Manager/Runtime/fw_gfx.gd") # native Laufzeit (C1b)
@@ -85,8 +92,16 @@ var _snd = {} # Klang (sfx\) -> AudioStream oder null
 var _prewarming = false
 var _event_nodes = {} # Instanz-ID der Figur -> [Node] der laufenden Aktions-Ereignisse (stop_events)
 var _event_gen = {} # Instanz-ID der Figur -> Zähler: stop_events verwirft noch ausstehende Ereignisse
-var _shots = {} # Instanz-ID des Angreifers -> [Abschuss {skill, key, fired, landed, resolved, done, impact}] (launch)
+# Instanz-ID des Angreifers -> [Abschuss {skill, key, fired, landed, resolved (1. Treffer da), done (abgebrochen), holding (zählt
+# in _pending), strikes (Einschläge auf der Uhr clock_ms), impact}] (launch)
+var _shots = {}
+# Uhr der Effekte in ms: Summe der Bild-Zeiten wie die GFX und die Zeitgeber selbst. Nicht die Wanduhr - nach einem langen Bild
+# (über 8 Physik-Schritte, 133 ms) kürzt Godot die Bild-Zeit, die GFX bleiben zurück und die Zahl käme vor dem Einschlag
+var clock_ms = 0.0
+var _strike_ms = {} # GfxPath -> [ms] (_strikes)
 var launched = 0 # Abschüsse mit der Aktion (Test)
+var on_target_plays = 0 # abgespielte Effekte am Ziel (_on_target; Test: je Zaubern einer)
+var last_on_target = null # Griff oder Knoten des letzten (Test)
 var resolved_shots = 0 # Treffer, die an einen solchen Abschuss gebunden wurden (Test)
 var fx: Node3D = null # FwGfxManager dieser Welt (setup), null = alles als Knoten-Szene
 var _native = {} # GfxPath -> true (über fx) / false (Knoten-Szene)
@@ -230,38 +245,47 @@ func play(attacker: Node3D, model: Node, action: String, target: Node3D, impact:
 		var cb = impact if i == 0 else Callable()
 		get_tree().create_timer(maxf(0.0, (int(pts[i][0]) - elapsed) / 1000.0)).timeout.connect(_fire.bind(attacker, model, str(pts[i][1]), target, key, cb))
 
-# Fertigkeit skill mit Zauberzeit beim Zaubern: Angriffspunkte der Aktion ab jetzt (Abschuss mit der Bewegung), die Wirkung
-# bringt resolve() -> false ohne Angriffspunkt (dann wie bisher play mit dem Treffer)
-func launch(attacker: Node3D, model: Node, action: String, target: Node3D, skill: int) -> bool:
+# Fertigkeit skill mit Zauberzeit (cast_ms) beim Zaubern: Angriffspunkte der Aktion ab jetzt (Abschuss mit der Bewegung), die
+# Wirkung bringt resolve() -> false ohne Angriffspunkt (dann wie bisher play mit dem Treffer)
+func launch(attacker: Node3D, model: Node, action: String, target: Node3D, skill: int, cast_ms: int = 0) -> bool:
 	if skill == 0 or not is_instance_valid(attacker) or not is_instance_valid(target):
 		return false
+	var id = attacker.get_instance_id()
+	for old in _shots.get(id, []).duplicate(): # ein früheres Zaubern ist vorbei: seine Meldung kommt nicht mehr
+		_forget_shot(old)
+		if not old["resolved"]:
+			_release_shot(old)
 	var pts = points_of(model, action)
 	if pts.is_empty():
 		return false
 	var key = target.get_instance_id()
 	_pending[key] = int(_pending.get(key, 0)) + 1
-	var shot = {"skill": skill, "key": key, "fired": false, "landed": false, "resolved": false, "done": false, "impact": Callable(),
-		"attacker": attacker.get_instance_id()}
-	var list: Array = _shots.get(shot["attacker"], [])
+	var shot = {"skill": skill, "key": key, "fired": false, "landed": false, "resolved": false, "done": false, "holding": true,
+		"strikes": [], "impact": Callable(), "attacker": id}
+	var list: Array = _shots.get(id, [])
 	list.append(shot)
-	_shots[shot["attacker"]] = list
+	_shots[id] = list
 	for i in pts.size():
 		get_tree().create_timer(int(pts[i][0]) / 1000.0).timeout.connect(_fire_shot.bind(attacker, model, str(pts[i][1]), target, shot, i == 0))
+	get_tree().create_timer(maxf(cast_ms, int(pts[0][0])) / 1000.0 + SHOT_EXTRA).timeout.connect(_forget_shot.bind(shot))
 	launched += 1
 	return true
 
-# Treffer der Fertigkeit skill von attacker auf target an dessen Abschuss binden -> true; false: kein Abschuss (play wie bisher)
-func resolve(attacker: Node3D, skill: int, target: Node3D, impact: Callable) -> bool:
+# Treffer perform (1, 2 ...) der Fertigkeit skill von attacker auf target an dessen Abschuss binden -> true; false: kein
+# Abschuss (play wie bisher). Der erste wartet auf die Landung, jeder auf seinen Einschlag im Effekt (_strikes)
+func resolve(attacker: Node3D, skill: int, target: Node3D, impact: Callable, perform: int = 1) -> bool:
 	if not is_instance_valid(attacker) or not is_instance_valid(target):
 		return false
 	for shot in _shots.get(attacker.get_instance_id(), []):
-		if shot["done"] or shot["resolved"] or int(shot["skill"]) != skill or int(shot["key"]) != target.get_instance_id():
+		if int(shot["skill"]) != skill or int(shot["key"]) != target.get_instance_id() or (perform <= 1 and shot["resolved"]):
 			continue
-		shot["resolved"] = true
-		shot["impact"] = impact
-		resolved_shots += 1
-		if shot["landed"]:
-			_finish_shot(shot)
+		if not shot["resolved"]:
+			shot["resolved"] = true
+			resolved_shots += 1
+			if not shot["landed"]:
+				shot["impact"] = impact
+				return true
+		_strike_shot(shot, perform, impact)
 		return true
 	return false
 
@@ -274,23 +298,40 @@ func _fire_shot(attacker, model, att_path: String, target, shot: Dictionary, fir
 	shot["fired"] = true
 	_fire(attacker, model, att_path, target, int(shot["key"]), Callable(), shot)
 
-# Geschoss bzw. Treffer-GFX ist da: mit Meldung die Wirkung, sonst höchstens SHOT_WAIT s auf sie warten
+# Geschoss bzw. Treffer-GFX ist da: mit Meldung die Wirkung, sonst höchstens SHOT_WAIT s das Ziel für sie am Leben halten
 func _shot_landed(shot: Dictionary) -> void:
 	shot["landed"] = true
 	if shot["resolved"]:
-		_finish_shot(shot)
+		_strike_shot(shot, 1, shot["impact"])
 	else:
-		get_tree().create_timer(SHOT_WAIT).timeout.connect(_finish_shot.bind(shot))
+		get_tree().create_timer(SHOT_WAIT).timeout.connect(_release_shot.bind(shot))
 
-func _finish_shot(shot: Dictionary) -> void:
-	if shot["done"]:
-		return
-	shot["done"] = true
+# Wirkung des n-ten Treffers: mit dem n-ten Einschlag des Effekts, ohne eigene Einschläge oder danach sofort
+func _strike_shot(shot: Dictionary, n: int, impact: Callable) -> void:
+	var key = int(shot["key"])
+	if shot["holding"] and (n <= 1 or shot["landed"]):
+		shot["holding"] = false # die Wirkung übernimmt den Platz in _pending (ein 2. Treffer nicht den des noch fliegenden 1.)
+	else:
+		_pending[key] = int(_pending.get(key, 0)) + 1
+	var at: Array = shot["strikes"]
+	var wait = 0.0 if at.is_empty() else (float(at[clampi(n, 1, at.size()) - 1]) - clock_ms) / 1000.0
+	if wait > 0.0:
+		get_tree().create_timer(wait).timeout.connect(_impact.bind(key, impact))
+	else:
+		_impact(key, impact)
+
+# Abschuss ohne Treffer-Meldung (zu lange, abgebrochen, neues Zaubern): das Ziel nicht länger zurückhalten
+func _release_shot(shot: Dictionary) -> void:
+	if shot["holding"]:
+		shot["holding"] = false
+		_impact(int(shot["key"]), shot["impact"])
+
+# Abschuss bindet keine Treffer mehr
+func _forget_shot(shot: Dictionary) -> void:
 	var list: Array = _shots.get(shot["attacker"], [])
 	list.erase(shot)
 	if list.is_empty():
 		_shots.erase(shot["attacker"])
-	_impact(int(shot["key"]), shot["impact"])
 
 # GFX- und Klang-Ereignisse einer Aktion (Ereignis 100 / 101 der .ecm, Meta action_events der Figur), z.B.
 # der Feuerball in der Hand beim Zaubern: GFX am Haken bzw. ohne Haken am Modell, dazu Versatz und Drehung der .ecm
@@ -325,8 +366,10 @@ func stop_events(fig: Node) -> void:
 	var key = fig.get_instance_id()
 	_event_gen[key] = int(_event_gen.get(key, 0)) + 1
 	for shot in _shots.get(key, []).duplicate():
-		if not shot["fired"]:
-			_finish_shot(shot) # vor dem Abschuss abgebrochen: nichts fliegt, die Wirkung (falls schon da) sofort
+		if not shot["fired"]: # vor dem Abschuss abgebrochen: nichts fliegt, die Wirkung (falls schon da) sofort
+			shot["done"] = true
+			_forget_shot(shot)
+			_release_shot(shot)
 	for n in _event_nodes.get(key, []).duplicate(): # A3DCombActDynData::Stop ohne bForceStopFx: ausblenden
 		if typeof(n) == TYPE_INT:
 			if fx != null:
@@ -702,8 +745,9 @@ func pending(target: Node) -> int:
 # "Flug"-GFX eines Angriffspunkts am Ziel (enumOnTarget 7 / enumOnTargetFix 13, A3DSkillGfxEvent / CGfxOnTargetMove): sie
 # liegt an der Endlage des Flugs (fly end_pos, meist die Füße) am Ziel, +Z vom Angreifer zum Ziel (waagrecht), 7 folgt dem
 # Ziel, 13 bleibt am Ort; sie läuft einmal, höchstens fly_time (MaxFlyTime). Vorher verworfen - z.B. die Naturwut des
-# Magiers (法师_雷鸣术.att: 雷鸣术_击中 = Wolke über dem Ziel und zwei Blitze bei 2,05 / 2,45 s) zeigte nur einen Schlag
-func _on_target(att: Dictionary, attacker, target) -> void:
+# Magiers (法师_雷鸣术.att: 雷鸣术_击中 = Wolke über dem Ziel und zwei Blitze bei 2,05 / 2,45 s) zeigte nur einen Schlag.
+# -> Einschläge auf der Uhr clock_ms (_strikes; leer mit eigenem Treffer-GFX: dann zählt die Landung)
+func _on_target(att: Dictionary, attacker, target) -> Array:
 	var fly: Dictionary = att.get("fly", {})
 	var file = str(fly.get("gfx", ""))
 	var pos = _pos_of(target, target.get("model"), fly.get("end_pos", {"bottom": true}))
@@ -720,12 +764,57 @@ func _on_target(att: Dictionary, attacker, target) -> void:
 		n = spawn(file, world, self)
 	else:
 		n = spawn_on(file, target, target.global_transform.affine_inverse() * world)
+	on_target_plays += 1
+	last_on_target = n
 	if typeof(n) == TYPE_INT:
 		fx.set_once(n, true)
 		fx.set_life(n, life, 0.0)
 	elif n is Node:
 		_play_once(n, n, _free_if_valid)
 		get_tree().create_timer(life).timeout.connect(_free_if_valid.bind(n))
+	if n == null or str(att.get("hit", {}).get("gfx", "")) != "":
+		return []
+	return _strikes(file, n).filter(func(ms): return ms < life * 1000.0).map(func(ms): return clock_ms + ms)
+
+# Einschläge in einem Effekt am Ziel: Unter-GFX (Container 200), die erst ab STRIKE_MIN einschlagen (ihr erster Blitz, ohne
+# Blitze ihr erstes Element), in ms seit dem Start (Tempo der Datei eingerechnet), aufsteigend. Von den Klassen-Fertigkeiten
+# hat das nur die Naturwut (798, 2006): 2087,5 und 2487,5 ms
+# n: Griff oder Knoten der GFX (Knoten-Szene: Container unter den Element-Knoten, gfx_container_200.gd)
+func _strikes(file: String, n) -> Array:
+	if _strike_ms.has(file):
+		return _strike_ms[file]
+	var out = []
+	if typeof(n) == TYPE_INT:
+		var speed = maxf(0.01, absf(float(fx.file_speed(file)))) if fx.has_method("sub_starts") else 1.0
+		for ms in fx.sub_starts(file) if fx.has_method("sub_starts") else []: # ältere Bibliothek: ohne
+			out.append(float(ms) / speed)
+	elif n is Node:
+		var speed = maxf(0.01, absf(float(n.actual_speed()))) if n.has_method("actual_speed") else 1.0
+		for c in n.find_children("GfxContainer_GFX*", "Node3D", true, false):
+			var sub = c.get_node_or_null("Sub_GFX")
+			if sub == null or not "Gfx_Path" in c or c.get("Is_Dummy") or _in_sub_gfx(c, n):
+				continue
+			var first = [INF, INF] # frühester Blitz (LightningEx_GFX / Lightning_GFX), frühestes anderes Element
+			for e in sub.find_children("*", "GeometryInstance3D", true, false):
+				var ms = e.material_override.get_shader_parameter("LocalStartTime") if e.material_override is ShaderMaterial else null
+				if ms != null:
+					var k = 0 if str(e.name).begins_with("Lightning") else 1
+					first[k] = minf(first[k], float(ms))
+			var hit_ms = first[0] if first[0] != INF else (first[1] if first[1] != INF else 0.0)
+			out.append((float(c.LocalStartTime) + hit_ms / maxf(0.01, absf(c.Play_Speed * c.Sub_Gfx_Speed))) / speed)
+	out = out.filter(func(ms): return ms >= STRIKE_MIN)
+	out.sort()
+	_strike_ms[file] = out
+	return out
+
+# Knoten in einer Unter-GFX (nicht selbst Element der Datei)?
+static func _in_sub_gfx(c: Node, root: Node) -> bool:
+	var p = c.get_parent()
+	while p != null and p != root:
+		if p.name == &"Sub_GFX":
+			return true
+		p = p.get_parent()
+	return false
 
 # cb nach dem letzten ausstehenden Einschlag auf target (sofort, wenn keiner aussteht)
 func after_impacts(target: Node, cb: Callable) -> void:
@@ -753,7 +842,9 @@ func _fire(attacker, model, att_path: String, target, key: int, impact: Callable
 	var fly: Dictionary = att.get("fly", {})
 	var mode = int(att.get("move_mode", 7))
 	if mode in ON_TARGET and str(fly.get("gfx", "")) != "":
-		_on_target(att, attacker, target)
+		var at = _on_target(att, attacker, target)
+		if not shot.is_empty():
+			shot["strikes"] = at
 	var fly_gfx = str(fly.get("gfx", "")) if not mode in ON_TARGET else ""
 	var is_native = native(fly_gfx)
 	var scene = _scene(fly_gfx) if fly_gfx != "" and not is_native else null
@@ -800,6 +891,7 @@ func _fire(attacker, model, att_path: String, target, key: int, impact: Callable
 	_flying.append(f)
 
 func _process(delta: float) -> void:
+	clock_ms += delta * 1000.0
 	for f in _flying.duplicate():
 		var node: Node3D = f["node"]
 		var target = f["target"]
