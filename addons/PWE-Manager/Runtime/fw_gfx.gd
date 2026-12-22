@@ -74,8 +74,8 @@ void fragment() {
 """
 const COLOR_OUT = "\ttex_color *= vec4(COLOR.rgb * UV2.x, COLOR.a);\n\tALBEDO = tex_color.rgb;\n\tALPHA = tex_color.a;\n"
 
-# GPU-Partikel des Effekt-Managers (Performance-Fahrplan 4, G3): Marken {BLEND} {ZOFF} {WARP} {OUT} (GLSL nutzt selbst %);
-# {TL0} - {TL2}: Stärke des Warps (2D-Partikel auf dem Bildschirm, sonst Alpha), ohne Warp leer
+# GPU-Partikel und -Gitter des Effekt-Managers (Performance-Fahrplan 4, G3 / G5): Marken {BLEND} {ZOFF} {WARP} {OUT} (GLSL nutzt
+# selbst %); {TL0} - {TL3}: Stärke des Warps (2D-Partikel auf dem Bildschirm, sonst Alpha), ohne Warp leer
 const PARTICLE_SHADER = """shader_type spatial;
 render_mode {BLEND}, depth_draw_opaque, cull_disabled, unshaded, skip_vertex_transform{ZOFF};
 
@@ -741,6 +741,32 @@ vec3 xfd(vec4 r0, vec4 r1, vec4 r2, vec3 d) {
 	return vec3(dot(r0.xyz, d), dot(r1.xyz, d), dot(r2.xyz, d));
 }
 
+// Gitter 210 / 211 (G5, gpu.rs grid_block / grid_row; Vergleichsrechnung grid.rs grid_quads): Ecke des Felds slot
+vec3 grid_vertex(int R, int P, int slot, vec2 corner, out vec4 color, out vec2 uv) {
+	vec4 h = pg(P);
+	vec4 r1 = em(R + 1);
+	vec4 uvm = em(R + 6);
+	int w = int(h.x);
+	// Ecken wie grid_quads b, d, c, a (UV 0,0 - 1,0 - 1,1 - 0,1)
+	int col = slot % (w - 1) + int(1.5 - corner.y);
+	int row = slot / (w - 1) + int(corner.x + 0.5);
+	int i = row * w + col;
+	int A = P + 1 + (int(r1.y) + i) * 2;
+	vec3 p = pg(A).xyz;
+	vec4 c = pg(A + 1);
+	float t = em(R + 7).x;
+	if (bit(h.z, 4) && t > 0.0) {
+		int B = P + 1 + (int(r1.z) + i) * 2;
+		p = mix(p, pg(B).xyz, t);
+		c = floor(mix(c, pg(B + 1), t) + 0.0001);
+	}
+	color = floor(c * em(R + 5) / 256.0) / 255.0;
+	color.a *= r1.w * (bit(h.z, 2) ? 0.5 : 1.0);
+	uv = vec2(float(col) / float(w - 1), float(row) / (h.y - 1.0)) * uvm.xz + uvm.yw;
+	if (bit(h.z, 1)) uv = uv.yx;
+	return xfp(em(R + 2), em(R + 3), em(R + 4), p);
+}
+
 void vertex() {
 	v_alive = 0.0;
 	v_dis_t = 0.0;
@@ -764,7 +790,13 @@ void vertex() {
 	float pool = r0.z;
 	vec4 h2 = pg(P + 2);
 	float e_last = r1.z;
-	if (fw_rows > 0 && slot >= 0.0 && slot < pool && e_last >= slot) {
+	if (r0.w < -1.5) {
+		if (fw_rows > 0 && slot >= 0.0 && slot < pool) {
+			world = grid_vertex(R, P, int(slot), UV, v_color, v_uv);
+			v_dis_t = r1.x;{TL3}
+			v_alive = 1.0;
+		}
+	} else if (fw_rows > 0 && slot >= 0.0 && slot < pool && e_last >= slot) {
 		// + 0,5 / pool wie create_id_120.gd: die Grafikkarte teilt z.B. 3 / 3 zu 0,99999994 (Partikel im falschen Durchlauf)
 		float e_idx = slot + pool * floor((e_last - slot) / pool + 0.5 / pool);
 		float t_emit = (e_idx + 1.0) / h2.y;
@@ -934,6 +966,7 @@ static func particle_shader(blend_add: bool, z_off: bool, warp: bool = false) ->
 			.replace("{TL1}", "\n\t\t\t\t\ttl_half = vec2(fw, fh);\n\t\t\t\t\ttl_depth = -(VIEW_MATRIX * vec4(c, 1.0)).z;" if warp else "") \
 			.replace("{TL2}", "\n\t\t\t\tv_warp = tl_half.x >= 0.0 ? " + Parser.warp_tl_vertex("tl_half", "tl_depth", "v_color.a") \
 				+ " : vec2(clamp(v_color.a, 0.0, 1.0));" if warp else "") \
+			.replace("{TL3}", "\n\t\t\tv_warp = vec2(clamp(v_color.a, 0.0, 1.0));" if warp else "") \
 			.replace("{OUT}", Parser.warp_fragment_k("tex_color", "v_warp") if warp else PARTICLE_OUT)
 		_shaders[key] = Parser.shared_shader(_element_time(Parser.add_gfx_alpha(code), "v_dis_t"))
 	return _shaders[key]
@@ -1017,7 +1050,8 @@ static func _dress(player: Node3D, key: String, textures: Callable) -> Node3D:
 # Material über alle GFX (C3: der Manager zeichnet je Material ein Bündel). Eine Textur, die es in den Spieldaten nicht gibt
 # (49 Dateien, 132 GFX), hält nichts auf: das Original zeichnet dann weiß mal Farbe (A3DGFXRenderSlotMan::RegisterSlot PS_NO_TEX,
 # m_pNoTex) wie die Knoten. strict: lädt eine vorhandene nicht, [] (der Manager spielt die GFX dann nicht)
-# gpu_particles (G3, Effekt-Manager): Partikel-Elemente (120 - 124) bekommen den GPU-Partikel-Shader (PARTICLE_SHADER)
+# gpu_particles (G3 / G5, Effekt-Manager): Partikel (120 - 125) und Gitter (element_info "gpu") bekommen den GPU-Shader
+# (PARTICLE_SHADER)
 static func element_materials(infos: Array, textures: Callable = Callable(), strict: bool = false,
 		gpu_particles: bool = false) -> Array:
 	var mats = []
@@ -1028,7 +1062,7 @@ static func element_materials(infos: Array, textures: Callable = Callable(), str
 			continue
 		var tex_path = str(info["texture"])
 		var warp = bool(info.get("warp", false))
-		var gpu = gpu_particles and int(info.get("kind", 0)) in [120, 121, 122, 123, 124, 125]
+		var gpu = gpu_particles and (int(info.get("kind", 0)) in [120, 121, 122, 123, 124, 125] or bool(info.get("gpu", false)))
 		var warp_tl = warp and bool(info.get("warp_tl", false)) and not gpu # der GPU-Shader rechnet den Bildschirm-Warp selbst
 		var ps: Dictionary = info.get("shader", {})
 		var key = "%s|%s|%s|%d|%s|%s%s%s%s" % [info["blend_add"], info["z_off"], info["src_one"], int(info["priority"]),

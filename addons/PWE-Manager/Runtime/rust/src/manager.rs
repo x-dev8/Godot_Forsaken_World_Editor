@@ -67,7 +67,7 @@ use crate::ring;
 use crate::peval::{self, Cam, Trail, TRAIL_N};
 use crate::pack;
 use crate::player::element_info;
-use crate::program::{Container, Light, Program, CO_DUMMY, CO_ELEMENT, CO_GSCALE, CO_LOOP, PA_BIND, RB_DUMMY, EL_ENDLESS, PA_DUMMY, PA_FACING, EL_NO_FADE, LI_DIRECTIONAL, LI_SPOT, NO_LOOP_MS, PA_3D, PA_BIND_ELE, HEAD_FACE, HEAD_FADE, HEAD_NO_DIR, HEAD_SHAKE, SO_2D};
+use crate::program::{Container, Light, Program, CO_DUMMY, CO_ELEMENT, CO_GSCALE, CO_LOOP, PA_BIND, RB_DUMMY, GR_ROT_FROM_VIEW, GR_SCREEN, EL_ENDLESS, PA_DUMMY, PA_FACING, EL_NO_FADE, LI_DIRECTIONAL, LI_SPOT, NO_LOOP_MS, PA_3D, PA_BIND_ELE, HEAD_FACE, HEAD_FADE, HEAD_NO_DIR, HEAD_SHAKE, SO_2D};
 use crate::FwGfxPack;
 
 const PROCESS_PRIORITY: i32 = 100;
@@ -97,6 +97,7 @@ struct Template {
     gpu: bool,                    // G3: Partikel über die Grafikkarte (beim Zuordnen der Bündel festgelegt)
     elem_pbatch: Vec<Option<usize>>, // G3: Partikel-Element -> GPU-Bündel
     prog_off: Vec<i32>,           // G3: Partikel-Element -> Versatz seines Blocks in der Programm-Textur
+    grid_pbatch: Vec<Option<(usize, i32, Vector3, f32)>>, // G5: Gitter -> GPU-Bündel, Versatz seines Blocks, Kugel um seine Punkte
     reach_frame: u64,             // G3: Bild, in dem zuletzt eine Instanz die Partikel-Reichweite gemessen hat
     subs: Option<Vec<Option<usize>>>, // Container: Vorlage der Unter-GFX je Container (beim ersten Start gesucht)
     dummy_elems: Vec<(usize, usize)>, // DummyEle: (Partikel-Element, Dummy-Container)
@@ -585,6 +586,10 @@ impl FwGfxManager {
                 };
                 let mut ext = fill(tpl, &mut self.batches, &mut self.quad, inst.time_ms, inst.once, inst.eff_alpha,
                     inst.eff_fading, inst.world, cam, &pcam, scale, trail, inst.tint, &inst.ltn_ends);
+                if !tpl.grid_pbatch.is_empty() {
+                    ext = ext.max(grid_rows(tpl, &mut self.pbatches, inst.time_ms, inst.once, inst.eff_alpha, inst.eff_fading,
+                        &inst.world, cam, &pcam, scale));
+                }
                 if tpl.gpu && !tpl.prog.particles.is_empty() {
                     // G3: Reichweite der Partikel lernen (nur bis die Vorlage gelernt ist, je Bild an einer Instanz der
                     // Vorlage), dann je Emitter eine Zeile
@@ -1178,6 +1183,7 @@ impl FwGfxManager {
         self.templates.push(Template {
             path: path.to_string(), hash: h, prog, end_ms, materials: None, elem_batch: Vec::new(), batch_quads: Vec::new(), in_use: 0,
             radius: 0.0, learned_ms: 0.0, learn_need, trail_step_ms, gpu: false, elem_pbatch: Vec::new(), prog_off: Vec::new(),
+            grid_pbatch: Vec::new(),
             reach_frame: u64::MAX, subs: None, dummy_elems, dummy_reach: 0.0, dummy_learned_ms: 0.0, sound_streams: Vec::new(),
             model_protos: Vec::new(), model_pool: Vec::new(),
         });
@@ -1245,6 +1251,24 @@ impl FwGfxManager {
                 prog_off.push(off as i32);
             }
         }
+        // G5: Gitter über dieselben Bündel und Texturen (gpu.rs grid_block)
+        let ngrid = self.templates[t].prog.grids.len();
+        let first_grid = nd + np + self.templates[t].prog.rings.len() + self.templates[t].prog.ribbons.len();
+        let mut grid_pbatch = Vec::new();
+        for j in 0..if gpu { ngrid } else { 0 } {
+            let g = &self.templates[t].prog.grids[j];
+            let m = mats.get(first_grid + j).cloned().flatten();
+            let Some(m) = m.filter(|_| crate::grid::on_gpu(g)) else {
+                grid_pbatch.push(None);
+                continue;
+            };
+            let (block, (c, r)) = (gpu::grid_block(g), gpu::grid_sphere(g));
+            let b = self.pbatch_of(&m, scenario);
+            let pt = self.prog.get_or_insert_with(|| DataTex::new(PROG_W));
+            grid_pbatch.push(Some((b, pt.data.len() as i32, c, r)));
+            pt.data.extend(block);
+            self.prog_dirty = true;
+        }
         // Vierecke je Element und Instanz: Decal 1 (Kreuz 102: 2), Partikel ihr Pool (auf der GPU: keine), Ring seine Segmente
         let per: Vec<usize> = self.templates[t].prog.decals.iter().map(|d| if d.kind == 102 { 2 } else { 1 })
             .chain(self.templates[t].prog.particles.iter().map(|q| if gpu { 0 } else { q.pool as usize }))
@@ -1256,6 +1280,10 @@ impl FwGfxManager {
         for (i, q) in per.into_iter().enumerate() {
             if gpu && i >= nd && i < nd + np {
                 elem_batch.push(None); // Partikel: GPU-Bündel
+                continue;
+            }
+            if i >= first_grid && matches!(grid_pbatch.get(i - first_grid), Some(Some(_))) {
+                elem_batch.push(None); // Gitter im GPU-Bündel
                 continue;
             }
             let Some(Some(m)) = mats.get(i) else {
@@ -1279,6 +1307,7 @@ impl FwGfxManager {
         tpl.gpu = gpu;
         tpl.elem_pbatch = elem_pbatch;
         tpl.prog_off = prog_off;
+        tpl.grid_pbatch = grid_pbatch;
         true
     }
 
@@ -2263,6 +2292,49 @@ fn emit_rows(tpl: &Template, pbatches: &mut [PBatch], trail_data: &mut Vec<[f32;
         pb.slots += part.pool as usize;
         pb.grow_bounds(o, reach);
     }
+}
+
+// G5: je sichtbarem Gitter der Instanz eine Zeile in sein Bündel -> weitester Punkt vom Ursprung der GFX (Raum der GFX, Kugel
+// um die Punkte statt jeder Ecke)
+#[allow(clippy::too_many_arguments)]
+fn grid_rows(tpl: &Template, pbatches: &mut [PBatch], time_ms: f64, once: bool, alpha: f64, fading: bool, world: &Transform3D,
+             cam: Option<Vector3>, pcam: &Cam, scale: f32) -> f32 {
+    let gfx_alpha = alpha as f32;
+    if gfx_alpha <= HIDE_ALPHA {
+        return 0.0;
+    }
+    let mut ext = 0.0f32;
+    let global_loop = if once { NO_LOOP_MS } else { tpl.prog.global_loop };
+    let mut view: Option<([f32; 3], [[f32; 3]; 2])> = None; // Kamera im Raum der GFX: nur für 211 und RotFromView
+    for (g, slot) in tpl.prog.grids.iter().zip(tpl.grid_pbatch.iter()) {
+        let Some((b, off, c, r)) = slot else {
+            continue;
+        };
+        if fading && g.has(EL_NO_FADE) {
+            continue;
+        }
+        let (cam_local, axes) = if g.gflags & (GR_SCREEN | GR_ROT_FROM_VIEW) != 0 {
+            *view.get_or_insert_with(|| {
+                let l = cam.map(|c| world.affine_inverse() * c).unwrap_or(Vector3::new(0.0, 0.0, 10.0));
+                ([l.x, l.y, l.z], crate::grid::cam_axes(world, pcam))
+            })
+        } else {
+            ([0.0; 3], [[0.0; 3]; 2])
+        };
+        let Some(st) = crate::grid::grid_state(g, time_ms as f32, global_loop, cam_local, &axes) else {
+            continue;
+        };
+        let pb = &mut pbatches[*b];
+        pb.rows.extend_from_slice(&gpu::grid_row(g, &st, pb.slots, *off, gfx_alpha, world));
+        pb.slots += crate::grid::max_quads(g);
+        let v3 = |v: [f64; 3]| Vector3::new(v[0] as f32, v[1] as f32, v[2] as f32);
+        let (x, y, z) = (v3(st.m[0]), v3(st.m[1]), v3(st.m[2]));
+        let mid = v3(st.o) + x * c.x + y * c.y + z * c.z;
+        let rad = r * x.length().max(y.length()).max(z.length());
+        pb.grow_bounds(*world * mid, rad * scale + 0.01);
+        ext = ext.max(mid.length() + rad);
+    }
+    ext
 }
 
 // G3: weiteste Partikel-Ecke vom Ursprung der GFX (Raum der GFX), auf dem Prozessor - nur zum Lernen der Reichweite

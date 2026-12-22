@@ -12,6 +12,10 @@
 //   G3  je Material ein MultiMesh aus einem Viereck: sichtbare Anzahl = Summe der Pools der Emitter in diesem Bündel; der
 //       Vertex-Shader (Runtime/fw_gfx.gd PARTICLE_SHADER) sucht aus INSTANCE_ID per Halbieren seinen Emitter und Platz und
 //       rechnet das Partikel wie peval.rs (tote Plätze fallen auf einen Punkt zusammen).
+//   Gitter 210 / 211 (G5) laufen über dieselben Bündel, Texturen und denselben Shader: Block grid_block (Kopf, dann je Punkt
+//       Ort und Farbe, bei einer Grid-Animation je Schlüssel), Zeile grid_row; ein Platz ist ein Feld des Gitters. Erkennung:
+//       Texel 0.w = GRID_MARK. Albtraum-Essenz (噩梦精华.gfx: je Monster ~50 Kopien einer Unter-GFX mit 5 Gittern zu 25 Feldern)
+//       kostete auf dem Prozessor 0,4 ms je Monster und Bild.
 // Prozessor je Bild: eine Zeile je Emitter statt je Partikel - unabhängig von der Pool-Größe.
 
 use godot::classes::image::Format as ImgFormat;
@@ -27,6 +31,7 @@ pub const EMIT_ROW: usize = 8; // Texel je Emitter
 pub const P_HEAD: usize = 19; // Kopf eines Programm-Blocks (17: Affectors, Proben und Abstand der BindEle-Tabelle)
 pub const P_CTRL: usize = 10; // je CtrlMethod / Affector
 pub const P_ORBIT: usize = 4; // je Bahn
+pub const GRID_MARK: f32 = -2.0; // Zeile eines Gitters (Texel 0.w; Partikel: Versatz der Lage-Geschichte oder -1)
 const MIN_INSTANCES: usize = 256;
 
 type T4 = [f32; 4];
@@ -43,6 +48,55 @@ fn ctrl_texels(out: &mut Vec<T4>, c: &CtrlEntry) {
     for s in &c.stages {
         out.push(*s);
     }
+}
+
+// G5: Block eines Gitters: (Spalten, Zeilen, Schalter: 1 UVExchg / 2 Alpha * 0,5 beim Warp / 4 Animation, 0), dann je Punkt
+// (Ort, 0), (Farbe 0..255) - bei einer Animation alle Punkte des ersten Schlüssels, dann des nächsten ...
+pub fn grid_block(g: &Grid) -> Vec<T4> {
+    let animated = crate::grid::key_at(g, 0.0).is_some();
+    let points = if animated { &g.keys } else { &g.points };
+    let mut o: Vec<T4> = Vec::with_capacity(1 + points.len() * 2);
+    let flags = if g.has(EL_UV_EXCHG) { 1.0 } else { 0.0 } + if g.has(EL_WARP) { 2.0 } else { 0.0 } + if animated { 4.0 } else { 0.0 };
+    o.push([f(g.w), f(g.h), flags, 0.0]);
+    for p in points {
+        o.push([p[0], p[1], p[2], 0.0]);
+        o.push([p[3], p[4], p[5], p[6]]);
+    }
+    o
+}
+
+// G5: Zeile eines Gitters: 0 (erster Platz, Versatz des Blocks, Felder, GRID_MARK), 1 (Elementzeit ms, erster Punkt des
+// Schlüssels davor / danach, Alpha der GFX), 2 - 4 Lage in der Welt (samt Keypoint), 5 Farbe des Keypoints 0..255,
+// 6 Bildkoordinaten (u * x + y, v * z + w), 7 (Anteil des Schlüssels danach, 0, 0, 0)
+pub fn grid_row(g: &Grid, st: &crate::grid::GridState, slots: usize, prog_off: i32, gfx_alpha: f32, world: &Transform3D) -> [T4; EMIT_ROW] {
+    let v3 = |v: [f64; 3]| Vector3::new(v[0] as f32, v[1] as f32, v[2] as f32);
+    let xf = *world * Transform3D::new(Basis::from_cols(v3(st.m[0]), v3(st.m[1]), v3(st.m[2])), v3(st.o));
+    let r = xf.basis.rows;
+    let o = xf.origin;
+    let n = g.points.len();
+    let (a, b, t) = crate::grid::key_at(g, st.span).unwrap_or((0, 0, 0.0));
+    [
+        [slots as f32, prog_off as f32, crate::grid::max_quads(g) as f32, GRID_MARK],
+        [st.span, (a * n) as f32, (b * n) as f32, gfx_alpha],
+        [r[0].x, r[0].y, r[0].z, o.x],
+        [r[1].x, r[1].y, r[1].z, o.y],
+        [r[2].x, r[2].y, r[2].z, o.z],
+        st.diffuse.map(|c| c as f32),
+        st.uv,
+        [t, 0.0, 0.0, 0.0],
+    ]
+}
+
+// G5: Kugel um alle Punkte eines Gitters (Mitte, Radius) im Raum der Punkte - Hülle des Bündels und Reichweite der Vorlage
+pub fn grid_sphere(g: &Grid) -> (Vector3, f32) {
+    let points = if crate::grid::key_at(g, 0.0).is_some() { &g.keys } else { &g.points };
+    let (mut lo, mut hi) = (Vector3::splat(f32::MAX), Vector3::splat(f32::MIN));
+    for p in points {
+        let v = Vector3::new(p[0], p[1], p[2]);
+        lo = lo.coord_min(v);
+        hi = hi.coord_max(v);
+    }
+    ((lo + hi) * 0.5, (hi - lo).length() * 0.5)
 }
 
 // G1: Block eines Partikel-Elements (Aufbau muss PARTICLE_SHADER in fw_gfx.gd entsprechen)

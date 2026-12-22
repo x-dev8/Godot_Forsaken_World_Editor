@@ -307,6 +307,7 @@ pub fn element_info(p: &Program, i: usize) -> VarDictionary {
             put(&mut d, "z_off", e.has(EL_NO_ZTEST));
             put(&mut d, "warp", e.has(EL_WARP));
             put(&mut d, "warp_tl", e.has(EL_WARP) && e.gflags & crate::program::GR_SCREEN != 0);
+            put(&mut d, "gpu", crate::grid::on_gpu(e)); // G5: der Effekt-Manager rechnet es im Partikel-Shader
             put(&mut d, "priority", e.priority as i64);
             return d;
         }
