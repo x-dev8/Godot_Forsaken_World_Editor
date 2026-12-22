@@ -78,9 +78,18 @@ an editor plugin that reads the original game data, plus a playable client/serve
 - Trails (ribbons) that follow a path now move like the original too: each new piece of the trail sits on the smooth
   curve and turns with it where the effect asks for it, instead of the straight lines between the path points
   (759 paths in 133 effects, e.g. the glow of a giant's sword).
-- Heat shimmer (warp) on trails and lightning now runs natively too: 283 more effects. A shimmering trail distorts only
-  the piece that is currently shown, like the original; the old node effects covered the whole area the trail had ever
-  crossed and could hide a second trail beneath it.
+- Heat shimmer (warp) on trails now runs natively too, and lightning marked as warp draws natively like the original:
+  283 more effects. A shimmering trail distorts only the piece that is currently shown, like the original; the old node
+  effects covered the whole area the trail had ever crossed and could hide a second trail beneath it.
+- Heat shimmer (warp) now works exactly like the original engine and is much calmer. Particles and flat effects that
+  face the screen distort by a share of their own size on screen; before they used the full strength, up to 20 times too
+  much (e.g. all speed buffs such as the mage's and the werewolf's, the mage's meditation). Flat 3D effects and grids use
+  half strength as in the original. Shimmer no longer gets an extra layer of fog (the grey veil over the waterfalls at
+  night), and it distorts in the correct direction on the mirrored screen. Rings and lightning ignore the warp flag like
+  the original and draw normally.
+- The heat-haze texture `normalmap\气连续03.dds` was not missing after all: it stores only 5 of its 10 mipmap levels,
+  which Godot refuses. Such textures now load (top level plus new mipmaps), so the falling water around the fountain
+  tower next to the werewolf teleporter shimmers correctly and runs natively.
 - Effect parts bound to another part of the same effect now follow it as in the original, e.g. the sparks around a
   casting hand that trail behind a swirling ribbon, or ribbons that follow a particle emitter. They used to stay in a
   clump where the effect started.
