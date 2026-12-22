@@ -155,7 +155,7 @@ const UI_SCALE_MIN = 50 # Prozent; Regler in Schritten von UI_SCALE_STEP
 const UI_SCALE_MAX = 150
 const UI_SCALE_STEP = 5
 const SETTINGS_KEYS = ["music", "sound", "music_vol", "sound_vol", "env_vol", "renderer", "sight", "shadow", "resmon", "vsync",
-	"sunflare", "ui_scale", "equip_compare"]
+	"sunflare", "ui_scale", "equip_compare", "fps_limit"]
 # noch nicht umgesetzte Grafik-Einstellungen im Fenster (ausgegraut)
 const SETTINGS_OFF = ["Slider_Total", "Slider_Bright", "Slider_Texture", "Slider_Tree", "Slider_Grass", "Slider_Cloud",
 	"Slider_Terrain", "Slider_RenderFocus", "Slider_Water", "Slider_Sample", "Combo_Res", "Combo_Full", "Lst_Res",
@@ -382,7 +382,7 @@ const TEXTS = {
 		"basic_attack": "Normaler Angriff", "basic_walk": "Gehen / Laufen", "basic_assist": "Unterstützen",
 		"basic_pickup": "Aufheben", "basic_invite": "Einladen", "basic_leave": "Gruppe verlassen", "basic_trade": "Handeln",
 		"basic_stall": "Verkaufsstand", "basic_interrupt": "Zaubern abbrechen",
-		"skill_level": "Stufe %d", "not_yet": "Noch nicht verfügbar.", "map_not_here": "Das Gebiet %s ist in diesem Client noch nicht umgewandelt (Leiste ECM-GFX-MAP bzw. EXPORT).", "renderer": "Grafik:", "resmon": "Ressourcenmonitor", "ui_scale": "Oberflächengröße", "equipped": "Aktuell angelegt:", "whisper_to": "An %s", "whisper_from": "%s flüstert", "no_team": "Ihr seid in keiner Gruppe.", "no_guild": "Ihr seid in keiner Gilde.", "whisper_who": "An wen? PN mit /Name Text.", "restart_ask": "Die Grafik-Schnittstelle wechselt beim nächsten Start. Jetzt neu starten?", "self": "Ihr", "end_talk": "Gespräch beenden", "talk_to": "Sprecht mit %s", "return_to": "Zurück zu %s",
+		"skill_level": "Stufe %d", "not_yet": "Noch nicht verfügbar.", "map_not_here": "Das Gebiet %s ist in diesem Client noch nicht umgewandelt (Leiste ECM-GFX-MAP bzw. EXPORT).", "renderer": "Grafik:", "resmon": "Ressourcenmonitor", "fps_limit": "FPS-Limit", "off": "Aus", "ui_scale": "Oberflächengröße", "equipped": "Aktuell angelegt:", "whisper_to": "An %s", "whisper_from": "%s flüstert", "no_team": "Ihr seid in keiner Gruppe.", "no_guild": "Ihr seid in keiner Gilde.", "whisper_who": "An wen? PN mit /Name Text.", "restart_ask": "Die Grafik-Schnittstelle wechselt beim nächsten Start. Jetzt neu starten?", "self": "Ihr", "end_talk": "Gespräch beenden", "talk_to": "Sprecht mit %s", "return_to": "Zurück zu %s",
 		"quest_new": "Neue Quest: %s", "quest_done": "Quest erfüllt: %s", "quest_failed": "Quest gescheitert: %s", "abandon_ask": "Wollt Ihr den ausgewählten Quest wirklich aufgeben?",
 		"gain_exp": "Ihr erhaltet %d EXP.", "gain_item": "Ihr erhaltet: %s x%d", "gain_gold": "Goldmünzen erhalten: %s.", "gain_bind": "Seelenmünzen erhalten: %s.",
 		"level_up": "Ihr habt Stufe %d erreicht!", "done_mark": "(erfüllt)", "quests_title": "Quests",
@@ -410,7 +410,7 @@ const TEXTS = {
 		"basic_attack": "Normal attack", "basic_walk": "Walk / Run", "basic_assist": "Assist",
 		"basic_pickup": "Pick up", "basic_invite": "Invite", "basic_leave": "Leave group", "basic_trade": "Trade",
 		"basic_stall": "Stall", "basic_interrupt": "Interrupt casting",
-		"skill_level": "Level %d", "not_yet": "Not available yet.", "map_not_here": "Region %s has not been converted for this client yet (ECM-GFX-MAP or EXPORT dock).", "renderer": "Graphics:", "resmon": "Resource monitor", "ui_scale": "Interface size", "equipped": "Currently equipped:", "whisper_to": "To %s", "whisper_from": "%s whispers", "no_team": "You are not in a party.", "no_guild": "You are not in a guild.", "whisper_who": "To whom? Whisper with /Name text.", "restart_ask": "The graphics API changes on the next start. Restart now?", "self": "You", "end_talk": "End conversation", "talk_to": "Talk to %s", "return_to": "Return to %s",
+		"skill_level": "Level %d", "not_yet": "Not available yet.", "map_not_here": "Region %s has not been converted for this client yet (ECM-GFX-MAP or EXPORT dock).", "renderer": "Graphics:", "resmon": "Resource monitor", "fps_limit": "FPS limit", "off": "Off", "ui_scale": "Interface size", "equipped": "Currently equipped:", "whisper_to": "To %s", "whisper_from": "%s whispers", "no_team": "You are not in a party.", "no_guild": "You are not in a guild.", "whisper_who": "To whom? Whisper with /Name text.", "restart_ask": "The graphics API changes on the next start. Restart now?", "self": "You", "end_talk": "End conversation", "talk_to": "Talk to %s", "return_to": "Return to %s",
 		"quest_new": "New quest: %s", "quest_done": "Quest completed: %s", "quest_failed": "Quest failed: %s", "abandon_ask": "Do you really want to abandon the selected quest?",
 		"gain_exp": "You receive %d EXP.", "gain_item": "You receive: %s x%d", "gain_gold": "Gold Coins received: %s.", "gain_bind": "Soul Coins received: %s.",
 		"level_up": "You have reached level %d!", "done_mark": "(done)", "quests_title": "Quests",
@@ -438,7 +438,7 @@ const TEXTS = {
 		"basic_attack": "Attaque normale", "basic_walk": "Marcher / Courir", "basic_assist": "Assister",
 		"basic_pickup": "Ramasser", "basic_invite": "Inviter", "basic_leave": "Quitter le groupe", "basic_trade": "Échanger",
 		"basic_stall": "Échoppe", "basic_interrupt": "Interrompre le sort",
-		"skill_level": "Niveau %d", "not_yet": "Pas encore disponible.", "map_not_here": "La région %s n'est pas encore convertie pour ce client (panneau ECM-GFX-MAP ou EXPORT).", "renderer": "Graphisme :", "resmon": "Moniteur de ressources", "ui_scale": "Taille de l'interface", "equipped": "Équipement actuel :", "whisper_to": "À %s", "whisper_from": "%s chuchote", "no_team": "Vous n'êtes pas dans un groupe.", "no_guild": "Vous n'êtes pas dans une guilde.", "whisper_who": "À qui ? Chuchotez avec /Nom texte.", "restart_ask": "L'API graphique change au prochain démarrage. Redémarrer maintenant ?", "self": "Vous", "end_talk": "Terminer la conversation",
+		"skill_level": "Niveau %d", "not_yet": "Pas encore disponible.", "map_not_here": "La région %s n'est pas encore convertie pour ce client (panneau ECM-GFX-MAP ou EXPORT).", "renderer": "Graphisme :", "resmon": "Moniteur de ressources", "fps_limit": "Limite FPS", "off": "Non", "ui_scale": "Taille de l'interface", "equipped": "Équipement actuel :", "whisper_to": "À %s", "whisper_from": "%s chuchote", "no_team": "Vous n'êtes pas dans un groupe.", "no_guild": "Vous n'êtes pas dans une guilde.", "whisper_who": "À qui ? Chuchotez avec /Nom texte.", "restart_ask": "L'API graphique change au prochain démarrage. Redémarrer maintenant ?", "self": "Vous", "end_talk": "Terminer la conversation",
 		"talk_to": "Parlez à %s", "return_to": "Retournez voir %s", "quest_new": "Nouvelle quête : %s", "quest_done": "Quête accomplie : %s",
 		"quest_failed": "Quête échouée : %s", "abandon_ask": "Voulez-vous vraiment abandonner la quête sélectionnée ?", "gain_exp": "Vous recevez %d EXP.", "gain_item": "Vous recevez : %s x%d",
 		"gain_gold": "Écus d'or reçus : %s.", "gain_bind": "Écus psy reçus : %s.", "level_up": "Vous avez atteint le niveau %d !", "done_mark": "(accomplie)",
@@ -1794,6 +1794,51 @@ func _setup_settings() -> void:
 				if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
 					c3.button_pressed = not c3.button_pressed)
 
+	_setup_fps_limit(d)
+
+# Regler "FPS-Limit" (Einstellung fps_limit, Stufen Settings.FPS_LIMITS) in der freien Zeile unter V-Sync / Schockeffekt: das
+# Original hat keinen - Beschriftung und Regler wie die Zeile "Wasser" darunter, rechts der Wert
+func _setup_fps_limit(d) -> void:
+	var lab = d.item("Shadow")
+	var sl = d.item("Slider_Shadow")
+	var chk = d.item("Chk_Shake")
+	if not (lab is Control and sl is Range and chk is Control):
+		return
+	var y = chk.position.y + 27.0 # Zeilenabstand des Fensters
+	var l2: Control = lab.duplicate()
+	l2.name = "Lab_FpsLimit"
+	lab.get_parent().add_child(l2)
+	l2.position = Vector2(lab.position.x, y)
+	d._items["Lab_FpsLimit"] = l2
+	d.set_text("Lab_FpsLimit", texts()["fps_limit"])
+	var s2: Range = sl.duplicate(0) # ohne die Verbindungen der Vorlage
+	s2.name = "Slider_FpsLimit"
+	s2.min_value = 0
+	s2.max_value = Settings.FPS_LIMITS.size() - 1
+	s2.step = 1
+	s2.focus_mode = Control.FOCUS_NONE
+	sl.get_parent().add_child(s2)
+	s2.position = Vector2(sl.position.x, y + 4.0)
+	s2.size.x = sl.size.x - 6.0 # Platz für "144" am rechten Rand
+	s2.value_changed.connect(func(_v): _on_settings_command("Slider_FpsLimit"))
+	d._items["Slider_FpsLimit"] = s2
+	var dot = d.item("Shadow_0") # Rasterpunkte wie unter den anderen Reglern
+	if dot is Control:
+		for i in Settings.FPS_LIMITS.size():
+			var p: Control = dot.duplicate()
+			p.name = "FpsLimit_%d" % i
+			dot.get_parent().add_child(p)
+			p.position = Vector2(s2.position.x + 5.0 + (s2.size.x - 13.0) * i / (Settings.FPS_LIMITS.size() - 1), s2.position.y + 9.0)
+	var l3: Control = lab.duplicate()
+	l3.name = "Lab_FpsLimitValue"
+	lab.get_parent().add_child(l3)
+	l3.position = Vector2(s2.position.x + s2.size.x + 4.0, y)
+	d._items["Lab_FpsLimitValue"] = l3
+	_fps_limit_label(0)
+
+func _fps_limit_label(fps: int) -> void:
+	dlg(SETTINGS).set_text("Lab_FpsLimitValue", str(fps) if fps > 0 else texts()["off"])
+
 func settings_open() -> bool:
 	return (dialogs.has(SETTINGS) and dialogs[SETTINGS].visible) or video_settings_open()
 
@@ -1914,6 +1959,7 @@ func close_settings(revert: bool) -> void:
 		shadow_changed.emit(int(_settings_saved.get("shadow", Settings.DEFAULTS["client"]["shadow"])))
 		ResourceMonitor.show_monitor(bool(_settings_saved.get("resmon", false)))
 		Renderer.apply_vsync(bool(_settings_saved.get("vsync", true)))
+		Renderer.apply_fps_limit(int(_settings_saved.get("fps_limit", 0)))
 		LensFlare.enabled = bool(_settings_saved.get("sunflare", true))
 		aui.set_size_factor(int(_settings_saved.get("ui_scale", 100)) / 100.0)
 		equip_compare = bool(_settings_saved.get("equip_compare", true))
@@ -1932,6 +1978,11 @@ func _settings_show(v: Dictionary) -> void:
 		c.select(maxi(0, RENDERERS.find(str(v["renderer"]))))
 	d.check_item("Chk_ResMon", bool(v.get("resmon", false)))
 	d.check_item("Chk_VerticalSync", bool(v.get("vsync", true)))
+	var limit = int(v.get("fps_limit", 0))
+	if not limit in Settings.FPS_LIMITS:
+		limit = 0
+	d.set_level("Slider_FpsLimit", Settings.FPS_LIMITS.find(limit))
+	_fps_limit_label(limit)
 	d.check_item("Chk_Sunflare", bool(v.get("sunflare", true)))
 	var dv = dlg(SETTINGS_VIDEO)
 	if dv != null:
@@ -1957,6 +2008,8 @@ func settings_values() -> Dictionary:
 	v["renderer"] = RENDERERS[clampi(c.selected, 0, RENDERERS.size() - 1)] if c is OptionButton else str(_settings_saved.get("renderer", "vulkan"))
 	v["resmon"] = d.is_checked("Chk_ResMon") if d.item("Chk_ResMon") != null else bool(_settings_saved.get("resmon", false))
 	v["vsync"] = d.is_checked("Chk_VerticalSync") if d.item("Chk_VerticalSync") != null else bool(_settings_saved.get("vsync", true))
+	v["fps_limit"] = Settings.FPS_LIMITS[clampi(d.get_level("Slider_FpsLimit"), 0, Settings.FPS_LIMITS.size() - 1)] \
+		if d.item("Slider_FpsLimit") != null else int(_settings_saved.get("fps_limit", 0))
 	v["sunflare"] = d.is_checked("Chk_Sunflare") if d.item("Chk_Sunflare") != null else bool(_settings_saved.get("sunflare", true))
 	var dv = dlg(SETTINGS_VIDEO)
 	v["equip_compare"] = dv.is_checked("Chk_EquipCompare") if dv != null and dv.item("Chk_EquipCompare") != null \
@@ -1981,6 +2034,10 @@ func _on_settings_command(cmd: String) -> void:
 			ResourceMonitor.show_monitor(settings_values()["resmon"]) # wirkt sofort, gespeichert erst mit Übernehmen
 		"Chk_VerticalSync":
 			Renderer.apply_vsync(settings_values()["vsync"]) # wirkt sofort, gespeichert erst mit Übernehmen
+		"Slider_FpsLimit":
+			var limit = int(settings_values()["fps_limit"])
+			_fps_limit_label(limit)
+			Renderer.apply_fps_limit(limit) # wirkt sofort, gespeichert erst mit Übernehmen
 		"Chk_Sunflare":
 			LensFlare.enabled = settings_values()["sunflare"] # wirkt sofort, gespeichert erst mit Übernehmen
 		"Slider_UiScale":
@@ -1999,6 +2056,7 @@ func _on_settings_command(cmd: String) -> void:
 				shadow_changed.emit(int(v["shadow"]))
 			ResourceMonitor.show_monitor(bool(v.get("resmon", false)))
 			Renderer.apply_vsync(bool(v.get("vsync", true)))
+			Renderer.apply_fps_limit(int(v.get("fps_limit", 0)))
 			LensFlare.enabled = bool(v.get("sunflare", true))
 			aui.set_size_factor(int(v.get("ui_scale", 100)) / 100.0)
 			equip_compare = bool(v.get("equip_compare", true))
@@ -2033,6 +2091,7 @@ func save_settings(close: bool) -> void:
 	_apply_audio(v)
 	ResourceMonitor.show_monitor(bool(v["resmon"]))
 	Renderer.apply_vsync(bool(v["vsync"]))
+	Renderer.apply_fps_limit(int(v["fps_limit"]))
 	LensFlare.enabled = bool(v["sunflare"])
 	aui.set_size_factor(int(v["ui_scale"]) / 100.0)
 	equip_compare = bool(v["equip_compare"])

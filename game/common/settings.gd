@@ -9,6 +9,7 @@ extends RefCounted
 const FILE = "user://settings.cfg"
 const SIGHT_LEVELS = 11 # Stufen des Reglers Sichtweite: 0 - 4 wie das Original, 5 - 10 weiter (world_screen.gd SIGHT)
 const SHADOW_LEVELS = 5 # Stufen des Reglers Schatten: 0 aus, 1 - 4 immer weiter (world_screen.gd SHADOW, Licht-Fahrplan L4)
+const FPS_LIMITS = [60, 120, 144, 0] # Stufen des Reglers FPS-Limit, 0 = Aus (client/renderer.gd apply_fps_limit)
 const DEFAULTS = {
 	"client": {
 		"host": "127.0.0.1",
@@ -28,6 +29,7 @@ const DEFAULTS = {
 		"render_thread": true,
 		"resmon": false, # Ressourcenmonitor oben links: VRAM / RAM / CPU / GPU (client/resource_monitor.gd)
 		"vsync": true, # V-Sync: höchstens so viele Bilder je Sekunde wie der Bildschirm zeigt; aus = so viele wie möglich
+		"fps_limit": 0, # höchstens so viele Bilder je Sekunde (FPS_LIMITS, Regler unter V-Sync): 60 / 120 / 144, 0 = Aus
 		"resmon_detail": false, # Ressourcenmonitor ausführlich (F11): Bildzeiten, Szene, Speicher, Effekte (P7 K)
 		"music": true, # "Spielsounds": Hintergrundmusik an
 		"sound": true, # "Effekte": Klangeffekte und Umgebungsklang an

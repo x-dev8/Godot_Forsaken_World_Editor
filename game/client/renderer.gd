@@ -27,8 +27,11 @@ extends RefCounted
 # Spiel einen Prozess startet (A4). Darum auch beim Neustart mit OpenGL ausdrücklich --render-thread safe. Abschalten:
 # Einstellung render_thread = false (wirkt ab dem nächsten Start) oder einmalig godot --render-thread safe.
 #   apply_vsync(an)                 V-Sync (Einstellung vsync): main.gd beim Start, das Kästchen im Einstellungsfenster sofort
+#   apply_fps_limit(fps)            Obergrenze der Bilder je Sekunde (Einstellung fps_limit, 0 = Aus), ebenso; mit V-Sync gilt
+#                                   die kleinere der beiden Grenzen
 # ====================================================
 
+const Settings = preload("res://game/common/settings.gd")
 const MODES = {"vulkan": ["forward_plus", "vulkan"], "opengl": ["gl_compatibility", "opengl3"]}
 const SWITCHED = "--renderer-switched"
 # Argumente, die nicht in den neuen Start gehören (mit ihrem Wert): Renderer, Render-Thread und die Verbindung zum Editor (Lauf
@@ -40,12 +43,22 @@ const THREAD_KEY = "driver/threads/thread_model.template" # Abschnitt "rendering
 const THREAD_SEPARATE = 2
 
 
+static var _start_max_fps = Engine.max_fps # Regler auf Aus: 0 bzw. was --max-fps vorgibt (Tests)
+
+
 # V-Sync an: höchstens so viele Bilder je Sekunde wie der Bildschirm zeigt (60-Hz-Bildschirm: 60 FPS, ein Bild knapp über
 # 16,7 ms: 30 FPS); aus: so viele wie möglich. Ohne Fenster nichts.
 static func apply_vsync(on: bool) -> void:
 	if DisplayServer.get_name() == "headless":
 		return
 	DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_ENABLED if on else DisplayServer.VSYNC_DISABLED)
+
+# Obergrenze der Bilder je Sekunde, 0 oder ein unbekannter Wert = Aus: hält die Grafikkarte kühl, ohne das Warten auf den
+# Bildschirm (V-Sync). Ohne Fenster nichts: Server und Bots setzen Engine.max_fps selbst (main.gd).
+static func apply_fps_limit(fps: int) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	Engine.max_fps = fps if fps > 0 and fps in Settings.FPS_LIMITS else _start_max_fps
 
 # Fenster beim Start (Einstellungen windowed / resolution, gesetzt im Patcher): Größe "BxH" mittig auf dem Bildschirm, ohne
 # "Im Fenster" Vollbild. Leere bzw. ungültige Größe = so lassen.
