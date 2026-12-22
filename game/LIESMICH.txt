@@ -126,7 +126,7 @@ Aufbau
                           Zeit und Alpha jeder Unter-GFX (Kind-Instanz) zu 120 Zeiten wie der Knoten-Container, 4 GFX bis
                           4 Ebenen tief, ohne Unter-GFX nicht im Paket; DummyEle: jede Kopie an den Partikeln wie die
                           Rechnung des Knoten-Treibers (gfx_dummy_particles.gd), 4 GFX zu 60 Zeiten; Band 110: Klingen-
-                          Spur an einem bewegten Knoten bleibt zurück, Warp-Band bleibt Knoten; S3a: FaceToViewer /
+                          Spur an einem bewegten Knoten bleibt zurück, Warp-Band und Warp-Blitz nativ (S3j); S3a: FaceToViewer /
                           NoChangeDir / FadeByDist wie der Knoten-Kopf, Kamerawackeln nur in seiner Zeit und genau zurück,
                           Klang 170 wie der Knoten-Treiber (Wiederholung, Ort, Ende, Spieler-Vorrat), Loop-Kopie; S3b:
                           Kurve der Kurven-Partikel 125 wie gfx_curve_path.gd für alle Fertigkeits-GFX, Beispiele im
@@ -144,14 +144,14 @@ Aufbau
                           (dazu ein Zielring mit MatchSurface), 7 Partikel-GFX (C2a), 3 Warp-GFX vor einem Schachbrett und
                           2 Ring-GFX (G8a), 7 Band-GFX (110), 6 Gitter-GFX (210), 5 Kurven-Partikel-GFX (125, S3b; eine davon
                           Knoten gegen Manager: CPU_UNSTABLE), 9 Blitz-GFX (150 / 152, S3c; ohne Ausschlag, 152 um 0,37 ms
-                          versetzt) je 6 Zeitpunkte, Rauschen mit Amplitude 0, dazu Effekt-Manager (Partikel dort
-                          auf der GPU, G3: Grenze GPU_MAX_MEAN gegen den Abspieler auf dem Prozessor); 4 Container-GFX
+                          versetzt), 5 GFX mit Warp an Bändern / Blitzen vor dem Schachbrett (S3j) je 6 Zeitpunkte,
+                          Rauschen mit Amplitude 0, dazu Effekt-Manager (Partikel dort auf der GPU, G3: Grenze GPU_MAX_MEAN gegen den Abspieler auf dem Prozessor); 4 Container-GFX
                           (200) und 3 DummyEle-GFX nur über den Manager gegen die Knoten-GFX (Unter-GFX als Kind-Instanzen)
                           = Abspieler; 7 BindEle-GFX (S3b, nativ wie das Original) nur Abspieler gegen Manager, die Knoten
                           ohne BindEle zur Auskunft; 7 Modell-GFX (160, S3d) über den Manager gegen die Knoten; 7 + 4
                           Pixel-Shader-GFX (S3f) und 2 Pfad-GFX (S3g) über den Manager gegen die Knoten; 5 GFX mit
-                          Decals / Partikel-Emittern / Bändern auf Pfaden und das Band Nr. 25 (S3g, wie das Original) nur
-                          Abspieler gegen Manager, die Knoten (gerader Versatz) zur Auskunft; --bench: 300 Kopien (gebündelt gezeichnet = 300 Abspieler, C3)
+                          Decals / Partikel-Emittern / Bändern auf Pfaden, das Band Nr. 25 (S3g) und das Warp-Band Nr. 53
+                          (S3j) wie das Original nur Abspieler gegen Manager, die Knoten zur Auskunft; --bench: 300 Kopien (gebündelt gezeichnet = 300 Abspieler, C3)
                           (Knoten, Abspieler, Manager), Bildzeit und Anlegen; in run_all
                           als "nativbild" (nur mit Fenster: --full oder --variant=)
   tests/fx_bench.gd       Effekt-Prüfstand (Performance-Fahrplan-2 P8, kein Teil von run_all): Magier Stufe 80 bei den Wildschweinen

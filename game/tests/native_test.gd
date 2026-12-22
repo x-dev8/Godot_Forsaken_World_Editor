@@ -41,7 +41,7 @@ extends SceneTree
 # DummyEle: für vier GFX stimmen Sichtbarkeit, Lage, Zeit und Alpha jeder Kopie (Kind-Instanz je Pool-Platz) zu 60 Zeiten mit
 # der Rechnung des Knoten-Treibers (gfx_dummy_particles.gd, Partikel aus gfx_particle_eval.gd) überein.
 # Bänder 110: eine Klingen-Spur (Bind 0) an einem bewegten Knoten bleibt über SegLife in der Welt zurück, an einem stehenden
-# nicht; Warp-Bänder bleiben Knoten (Grund im Übersetzer). S3g: Bänder auf Pfaden wie das Original - der neueste Querschnitt
+# nicht; Warp-Bänder und Warp-Blitze nativ (S3j). S3g: Bänder auf Pfaden wie das Original - der neueste Querschnitt
 # liegt dort und zeigt dorthin, wo die Keypoint-Rechnung der Knoten (gfx_keypoint_eval.gd) ihn hinsetzt.
 # G3 (Partikel im Shader): das Lagerfeuer 20 Mal über den Manager - ein GPU-Bündel je Partikel-Material, Plätze = Summe der
 # Pools der aktiven Emitter, jedes Programm einmal in der Programm-Textur; mit gpu_particles aus wieder auf dem Prozessor.
@@ -84,6 +84,7 @@ const DUMMY_GFX = ["怪物/怪物身上效果/npc牧琳风舞蝴蝶.gfx", "怪�
 	"人物/技能/牧师/冰封世界吟唱手上效果.gfx", "怪物/通用/睡觉z.gfx"]
 const DummyDriver = preload("res://addons/PWE-Manager/GFX/gfx_dummy_particles.gd")
 const RIBBON_GFX = "怪物/怪物身上效果/npc威尼斯卫兵刀光1.gfx" # Band 110: Klingen-Spur (Bind 0, SegLife 500, ohne eigene Bewegung)
+const WARP_LTN_GFX = "人物/飞行/狼人_败坏之攫_锁链.gfx" # 2 Warp-Blitze 150 (S3j)
 # S3a: FaceToViewer + Klang, NoChangeDir + Klang, FadeByDist (0 .. 250 m), ShakeCam (Rauschen, 0 - 0,2 s) + Klang
 const FACE_GFX = "人物/击中/巨人_重击.gfx"
 const NODIR_GFX = "人物/击中/圣光护甲击中.gfx"
@@ -1497,7 +1498,7 @@ func _check_dummies() -> void:
 	m.release()
 	m.free()
 
-# Bänder 110: Spur an einem bewegten Knoten (Lage-Geschichte), Warp-Band bleibt Knoten
+# Bänder 110: Spur an einem bewegten Knoten (Lage-Geschichte), Warp-Band und Warp-Blitz nativ (S3j)
 func _check_ribbons() -> void:
 	var c = FwGfx.compile_path(RIBBON_GFX)
 	var text = "\n".join(Parser._decoder().read_lines(Sources.gfx_file(RIBBON_GFX)))
@@ -1535,9 +1536,25 @@ func _check_ribbons() -> void:
 	m.free()
 	moving.free()
 	still.free()
-	_check("Band %s: vorbereitet %s, bewegt (2 m in 0,4 s) %d Ecken von %.2f bis %.2f m zur GFX, stehend %d Ecken %.2f bis %.2f m; Warp-Band: %s" % [
-		RIBBON_GFX, prepared, pm.size(), sm[0], sm[1], ps.size(), ss[0], ss[1], " | ".join(warp["problems"])],
-		prepared and pm.size() > 0 and ps.size() > 0 and sm[0] < ss[0] - 1.5 and " ".join(warp["problems"]).contains("Warp am Band"))
+	# S3j: Warp an Bändern und Blitzen nativ (Element mit warp, Zeichenrang zuerst)
+	var warp_info = func(c2: Dictionary) -> Array:
+		var out = [false, 0]
+		if c2["ok"]:
+			var pl: Node3D = FwGfx.spawn(c2["data"])
+			for i in pl.element_count():
+				var info: Dictionary = pl.element_info(i)
+				if bool(info.get("warp", false)):
+					out = [true, int(info.get("priority", 0))]
+			pl.free()
+		return out
+	var wb = warp_info.call(warp)
+	var lt = FwGfx.compile_path(WARP_LTN_GFX)
+	var wl = warp_info.call(lt)
+	_check("Band %s: vorbereitet %s, bewegt (2 m in 0,4 s) %d Ecken von %.2f bis %.2f m zur GFX, stehend %d Ecken %.2f bis %.2f m; Warp-Band nativ %s %s (Element mit warp %s, Rang %d), Warp-Blitz %s nativ %s (warp %s, Rang %d)" % [
+		RIBBON_GFX, prepared, pm.size(), sm[0], sm[1], ps.size(), ss[0], ss[1], warp["ok"], str(warp["problems"]), wb[0], wb[1],
+		WARP_LTN_GFX, lt["ok"], wl[0], wl[1]],
+		prepared and pm.size() > 0 and ps.size() > 0 and sm[0] < ss[0] - 1.5 and warp["ok"] and wb[0] and wb[1] == -128
+		and lt["ok"] and wl[0] and wl[1] == -128)
 
 # Texte der GFX samt aller Unter-GFX (Container, Dummies) über alle Ebenen: {Pfad klein: Text}
 func _texts_with_subs(paths: Array) -> Dictionary:

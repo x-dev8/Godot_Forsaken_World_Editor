@@ -18,12 +18,12 @@ extends SceneTree
 # --bench: BENCH_COUNT Kopien einer GFX - Anlegen (Szene instanzieren / Kompilat laden) und Bildzeit ohne V-Sync (Wanduhr,
 # Zeichnen CPU / GPU) für Knoten (Kopf schiebt die Zeit je Bild wie bei Fertigkeits-GFX), nativ (FwGfxPlayer je Kopie) und
 # über den Effekt-Manager (Instanzen ohne Knoten).
-# Warp (G8a): WARP_GFX vor einem Schachbrett, verglichen wird je Bild |Bild - Hintergrund allein|.
+# Warp (G8a, an Bändern und Blitzen S3j): WARP_GFX vor einem Schachbrett, verglichen wird je Bild |Bild - Hintergrund allein|.
 # Container 200 und DummyEle (CONTAINER_LIST): Knoten-GFX wie der Importer gegen den Manager mit allen Unter-GFX im Paket
 # (Grenzen wie Knoten <-> Abspieler); die Kamera umfasst die Kind-Instanzen mit der gelernten Reichweite ihrer Vorlagen.
 # BindEle (BIND_LIST, S3b): Abspieler gegen Manager; die Knoten ohne BindEle nur zur Auskunft.
-# Pfade an Decals / Partikel-Emittern / Bändern (PATH_EL_LIST, PATH_IN_GFX_LIST, S3g): wie das Original - Abspieler gegen
-# Manager, die Knoten nur zur Auskunft.
+# Pfade an Decals / Partikel-Emittern / Bändern (PATH_EL_LIST, NODES_INFO, S3g) und das Warp-Band über einem Band (NODES_INFO,
+# S3j): wie das Original - Abspieler gegen Manager, die Knoten nur zur Auskunft.
 # Ende: "NATIV-BILDVERGLEICH OK" (Exit 0) oder "NATIV-BILDVERGLEICH FEHLER".
 # ====================================================
 
@@ -64,7 +64,7 @@ const GFX_LIST = [
 	"场景/光束/塔光.gfx", # Turmlicht der Städte
 	"场景/烟雾/烟.gfx", # Rauch: Ring + Partikel mit Warp
 	# Bänder 110
-	"人物/武器效果/怪物_人类女战士巨剑怪物_03_光.gfx", # Pfad 110 (wie das Original: PATH_IN_GFX_LIST), Farbe 105, Kacheln, Bind 1
+	"人物/武器效果/怪物_人类女战士巨剑怪物_03_光.gfx", # Pfad 110 (wie das Original: NODES_INFO), Farbe 105, Kacheln, Bind 1
 	"人物/技能/诗人/诗人_水纹回旋曲_五线谱轨迹子效果.gfx", # Bahnen 102 / 103, Drehung 101, Farbstufen 108, Tausch
 	"人物/技能/诗人/神族水之乐章地面风子效果.gfx", # Bildfolge, Kacheln, Tausch, Drehung 101, 108
 	"人物/技能/诗人/诗人_光痕幻想曲地面子效果2.gfx", # Bahn 102, Tausch (111-Bänder mit Bewegung haben Breite 0)
@@ -94,6 +94,12 @@ const GFX_LIST = [
 	"人物/技能/战士/战士_乱舞武器gfx.gfx", # 8 x 150 gerade in der Keypoint-Lage, Bildfolge / Kacheln
 	"人物/武器效果/重甲战士_拦截刀光.gfx", # 152 nachwachsend, Kacheln, U spiegeln, Bildfolge, Schweif
 	"人物/技能/血袭者/聚影斩_闪电.gfx", # 4 x 152 nachwachsend mit ResetLoopEnd
+	# Warp an Bändern und Blitzen (S3j) vor dem Schachbrett (WARP_GFX)
+	"人物/技能/法师/冥想_手效果.gfx", # Warp-Band 110 neben einem Band, Warp-Partikel
+	"人物/技能/狼人/暗伤轨迹.gfx", # Warp-Band über einem Band (NODES_INFO)
+	"怪物/技能/技能攻击3_抓痕.gfx", # Warp-Blitz 152 gebogen
+	"人物/飞行/狼人_败坏之攫_锁链.gfx", # 2 Warp-Blitze 150
+	"怪物/怪物身上效果/思想家亚希_身上效果.gfx", # Warp-Blitz 150 zwischen 6 Blitzen
 ]
 # Prozessor-Weg (Abspieler) nicht vergleichbar: 3D-Streifen entlang der Flugrichtung (Facing) mit Tempo 0 - die Richtung kommt aus
 # einem winzigen Ortsunterschied in 20 ms und kippt mit Rundungsunterschieden zwischen Prozessor und Grafikkarte. Hier vergleicht
@@ -104,7 +110,12 @@ const CPU_UNSTABLE = ["怪物/技能/毁灭战神_技能攻击4_刀光02.gfx"]
 const LTN_END_POS = ["怪物/怪物身上效果/宠物_漂浮鬼身体连接闪电.gfx"]
 # Waffen-Spuren ohne eigene Bewegung (z.B. 狼人刺客_轨迹) zeigen erst mit bewegter Waffe etwas (Lage-Geschichte) - hier nicht
 const WARP_GFX = ["场景/神魔场景特效/苏科莱斯海港路灯.gfx", "场景/火/篝火.gfx", "场景/烟雾/烟.gfx",
-	"怪物/怪物身上效果/黑灵翅膀流光.gfx", "人物/击中/神版断罪者_贪婪折磨_击中花子效果.gfx"]
+	"怪物/怪物身上效果/黑灵翅膀流光.gfx", "人物/击中/神版断罪者_贪婪折磨_击中花子效果.gfx",
+	"人物/技能/法师/冥想_手效果.gfx", "人物/技能/狼人/暗伤轨迹.gfx", "怪物/技能/技能攻击3_抓痕.gfx", "人物/飞行/狼人_败坏之攫_锁链.gfx",
+	"怪物/怪物身上效果/思想家亚希_身上效果.gfx"]
+# (Überlappen sich zwei Warp-Flächen mit demselben Material, zeichnet der Manager sie gebündelt in anderer Reihenfolge als Abspieler
+# und Knoten (Tiefe) - oben liegt dann ein anderes verschobenes Bild, z.B. 普通_巨人男守护巨锤00_00_标志 / 极限狙击瞄准; daher
+# hier Warp-GFX ohne solche Überlappung.)
 # Container 200: Unter-GFX als Kind-Instanzen - nur über den Manager (der Abspieler zeigt keine Container), Nummern nach GFX_LIST
 const CONTAINER_LIST = [
 	"人物/通用/精灵双人舞光束组_血魔.gfx", # Tanz-Lichtstrahlen: Container mit Keypoint-Bewegung, Ringe, Partikel
@@ -181,8 +192,11 @@ const PATH_EL_LIST = [
 	"程序联入/指向标子效果.gfx", # Decals 102 mit Bahn 102 vor dem Pfad, Partikel
 	"怪物/击中/噩梦击中子.gfx", # Decals 100 und Bänder auf Pfaden, Partikel
 ]
-# Einträge der GFX_LIST mit Bändern auf Pfaden (S3g, wie das Original): Abspieler gegen Manager, die Knoten nur zur Auskunft
-const PATH_IN_GFX_LIST = [25]
+# Einträge der GFX_LIST, die mit Absicht anders laufen als die Knoten (wie das Original): Abspieler gegen Manager, die Knoten
+# nur zur Auskunft - Band auf einem Pfad (S3g); Warp-Band (S3j) nur im gezeigten Stück, die Knoten zeichnen das ganze Netz
+# deckend und überdecken dort das andere Band
+const NODES_INFO = {25: "Pfad wie das Original, die Knoten mit geradem Versatz",
+	53: "Warp nur im gezeigten Stück wie das Original, die Knoten decken das ganze Netz"}
 const ORBIT_102 = "CtrlType: 102\nStartTime: 0.000000\nEndTime: -1.000000\nPos: 0.000000, 0.000000, 0.000000\nAxis: 0.000000, 1.000000, 0.000000\nVel: 4.000000\nAcc: 0.000000\n"
 # (Der Lykan-Schatten 暗伤模型4.gfx - 高光, Auflösen, streamlight - hat 7 halbdurchsichtige Kopien desselben Modells an einem Ort:
 # ihre Mischreihenfolge ist bei gleicher Tiefe in beiden Wegen beliebig; native_test.gd vergleicht dort die Werte je Modell.)
@@ -245,8 +259,8 @@ func _run() -> void:
 	for i in GFX_LIST.size():
 		if only >= 0 and i != only:
 			continue
-		if i in PATH_IN_GFX_LIST:
-			await _compare(i, GFX_LIST[i], true, "Pfad wie das Original, die Knoten mit geradem Versatz")
+		if NODES_INFO.has(i):
+			await _compare(i, GFX_LIST[i], true, NODES_INFO[i])
 		else:
 			await _compare(i, GFX_LIST[i])
 	for j in CONTAINER_LIST.size():
@@ -446,9 +460,9 @@ func _compare(idx: int, path: String, bound := false, why := "BindEle wie das Or
 			mgr.set_alpha(h, 1.0)
 			mgr.advance(0.0)
 			var m_img = await _shot()
-			m_shot = m_img
 			if bg != null:
 				m_img = _changed(m_img, bg)
+			m_shot = m_img # wie Knoten und Abspieler: mit Schachbrett nur die Änderung
 			mgr.set_alpha(h, 0.0)
 			mgr.advance(0.0)
 			native.visible = true
