@@ -23,6 +23,10 @@ func _element_id() -> String:
 func _node_name() -> String:
 	return "GridDecal2D_GFX"
 
+# A3DGridDecalEx 2D: Bildschirm-Warp (A3DTLWARPVERTEX) (create_id_140.gd _warp_mode)
+func _warp_mode() -> int:
+	return WARP_SCREEN
+
 
 func _gen_placement(declared: Dictionary) -> String:
 	var c = "\t// --- Fill_Verts_2D: Mitte auf dem Bildschirm (Godot: Near = 1, Far = CLIP_SPACE_FAR) ---\n"

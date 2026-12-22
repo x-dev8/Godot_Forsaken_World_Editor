@@ -871,14 +871,34 @@ static func srgb_alpha(a: float, add: bool) -> float:
 	return pow(a, srgb_alpha_add if add else srgb_alpha_mix) if forward_plus() else a
 
 # Warp (Hitzeflimmern, B10) wie das Original (CECFullGlowRender::DoWarps mit dem spacewarp-Pixelshader der Spieldaten): die
-# Textur des Elements ist eine Verschiebungs-Karte - (rot, grün) * 2 - 1, x gespiegelt, mal Alpha des Elements bzw. Partikels
-# (A3DWARPVERTEX u3 / v3) mal Alpha der Textur verschieben die Bildkoordinaten; unter 5 % Textur-Alpha nichts (texkill); gezeigt
-# wird nur das verschobene Bild, deckend, nie die Farbe der Textur (sonst der rosa Feuerball). Das Original verzerrt das fertige
-# Bild samt aller GFX; Godots Bildschirm-Textur enthält nur das Undurchsichtige - deshalb zeichnen Warp-Elemente zuerst
-# (WARP_PRIORITY) und die übrigen GFX darüber, sonst deckte der Warp sie mit dem bloßen Hintergrund zu (das Lagerfeuer).
+# Textur des Elements ist eine Verschiebungs-Karte - (rot, grün) * 2 - 1 mal Stärke (A3DWARPVERTEX u3 / v3) mal Alpha der
+# Textur verschieben die Bildkoordinaten; unter 5 % Textur-Alpha nichts (texkill); gezeigt wird nur das verschobene Bild,
+# deckend, ohne Nebel (DoWarps: SetFogEnable(false) - das Bild dahinter ist schon im Nebel; sonst lag ein zweiter Nebel-
+# Schleier auf jedem Warp, z.B. den Wasserfällen am Werwolf-Teleporter), nie die Farbe der Textur (sonst der rosa Feuerball).
+# x: das Original rechnet -(rot * 2 - 1); unsere Welt ist gespiegelt gezeichnet (Angelica-Koordinaten, der Client klappt das
+# fertige Bild zurück: game/client/mirror_view.gd) - mit +(rot * 2 - 1) ist der Warp nach dem Zurückklappen seitenrichtig.
+# Stärke wie A3D*::DrawToBuffer (Warp-Fahrplan, 2026-12-22):
+#   3D (A3DWARPVERTEX): Alpha des Elements bzw. Partikels (GetCurAlpha * Partikel-Alpha); 3D-Decals 100 / 102 und 3D-Gitter 210
+#       mal 0,5 (A3DDecalEx / A3DGridDecalEx), Partikel mit 3DParticle 1 und Bänder 110 nicht
+#   Bildschirm (A3DTLWARPVERTEX, m_bTLVert: Decal 101, Gitter 211, Partikel ohne 3DParticle): halbe Größe auf dem Bild als
+#       Anteil der Bildbreite / -höhe mal Alpha mal fInvAlpha = 1 - (Größe / Bild)², je Achse höchstens 0,5; unter fInvAlpha 0,1
+#       gar nicht (das Bild füllende Flächen) - ein kleines Partikel verzerrt also nur um einen Teil seiner eigenen Größe
+#       (vorher Alpha wie 3D: bis zu 20-mal zu stark, z.B. Treibwind / alle Tempo-Buffs, Magische Meditation)
+#   Ringe 140, Blitze 150 / 152 und alle übrigen Arten kennen im Original keinen Warp (kein DrawToBuffer): normal gezeichnet.
+# Das Original verzerrt das fertige Bild samt aller GFX; Godots Bildschirm-Textur enthält nur das Undurchsichtige - deshalb
+# zeichnen Warp-Elemente zuerst (WARP_PRIORITY) und die übrigen GFX darüber, sonst deckte der Warp sie mit dem bloßen
+# Hintergrund zu (das Lagerfeuer).
 const WARP_PRIORITY = Material.RENDER_PRIORITY_MIN
 const SHARED_META = "shader_pool_shared" # an einer PackedScene: share_scene ist durch
-const WARP_UNIFORM = "uniform sampler2D screen_texture : hint_screen_texture, filter_linear_mipmap;\n"
+# GLSL-Hilfe des Bildschirm-Warps (in WARP_UNIFORM): hs = halbe Größe auf dem Bild (Anteil von Breite, Höhe), a = Alpha ->
+# Stärke je Achse wie A3DParticleSystemEx / A3DDecalEx::DrawToBuffer(A3DTLWARPVERTEX), (-1, -1) = nicht zeichnen
+const WARP_TL_FUNC = """vec2 warp_tl(vec2 hs, float a) {
+	float inv = clamp(min(1.0 - 4.0 * hs.x * hs.x, 1.0 - 4.0 * hs.y * hs.y), 0.0, 1.0);
+	return inv < 0.1 ? vec2(-1.0) : clamp(hs * a * inv, 0.0, 0.5);
+}
+"""
+
+const WARP_UNIFORM = "uniform sampler2D screen_texture : hint_screen_texture, filter_linear_mipmap;\n" + WARP_TL_FUNC
 
 # Zeichenreihenfolge der Elemente (B10) wie A3DGFXRenderSlotMan::Render: die Render-Slots laufen in der Reihenfolge ihrer
 # Anmeldung (fortlaufender Schlüssel m_dwCurIndex, beim Laden einer GFX = Reihenfolge der Elemente in der Datei), die Ebenen
@@ -930,14 +950,35 @@ static func trail_code() -> String:
 	c += "}\n\n"
 	return c
 
-# Fragment-Zeilen des Warps: tex = Texturfarbe (vec4), alpha = Ausdruck für das Alpha des Elements / Partikels
-static func warp_fragment(tex: String, alpha: String, indent: String = "\t") -> String:
+# Fragment-Zeilen des Warps: tex = Texturfarbe (vec4), alpha = Ausdruck für das Alpha des Elements / Partikels;
+# tl = "" für den 3D-Warp (Stärke Alpha * factor), sonst ein vec2-Ausdruck, der über die Fläche von 0 nach 1 läuft (x entlang
+# der Breite, y entlang der Höhe): Bildschirm-Warp, die Größe auf dem Bild kommt aus seiner Änderung je Bildpunkt
+static func warp_fragment(tex: String, alpha: String, indent: String = "\t", tl: String = "", factor: float = 1.0) -> String:
+	if tl == "":
+		return warp_fragment_k(tex, "vec2(clamp(%s, 0.0, 1.0)%s)" % [alpha, "" if is_equal_approx(factor, 1.0) else " * %s" % _glsl_f(factor)], indent)
+	var s = indent + "// Bildschirm-Warp: halbe Größe auf dem Bild aus der Änderung der Flächen-Koordinate je Bildpunkt\n"
+	s += indent + "vec2 warp_g = vec2(length(vec2(dFdx(%s.x), dFdy(%s.x))), length(vec2(dFdx(%s.y), dFdy(%s.y))));\n" % [tl, tl, tl, tl]
+	s += indent + "vec2 warp_k = warp_tl(0.5 / max(warp_g * VIEWPORT_SIZE, vec2(0.000001)), clamp(%s, 0.0, 1.0));\n" % alpha
+	return s + warp_fragment_k(tex, "warp_k", indent)
+
+# dasselbe mit fertiger Stärke k (vec2; x < 0 = nicht zeichnen, warp_tl)
+static func warp_fragment_k(tex: String, k: String, indent: String = "\t") -> String:
 	var s = indent + "// --- WARP wie das Original: Textur = Verschiebung, gezeigt nur das verschobene Bild ---\n"
-	s += indent + "if (%s.a < 0.05) {\n%s\tdiscard;\n%s}\n" % [tex, indent, indent]
-	s += indent + "vec2 warp_off = vec2(1.0 - 2.0 * %s.r, %s.g * 2.0 - 1.0) * clamp(%s, 0.0, 1.0) * %s.a;\n" % [tex, tex, alpha, tex]
+	s += indent + "if (%s.a < 0.05 || %s.x < 0.0) {\n%s\tdiscard;\n%s}\n" % [tex, k, indent, indent]
+	s += indent + "vec2 warp_off = vec2(%s.r * 2.0 - 1.0, %s.g * 2.0 - 1.0) * %s * %s.a;\n" % [tex, tex, k, tex]
 	s += indent + "ALBEDO = textureLod(screen_texture, SCREEN_UV + warp_off, 0.0).rgb;\n" # ohne Mip-Wahl: keine Ränder am discard
 	s += indent + "ALPHA = 1.0;\n"
+	s += indent + "FOG = vec4(0.0); // ohne Nebel (das Bild dahinter ist schon im Nebel)\n"
 	return s
+
+# Stärke des Bildschirm-Warps im Vertex-Shader (Partikel): half = halbe Breite / Höhe in m (vec2), depth = Abstand vor der
+# Kamera (float, > 0), alpha -> vec2-Ausdruck (PROJECTION_MATRIX: Anteil der Bildgröße = m * P / 2 / Tiefe)
+static func warp_tl_vertex(half: String, depth: String, alpha: String) -> String:
+	return "warp_tl(%s * vec2(abs(PROJECTION_MATRIX[0][0]), abs(PROJECTION_MATRIX[1][1])) * 0.5 / max(%s, 0.0001), clamp(%s, 0.0, 1.0))" % [half, depth, alpha]
+
+static func _glsl_f(v: float) -> String:
+	var t = str(v)
+	return t if "." in t else t + ".0"
 
 # Alpha der ganzen GFX an einem Node: GFX_Alpha, sonst transparency (StandardMaterial / ältere Shader)
 static func set_gfx_alpha(g: GeometryInstance3D, a: float) -> void:

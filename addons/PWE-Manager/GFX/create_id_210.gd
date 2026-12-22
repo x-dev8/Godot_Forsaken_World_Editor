@@ -37,6 +37,10 @@ func _element_id() -> String:
 func _node_name() -> String:
 	return "GridDecal_GFX"
 
+# A3DGridDecalEx 3D: Warp mit Alpha * 0,5 (create_id_140.gd _warp_mode)
+func _warp_mode() -> int:
+	return WARP_3D
+
 func _skip_main_param(key: String) -> bool:
 	return key in STRUCTURE_PARAMS or key.begins_with("GridVector") or key.begins_with("dwColor")
 

@@ -177,11 +177,20 @@ func build_element_node(parent_node: Node, max_group_time: float) -> MeshInstanc
 	mat.render_priority = preload("gfx_parser.gd").element_priority(parent_node, parsed_data) # Reihenfolge in der Datei, nicht Priority
 	preload("gfx_parser.gd").apply_src_blend(mat, parsed_data) # SrcBlend ONE: Farbe ohne Alpha
 	preload("gfx_parser.gd").apply_dissolve(mat, parsed_data) # Pixel-Shader der .sdr (Auflösen, Fließen ...)
-	if _as_bool(parsed_data.get("Warp", "0")): # Warp zuerst, die übrigen GFX darüber (gfx_parser.gd warp_fragment)
+	if _warp_mode() != WARP_NONE and _as_bool(parsed_data.get("Warp", "0")): # Warp zuerst, die übrigen GFX darüber
 		mat.render_priority = preload("gfx_parser.gd").WARP_PRIORITY
 	mesh_instance.material_override = mat
 	return mesh_instance
 
+
+# Warp der Art wie das Original (gfx_parser.gd warp_fragment): A3DGFXRing hat kein DrawToBuffer (Warp ohne Wirkung), die
+# Gitter überschreiben das (create_id_210.gd: 3D, create_id_211.gd: Bildschirm)
+const WARP_NONE = 0
+const WARP_3D = 1
+const WARP_SCREEN = 2
+
+func _warp_mode() -> int:
+	return WARP_NONE
 
 func _build_shader_code(parent_node: Node, parsed_data: Dictionary, param_types: Dictionary, max_group_time: float, uniform_assignments: Dictionary) -> String:
 	var declared = {}
@@ -196,8 +205,9 @@ func _build_shader_code(parent_node: Node, parsed_data: Dictionary, param_types:
 	elif dest_blend_val == "6":
 		render_blend_mode = "blend_mix"
 
-	# Jedes Element hat eine "Warp:"-Zeile -> nur ein AKTIVER Warp erzwingt blend_mix
-	var has_warp = _as_bool(parsed_data.get("Warp", "0"))
+	# Warp je Art (_warp_mode, gfx_parser.gd warp_fragment): der Ring kennt im Original keinen - ein Ring mit "Warp: 1" zeichnet
+	# normal mit seiner Textur; die Gitter 210 / 211 (erben diesen Aufbau) verzerren
+	var has_warp = _warp_mode() != WARP_NONE and _as_bool(parsed_data.get("Warp", "0"))
 	if has_warp:
 		render_blend_mode = "blend_mix"
 	# ZEnable des Elements und 2DRender der GFX
@@ -398,7 +408,10 @@ func _build_shader_code(parent_node: Node, parsed_data: Dictionary, param_types:
 	shader_code += "\t}\n\n"
 	shader_code += "\tvec4 tex_color = texture(TexFile, UV);\n"
 	if has_warp:
-		shader_code += preload("gfx_parser.gd").warp_fragment("tex_color", "v_color.a")
+		if _warp_mode() == WARP_SCREEN: # Bildschirm-Warp, Größe aus der Gitter-Koordinate UV (0 -> 1 über das Gitter)
+			shader_code += preload("gfx_parser.gd").warp_fragment("tex_color", "v_color.a", "\t", "UV")
+		else: # 3D: A3DGridDecalEx::DrawToBuffer Alpha * 0,5
+			shader_code += preload("gfx_parser.gd").warp_fragment("tex_color", "v_color.a", "\t", "", 0.5)
 	else:
 		shader_code += "\ttex_color *= v_color;\n"
 		shader_code += "\tALBEDO = tex_color.rgb;\n"

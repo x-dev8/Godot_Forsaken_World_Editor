@@ -215,8 +215,10 @@ func _create_sprite_with_shader(parent_node: Node3D, root_node: Node, undo_redo,
 		has_warp = true
 		warp_active = _as_bool(parsed_data["MainParameters"]["Warp"])
 		
-	# Jedes Element hat eine "Warp:"-Zeile -> nur ein AKTIVER Warp (Warp: 1) erzwingt blend_mix.
-	# has_warp (Schlüssel vorhanden) bleibt für den Shader-Zweig, damit Warp im Inspektor umschaltbar bleibt.
+	# Jedes Element hat eine "Warp:"-Zeile -> nur ein AKTIVER Warp (Warp: 1) erzwingt blend_mix und den Warp-Zweig im Shader
+	# (früher bei jeder Warp-Zeile, umschaltbar im Inspektor: der Warp zeichnet ohne Nebel (FOG), das hätte den Nebel aller
+	# übrigen Decals mit abgeschaltet - und jede las die Bildschirm-Textur)
+	has_warp = warp_active
 	if warp_active:
 		# WICHTIG GEGEN DAS HELLE LEUCHTEN: Warp MUSS blend_mix sein!
 		# Auf blend_add würde der Bildschirm auf den Bildschirm addiert werden = extremes Leuchten.
@@ -1501,7 +1503,7 @@ func _create_sprite_with_shader(parent_node: Node3D, root_node: Node, undo_redo,
 	# ====================================================
 	if has_warp:
 		shader_code += "\tif (Warp) {\n"
-		shader_code += preload("gfx_parser.gd").warp_fragment("tex_color", "v_base_color.a", "\t\t")
+		shader_code += preload("gfx_parser.gd").warp_fragment("tex_color", "v_base_color.a", "\t\t", "", 0.5) # 3D: A3DDecalEx::DrawToBuffer * 0,5
 		shader_code += "\t} else {\n"
 		shader_code += "\t\t// Warp ist aus -> Sprite GANZ NORMAL zeichnen\n"
 		shader_code += "\t\ttex_color *= v_base_color;\n"

@@ -8,7 +8,7 @@ extends RefCounted
 # create_id_100.gd / create_id_101.gd bauen ihren Shader-Text weiter wie bisher und merken sich dabei die Entscheidungen,
 # die sie aus den Daten treffen (info: welche CtrlMethods in welcher Reihenfolge, Keypoint-Zeiten, BindEle, welche
 # Parameter vorhanden sind). build() schreibt daraus einen Text, der nur noch vom Typ und der Render-Variante abhängt
-# (Blend, Tiefentest, Warp-Zeile vorhanden), und legt alle Werte ins Material bzw. in die Datentextur GFX_Data.
+# (Blend, Tiefentest, Warp 1), und legt alle Werte ins Material bzw. in die Datentextur GFX_Data.
 # Die Rechnung ist Zeile für Zeile die des alten Texts (Zeit-Synchronisation, CtrlMethods, Größe, Drehung, Bahnen,
 # Billboard, Bildfolge, Warp).
 # Datentextur (gd(i), 64 Texel je Zeile):
@@ -80,7 +80,7 @@ static func build(parent_node: Node, parsed_data: Dictionary, param_types: Dicti
 
 	c += GLSL_FUNCS.replace("%W%", str(KPS.DATA_W))
 	c += GLSL_VERTEX.replace("%N%", str(ENTRY)).replace("%BILLBOARD%", BILLBOARD_NORMAL if normal_billboard else BILLBOARD_Z).replace("%SURFACE%", SURFACE)
-	c += _fragment(blend, has_warp)
+	c += _fragment(blend, has_warp, normal_billboard)
 	return [c, a]
 
 
@@ -228,7 +228,8 @@ static func _pack(info: Dictionary, old: Dictionary) -> ImageTexture:
 	return KPS.texture_from_texels(t)
 
 
-static func _fragment(blend: String, has_warp: bool) -> String:
+# has_warp: nur Elemente mit Warp 1 (create_id_100 / 101); normal_billboard = 101: Bildschirm-Warp, sonst 3D mal 0,5
+static func _fragment(blend: String, has_warp: bool, normal_billboard: bool = false) -> String:
 	var c = "void fragment() {\n"
 	c += "\t// --- SICHTBARKEITS-PRÜFUNG ---\n"
 	c += "\tif (!Is_Endless && (v_current_time < LocalStartTime || v_current_time > LocalTotalTime)) {\n\t\tdiscard;\n\t}\n\n"
@@ -257,7 +258,10 @@ static func _fragment(blend: String, has_warp: bool) -> String:
 	c += "\n\tvec4 tex_color = texture(TexFile, final_uv);\n"
 	if has_warp:
 		c += "\tif (Warp) {\n"
-		c += preload("gfx_parser.gd").warp_fragment("tex_color", "v_base_color.a", "\t\t")
+		if normal_billboard: # 101: Bildschirm-Warp (A3DTLWARPVERTEX), Größe auf dem Bild aus der Flächen-Koordinate UV
+			c += preload("gfx_parser.gd").warp_fragment("tex_color", "v_base_color.a", "\t\t", "UV")
+		else: # 100 / 102: 3D-Warp, A3DDecalEx::DrawToBuffer Alpha * 0,5
+			c += preload("gfx_parser.gd").warp_fragment("tex_color", "v_base_color.a", "\t\t", "", 0.5)
 		c += "\t} else {\n"
 		c += "\t\ttex_color *= v_base_color;\n"
 		c += "\t\tALBEDO = tex_color.rgb;\n\t\tALPHA = tex_color.a;\n\t}\n"

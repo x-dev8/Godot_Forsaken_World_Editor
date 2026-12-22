@@ -319,6 +319,7 @@ func _build_shader_code(parent_node: Node, parsed_data: Dictionary, param_types:
 
 	if has_warp:
 		shader_code += preload("gfx_parser.gd").WARP_UNIFORM
+		shader_code += "varying vec2 v_warp; // Stärke des Warps (gfx_parser.gd warp_fragment_k)\n"
 
 	shader_code += "varying float v_current_time;\n"
 	shader_code += "varying vec4 v_color;\n"
@@ -762,12 +763,18 @@ func _build_shader_code(parent_node: Node, parsed_data: Dictionary, param_types:
 	shader_code += "\t\t\t\t\tfloat w_co = 1.0 - 2.0 * " + u_org1 + ";\n"
 	shader_code += "\t\t\t\t\tfloat h_co = 1.0 - 2.0 * " + u_org2 + ";\n"
 	shader_code += "\t\t\t\t\tvec2 cell_uv = UV;\n"
+	if has_warp:
+		shader_code += "\t\t\t\t\tvec2 tl_half = vec2(-1.0); // 2D-Partikel: halbe Breite / Höhe (Bildschirm-Warp)\n"
+		shader_code += "\t\t\t\t\tfloat tl_depth = 1.0;\n"
 	shader_code += "\t\t\t\t\tif (!" + u_3d + ") {\n"
 	shader_code += "\t\t\t\t\t\t// --- 2D PARTIKEL (Fill_Vert_2D): Kamera-Billboard, Rotation in der Bildebene ---\n"
 	shader_code += "\t\t\t\t\t\t// Größe mal Maßstab der GFX (fParentScale = GetActualScale, z.B. GfxScale 0.1 am Fuß eines NPCs, B10)\n"
 	shader_code += "\t\t\t\t\t\tfloat fw = " + u_noscale1 + " ? " + u_pw + " : " + u_pw + " * p_size * k_scale * g_scale;\n"
 	shader_code += "\t\t\t\t\t\tfloat fh = " + u_noscale2 + " ? " + u_ph + " : " + u_ph + " * p_size * k_scale * g_scale;\n"
 	shader_code += "\t\t\t\t\t\tvec3 c_view = (MODELVIEW_MATRIX * vec4(w_pos, 1.0)).xyz;\n"
+	if has_warp:
+		shader_code += "\t\t\t\t\t\ttl_half = vec2(fw, fh);\n"
+		shader_code += "\t\t\t\t\t\ttl_depth = -c_view.z;\n"
 	shader_code += "\t\t\t\t\t\tvec2 off = vec2((corner.x + w_co) * fw, (corner.y - h_co) * fh);\n"
 	shader_code += "\t\t\t\t\t\tfloat cs = cos(p_rad); float sn = sin(p_rad);\n"
 	shader_code += "\t\t\t\t\t\tview_pos = c_view + vec3(off.x * cs - off.y * sn, off.x * sn + off.y * cs, 0.0);\n"
@@ -840,6 +847,8 @@ func _build_shader_code(parent_node: Node, parsed_data: Dictionary, param_types:
 	if declared.has("UVExchg"): shader_code += "\t\t\t\t\tif (UVExchg) final_uv = final_uv.yx;\n"
 	shader_code += "\t\t\t\t\tv_uv = final_uv;\n"
 	shader_code += "\t\t\t\t\tv_color = vec4(p_col.rgb, alpha);\n"
+	if has_warp: # Warp wie das Original: 2D-Partikel auf dem Bildschirm (A3DTLWARPVERTEX), 3D-Partikel mit ihrem Alpha
+		shader_code += "\t\t\t\t\tv_warp = tl_half.x >= 0.0 ? " + preload("gfx_parser.gd").warp_tl_vertex("tl_half", "tl_depth", "alpha") + " : vec2(clamp(alpha, 0.0, 1.0));\n"
 	shader_code += "\t\t\t\t\tv_alive = 1.0;\n"
 	shader_code += "\t\t\t\t}\n"
 	shader_code += "\t\t\t}\n"
@@ -859,7 +868,7 @@ func _build_shader_code(parent_node: Node, parsed_data: Dictionary, param_types:
 	shader_code += "\tvec4 tex_color = texture(TexFile, v_uv);\n"
 
 	if has_warp:
-		shader_code += preload("gfx_parser.gd").warp_fragment("tex_color", "v_color.a")
+		shader_code += preload("gfx_parser.gd").warp_fragment_k("tex_color", "v_warp")
 	else:
 		shader_code += "\ttex_color *= v_color;\n"
 		shader_code += "\tALBEDO = tex_color.rgb;\n"
