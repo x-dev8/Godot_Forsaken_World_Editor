@@ -1204,8 +1204,11 @@ func _create_sprite_with_shader(parent_node: Node3D, root_node: Node, undo_redo,
 	_uinfo["has_org1"] = has_org1
 	_uinfo["has_org2"] = has_org2
 	
+	# Anker in x: zur Kamera gedreht gespiegelt wie unsere Welt, auf dem Boden (MatchSurface) wie das Original
+	# (gfx_universal_decal.gd %ORGX%)
+	var org_x = org1_str if _as_bool(parsed_data.get("MatchSurface", "0")) else ("(1.0 - " + org1_str + ")")
 	if parsed_data.has("Width"): 
-		shader_code += "\tlocal_pos.x = (UV.x - (1.0 - " + org1_str + ")) * (Width * 2.0);\n"
+		shader_code += "\tlocal_pos.x = (UV.x - " + org_x + ") * (Width * 2.0);\n"
 	if parsed_data.has("Height"): 
 		shader_code += "\tlocal_pos.y = ((1.0 - " + org2_str + ") - UV.y) * (Height * 2.0);\n"
 		

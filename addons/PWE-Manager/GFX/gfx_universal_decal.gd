@@ -79,7 +79,8 @@ static func build(parent_node: Node, parsed_data: Dictionary, param_types: Dicti
 	a["GFX_Data"] = _pack(info, old)
 
 	c += GLSL_FUNCS.replace("%W%", str(KPS.DATA_W))
-	c += GLSL_VERTEX.replace("%N%", str(ENTRY)).replace("%BILLBOARD%", BILLBOARD_NORMAL if normal_billboard else BILLBOARD_Z).replace("%SURFACE%", SURFACE)
+	c += GLSL_VERTEX.replace("%N%", str(ENTRY)).replace("%BILLBOARD%", BILLBOARD_NORMAL if normal_billboard else BILLBOARD_Z).replace("%SURFACE%", SURFACE) \
+		.replace("%ORGX%", "MatchSurface ? U_Org1 : 1.0 - U_Org1" if normal_billboard else "RotFromView ? 1.0 - U_Org1 : U_Org1")
 	c += _fragment(blend, has_warp, normal_billboard)
 	return [c, a]
 
@@ -469,7 +470,10 @@ const GLSL_VERTEX = """void vertex() {
 
 	// --- INITIALE GRÖSSE ---
 	vec3 local_pos = VERTEX;
-	if (Has_Width) local_pos.x = (UV.x - (1.0 - U_Org1)) * (Width * 2.0);
+	// Anker in x (OrgPt): nach der Keypoint-Richtung bzw. auf dem Boden wie das Original (A3DDecalEx::Fill_Verts_3D: -OrgPt * 2B
+	// bis (1 - OrgPt) * 2B - an einem Ende verankerte Streifen wachsen nach innen, der Stern der Engelsharmonie); zur Kamera
+	// gedrehte Flächen (101, RotFromView) gespiegelt wie unsere Welt (game/client/mirror_view.gd)
+	if (Has_Width) local_pos.x = (UV.x - (%ORGX%)) * (Width * 2.0);
 	if (Has_Height) local_pos.y = ((1.0 - U_Org2) - UV.y) * (Height * 2.0);
 	local_pos *= gd(4).w;
 	// --- DYNAMISCHE SKALIERUNG (CtrlType 106) ---

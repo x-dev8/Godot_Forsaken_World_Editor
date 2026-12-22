@@ -380,11 +380,15 @@ pub fn evaluate(d: &Decal, active: f32, global_loop: f32, cam: V3, out: &mut Qua
     } else {
         (0.0, 1.0)
     };
+    // Anker in x (OrgPt): nach der Keypoint-Richtung bzw. auf dem Boden wie das Original (A3DDecalEx::Fill_Verts_3D: -OrgPt * 2B
+    // bis (1 - OrgPt) * 2B, z.B. die nach innen wachsenden Streifen des Sterns der Engelsharmonie); zur Kamera gedrehte Flächen
+    // (101, RotFromView) gespiegelt wie unsere Welt (game/client/mirror_view.gd) - wie gfx_universal_decal.gd %ORGX%
+    let org_x = if rot_from_view || (d.kind == 101 && !surface) { 1.0 - d.org1 } else { d.org1 };
     for k in 0..out.corners {
         let uv = CORNER_UV[k % 4];
         let mut lp: V3 = [0.0; 3];
         if d.has(EL_HAS_W) {
-            lp[0] = (uv[0] - (1.0 - d.org1)) * (d.width * 2.0);
+            lp[0] = (uv[0] - org_x) * (d.width * 2.0);
         }
         if d.has(EL_HAS_H) {
             lp[1] = ((1.0 - d.org2) - uv[1]) * (d.height * 2.0);
