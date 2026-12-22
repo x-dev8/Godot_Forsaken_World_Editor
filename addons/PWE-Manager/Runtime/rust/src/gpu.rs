@@ -20,6 +20,7 @@
 //       ist ein Viereck im gezeigten Stück. Bänder an Partikeln (ptrail.rs): Block trail_block mit Verweis auf den Block des
 //       Partikel-Elements, Zeile trail_row (TRAIL_MARK), ein Platz ist ein Stück am Band eines Partikels - seine Bahn rechnet
 //       eval_particle des Shaders. 神族水之乐章地面风.gfx kostete auf dem Prozessor 3,1 ms je Bild.
+//   Ringe 140 und Paraboloide 190 (G5): nur eine Zeile (ring_row, RING_MARK), ohne Block; ein Platz ist ein Segment.
 // Prozessor je Bild: eine Zeile je Emitter statt je Partikel - unabhängig von der Pool-Größe.
 
 use godot::classes::image::Format as ImgFormat;
@@ -38,6 +39,7 @@ pub const P_ORBIT: usize = 4; // je Bahn
 pub const GRID_MARK: f32 = -2.0; // Zeile eines Gitters (Texel 0.w; Partikel: Versatz der Lage-Geschichte oder -1)
 pub const RIBBON_MARK: f32 = -3.0; // Zeile eines Bands 110
 pub const TRAIL_MARK: f32 = -4.0; // Zeile der Bänder an den Partikeln eines Elements
+pub const RING_MARK: f32 = -5.0; // Zeile eines Rings 140 / Paraboloids 190
 const MIN_INSTANCES: usize = 256;
 
 type T4 = [f32; 4];
@@ -91,6 +93,48 @@ pub fn grid_row(g: &Grid, st: &crate::grid::GridState, slots: usize, prog_off: i
         st.uv,
         [t, 0.0, 0.0, 0.0],
     ]
+}
+
+// G5: Zeile eines Rings (ring.rs RingState): 0 (erster Platz, 0, Vierecke, RING_MARK), 2 - 4 Lage in der Welt (samt Keypoint),
+// 5 Farbe (samt Alpha der GFX und Tönung), 6 Bildkoordinaten (u * x + y, v * z + w); Kegel: 1 (Elementzeit ms, Radius unten,
+// oben, Höhe unten), 7 (Segmente, Höhe oben, 0, 0); Paraboloid: 1 (Elementzeit ms, Coeff, Höhe, Scale), 7 (Ringe, Segmente je
+// Ring, 0, 1)
+pub fn ring_row(r: &Ring, st: &crate::ring::RingState, slots: usize, gfx_alpha: f32, tint: [f32; 3], world: &Transform3D) -> [T4; EMIT_ROW] {
+    let col = |v: [f64; 3]| {
+        let w = crate::kpeval::qrot(st.rot, v);
+        Vector3::new(w[0] as f32, w[1] as f32, w[2] as f32)
+    };
+    let basis = Basis::from_cols(col([1.0, 0.0, 0.0]), col([0.0, 1.0, 0.0]), col([0.0, 0.0, 1.0]));
+    let xf = *world * Transform3D::new(basis, Vector3::new(st.pos[0] as f32, st.pos[1] as f32, st.pos[2] as f32));
+    let m = xf.basis.rows;
+    let o = xf.origin;
+    let c = st.color;
+    let (form, form2) = if crate::ring::shell(r) {
+        ([st.t_el, r.radius, r.height, st.scale], [f(crate::ring::shell_rings(r)), f(PARABOLOID_SEGS), 0.0, 1.0])
+    } else {
+        ([st.t_el, st.r_bot, st.r_top, st.y_bot], [f(crate::ring::segments(r)), st.y_top, 0.0, 0.0])
+    };
+    [
+        [slots as f32, 0.0, crate::ring::max_quads(r) as f32, RING_MARK],
+        form,
+        [m[0].x, m[0].y, m[0].z, o.x],
+        [m[1].x, m[1].y, m[1].z, o.y],
+        [m[2].x, m[2].y, m[2].z, o.z],
+        // wie die Vertex-Farbe des Prozessor-Wegs (draw.rs corner_rgba): nichts unter 0, Alpha höchstens 1
+        [(c[0] * tint[0]).max(0.0), (c[1] * tint[1]).max(0.0), (c[2] * tint[2]).max(0.0), (c[3] * gfx_alpha).max(0.0).min(1.0)],
+        st.uv,
+        form2,
+    ]
+}
+
+// Radius der Kugel um den Ort des Keypoints, in der der Ring liegt (Raum der GFX)
+pub fn ring_reach(r: &Ring, st: &crate::ring::RingState) -> f32 {
+    let (a, b) = if crate::ring::shell(r) {
+        ((r.radius * r.height).max(0.0).sqrt() * st.scale, r.height * st.scale)
+    } else {
+        (st.r_bot.abs().max(st.r_top.abs()), st.y_bot.abs().max(st.y_top.abs()))
+    };
+    (a * a + b * b).sqrt()
 }
 
 // G5: Kugel um alle Punkte eines Gitters (Mitte, Radius) im Raum der Punkte - Hülle des Bündels und Reichweite der Vorlage

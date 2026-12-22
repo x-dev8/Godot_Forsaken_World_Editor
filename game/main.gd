@@ -27,6 +27,8 @@ const Smoke = preload("tests/smoke.gd")
 const Renderer = preload("client/renderer.gd")
 const VulkanGuard = preload("client/vulkan_guard.gd")
 const MATERIAL_GUARD = "res://addons/PWE-Manager/MAP/angelica_material_guard.gd"
+const FW_GFX = "res://addons/PWE-Manager/Runtime/fw_gfx.gd"
+const MEMORY_POOLS = 4 # Speicherbereiche der C-Bibliothek (glibc nimmt sonst bis zu 8 je Kern)
 const TEXTURE_ARRAY = "res://addons/PWE-Manager/MAP/angelica_texture_array.gd"
 const Audio = preload("client/audio.gd")
 const ResourceMonitor = preload("client/resource_monitor.gd")
@@ -79,6 +81,9 @@ func _ready() -> void:
 			Renderer.apply_fps_limit(int(cs.value("fps_limit")))
 			if not Settings.user_args().has("smoke"):
 				Renderer.apply_window(bool(cs.value("windowed")), str(cs.value("resolution"))) # aus dem Patcher
+			# nicht je Thread ein eigener Speicherbereich: glibc behielte darin nach jedem Laden mehrere 100 MB (R2)
+			if ResourceLoader.exists(FW_GFX):
+				load(FW_GFX).limit_memory_pools(MEMORY_POOLS)
 			# Gelände-Arrays: Bilder nach dem Aufbau freigeben (angelica_texture_array.gd keep_images, P7 F)
 			if ResourceLoader.exists(TEXTURE_ARRAY):
 				load(TEXTURE_ARRAY).keep_images = false

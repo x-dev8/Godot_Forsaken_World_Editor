@@ -70,7 +70,7 @@ const PS_CONST_WORDS: usize = 7; // je PSConst: Index, Durchläufe, Startwert 4,
 const BIND_HEAD: usize = 5; // Art 2, Länge, Liste, Platz, Anzahl Glieder
 const LINK_WORDS: usize = 6; // je Glied: Bits, StartTime, Ende, RepeatCount, RepeatDelay, Anzahl Keypoints (dann die Keypoints)
 
-const HEAD_WORDS: usize = 12;
+pub const HEAD_WORDS: usize = 12;
 const TOC_WORDS: usize = 6;
 const GFX_HEAD: usize = 8;
 const EL_HEAD: usize = 23;
@@ -702,7 +702,8 @@ fn ru(b: &[u8], at: usize) -> Result<u32, String> {
 }
 
 pub struct Pack {
-    bytes: Vec<u8>,
+    bytes: Vec<u8>, // die ganze Datei (open) oder nur Kopf, Texte und Inhaltsverzeichnis (open_head: bis data)
+    size: usize,    // Größe der ganzen Datei
     count: usize,
     text_count: usize,
     text_dir: usize,
@@ -715,6 +716,18 @@ pub struct Pack {
 
 impl Pack {
     pub fn open(bytes: Vec<u8>) -> Result<Pack, String> {
+        let size = bytes.len();
+        Pack::open_head(bytes, size)
+    }
+
+    // Wie viele Byte vom Anfang der Datei open_head braucht (aus den ersten HEAD_WORDS Wörtern), None = kein Kopf
+    pub fn head_size(b: &[u8]) -> Option<usize> {
+        (b.len() >= HEAD_WORDS * 4 && &b[0..4] == MAGIC).then(|| ru(b, 9 * 4).unwrap_or(0) as usize)
+    }
+
+    // bytes: mindestens alles vor den GFX-Blöcken; size: Größe der ganzen Datei. Die Blöcke reicht dann program_block herein (der
+    // Client liest sie einzeln aus dem Daten-Paket, statt 92 MB im Speicher zu halten - Performance-Fahrplan 4 R2)
+    pub fn open_head(bytes: Vec<u8>, size: usize) -> Result<Pack, String> {
         let b = &bytes;
         if b.len() < 8 || &b[0..4] != MAGIC {
             return Err("kein GFX-Kompilat (Kennung FWGX fehlt)".to_string());
@@ -738,13 +751,14 @@ impl Pack {
             data: r(9)?,
             data_size: r(10)?,
             bytes: Vec::new(),
+            size,
         };
-        if r(11)? != b.len() {
-            return Err(format!("Kompilat ist {} Byte groß, laut Kopf {}", b.len(), r(11)?));
+        if r(11)? != size {
+            return Err(format!("Kompilat ist {} Byte groß, laut Kopf {}", size, r(11)?));
         }
         let fits = |at: usize, n: usize| at.checked_add(n).map(|e| e <= b.len()).unwrap_or(false);
         if !fits(p.text_dir, p.text_count.saturating_mul(12)) || !fits(p.toc, p.count.saturating_mul(TOC_WORDS * 4))
-            || !fits(p.data, p.data_size) || p.text_data > b.len() {
+            || p.data.checked_add(p.data_size).map(|e| e > size).unwrap_or(true) || p.data > b.len() || p.text_data > b.len() {
             return Err("Verzeichnisse des Kompilats liegen außerhalb der Datei".to_string());
         }
         for i in 0..p.text_count {
@@ -777,7 +791,17 @@ impl Pack {
     }
 
     pub fn size(&self) -> usize {
+        self.size
+    }
+
+    // Byte des Pakets, die dieses Verzeichnis im Speicher hält
+    pub fn held(&self) -> usize {
         self.bytes.len()
+    }
+
+    // Lage eines GFX-Blocks in der Datei: (Versatz, Länge)
+    pub fn block(&self, i: usize) -> Option<(usize, usize)> {
+        (i < self.count).then(|| (self.data + self.toc_word(i, 3) as usize, self.toc_word(i, 4) as usize))
     }
 
     // (Versatz, Länge, Art) eines Texts - in open() geprüft
@@ -829,15 +853,18 @@ impl Pack {
 
     // Programm eines Eintrags aus seinem festen Block (Grenzen geprüft)
     pub fn program(&self, i: usize) -> Result<Program, String> {
-        if i >= self.count {
-            return Err(format!("Eintrag {} gibt es nicht", i));
-        }
-        let start = self.data + self.toc_word(i, 3) as usize;
-        let end = start + self.toc_word(i, 4) as usize;
-        if end - start < GFX_HEAD * 4 {
+        let (at, len) = self.block(i).ok_or_else(|| format!("Eintrag {} gibt es nicht", i))?;
+        let b = self.bytes.get(at..at + len).ok_or_else(|| format!("Block {} ist nicht geladen", i))?;
+        self.program_block(b)
+    }
+
+    // Programm aus seinem Block (Lage: block)
+    pub fn program_block(&self, b: &[u8]) -> Result<Program, String> {
+        let end = b.len();
+        if end < GFX_HEAD * 4 {
             return Err("GFX-Block zu kurz".to_string());
         }
-        let mut r = R { b: &self.bytes[..end], at: start };
+        let mut r = R { b, at: 0 };
         let n = r.u()? as usize;
         let mut p = Program { head_flags: r.u()?, ..Default::default() };
         let h: [f32; 6] = r.fa()?;

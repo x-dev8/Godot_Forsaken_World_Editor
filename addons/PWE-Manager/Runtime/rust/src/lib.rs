@@ -28,6 +28,7 @@ pub mod draw;
 pub mod eval;
 pub mod gpu;
 pub mod grid;
+mod heap;
 pub mod head;
 pub mod kpeval;
 pub mod ltn;
@@ -53,7 +54,7 @@ struct FwGfx;
 pub struct FwGfxPack {
     base: Base<RefCounted>,
     pub pack: Option<pack::Pack>,
-    cache: std::collections::HashMap<usize, program::Program>,
+    file: Option<Gd<godot::classes::FileAccess>>, // open_file: die GFX-Blöcke kommen einzeln von hier
     error: GString,
 }
 
@@ -62,23 +63,37 @@ impl FwGfxPack {
     /// Paket öffnen (prüft Kopf und Verzeichnisse, liest noch keine GFX); false: error()
     #[func]
     fn open(&mut self, data: PackedByteArray) -> bool {
-        self.cache.clear();
-        match pack::Pack::open(data.as_slice().to_vec()) {
-            Ok(p) => {
-                self.error = if p.compiler_matches() {
-                    GString::new()
-                } else {
-                    GString::from("Kompilat von einem anderen Stand des Übersetzers - in der Leiste EXPORT neu übersetzen")
-                };
-                self.pack = Some(p);
-                true
-            }
-            Err(e) => {
-                self.error = GString::from(&e);
-                self.pack = None;
-                false
+        self.file = None;
+        self.take(pack::Pack::open(data.as_slice().to_vec()))
+    }
+
+    /// Paket-Datei öffnen (auch im Daten-Paket des Clients): nur Kopf, Texte und Inhaltsverzeichnis im Speicher, jede GFX wird
+    /// gelesen, wenn sie gebraucht wird; false: error()
+    #[func]
+    fn open_file(&mut self, path: GString) -> bool {
+        use godot::classes::{file_access::ModeFlags, FileAccess};
+        self.file = None;
+        let Some(mut f) = FileAccess::open(&path, ModeFlags::READ) else {
+            return self.take(Err(format!("{} lässt sich nicht öffnen", path)));
+        };
+        let size = f.get_length() as usize;
+        let mut head = f.get_buffer((pack::HEAD_WORDS * 4) as i64).to_vec();
+        if let Some(n) = pack::Pack::head_size(&head) {
+            if n > head.len() && n <= size {
+                head.extend_from_slice(f.get_buffer((n - head.len()) as i64).as_slice());
             }
         }
+        let ok = self.take(pack::Pack::open_head(head, size));
+        if ok {
+            self.file = Some(f);
+        }
+        ok
+    }
+
+    /// Byte des Pakets im Speicher (open: alles, open_file: nur das Verzeichnis)
+    #[func]
+    fn held_bytes(&self) -> i64 {
+        self.pack.as_ref().map(|p| p.held() as i64).unwrap_or(0)
     }
 
     /// Fehler von open() bzw. Hinweis (anderer Übersetzer); "" = alles gut
@@ -149,17 +164,41 @@ impl FwGfxPack {
 }
 
 impl FwGfxPack {
-    // Programm eines Pfads (beim ersten Mal aus dem Block gelesen, danach aus dem Zwischenspeicher)
+    fn take(&mut self, r: Result<pack::Pack, String>) -> bool {
+        match r {
+            Ok(p) => {
+                self.error = if p.compiler_matches() {
+                    GString::new()
+                } else {
+                    GString::from("Kompilat von einem anderen Stand des Übersetzers - in der Leiste EXPORT neu übersetzen")
+                };
+                self.pack = Some(p);
+                true
+            }
+            Err(e) => {
+                self.error = GString::from(&e);
+                self.pack = None;
+                false
+            }
+        }
+    }
+
+    // Programm eines Pfads, aus seinem Block gelesen. Kein Zwischenspeicher: der Effekt-Manager hält je Pfad eine Vorlage
     pub fn program_of(&mut self, path: &str) -> Result<program::Program, String> {
         let Some(p) = &self.pack else {
             return Err("kein Paket geöffnet".to_string());
         };
         let i = p.find(path).ok_or_else(|| format!("{} ist nicht im Kompilat", path))?;
-        if !self.cache.contains_key(&i) {
-            let prog = p.program(i)?;
-            self.cache.insert(i, prog);
+        let Some(f) = &mut self.file else {
+            return p.program(i);
+        };
+        let (at, len) = p.block(i).ok_or_else(|| format!("Eintrag {} gibt es nicht", i))?;
+        f.seek(at as u64);
+        let b = f.get_buffer(len as i64);
+        if b.len() != len {
+            return Err(format!("{}: Block nicht lesbar", path));
         }
-        Ok(self.cache[&i].clone())
+        p.program_block(b.as_slice())
     }
 }
 
@@ -277,6 +316,20 @@ pub struct FwGfxRuntime {
 
 #[godot_api]
 impl FwGfxRuntime {
+    /// Speicherverwaltung der C-Bibliothek einstellen (nur glibc, sonst false): höchstens pools Speicherbereiche. glibc legt sonst
+    /// für jeden Thread einen an (bis 8 je Kern) und behält, was darin frei wird (Performance-Fahrplan 4 R2)
+    #[func]
+    fn limit_memory_pools(pools: i64) -> bool {
+        heap::limit_pools(pools.clamp(1, 1024) as i32)
+    }
+
+    /// Freien Speicher aus allen Bereichen an das System zurückgeben (nur glibc) -> true, wenn etwas frei wurde. Dauert ~50 - 150
+    /// ms: hinter dem Ladebildschirm aufrufen
+    #[func]
+    fn release_free_memory() -> bool {
+        heap::release()
+    }
+
     /// .gfx-Text (UTF-8) -> verlustfreies Modell (Dictionary, Aufbau in model.rs): alle Zeilen und Blöcke in der Reihenfolge
     /// der Datei, dazu die Verweise (Texturen, Unter-GFX, Modelle, Klänge ...)
     #[func]

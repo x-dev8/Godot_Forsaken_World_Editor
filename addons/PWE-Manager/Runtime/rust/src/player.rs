@@ -330,6 +330,7 @@ pub fn element_info(p: &Program, i: usize) -> VarDictionary {
             put_shader(&mut d, p, crate::program::BL_RING, i - np);
             let tex = if e.tex >= 0 { p.textures.get(e.tex as usize).cloned().unwrap_or_default() } else { String::new() };
             put(&mut d, "kind", 140i64);
+            put(&mut d, "gpu", true); // G5: der Effekt-Manager rechnet ihn im Partikel-Shader
             put(&mut d, "texture", GString::from(&tex));
             put(&mut d, "blend_add", e.has(EL_BLEND_ADD));
             put(&mut d, "src_one", e.has(EL_SRC_ONE));

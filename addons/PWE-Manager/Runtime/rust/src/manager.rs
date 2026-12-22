@@ -71,6 +71,40 @@ use crate::program::{Container, Light, Program, CO_DUMMY, CO_ELEMENT, CO_GSCALE,
 use crate::FwGfxPack;
 
 const PROCESS_PRIORITY: i32 = 100;
+
+// Kosten des Bilds je Art von Fläche (Messung, set_cost; tests/fps_bench.gd): Zeit und Zahl der Elemente seit cost()
+const COST_DECAL: usize = 0;
+const COST_RING: usize = 1;
+const COST_RIBBON: usize = 2;
+const COST_GRID: usize = 3;
+const COST_PARTICLE: usize = 4;
+const COST_OTHER: usize = 5; // Blitze und Bänder auf dem Prozessor (je Instanz)
+const COST_FLUSH: usize = 6; // Bündel schreiben (Prozessor-Flächen)
+const COST_FLUSH_GPU: usize = 7; // Emitter-Tabelle und GPU-Bündel
+const COST_STATE: usize = 8; // Zeit, Lage und Alpha aller Instanzen samt ihrer Kinder (Teil A)
+const COST_DUMMY: usize = 9; // davon Kopien an Partikeln (drive_dummies)
+const COST_AV: usize = 10; // Klänge und Modelle
+const COST_N: usize = 11;
+
+#[derive(Default)]
+struct Cost {
+    on: bool,
+    frames: i64,
+    ns: [i64; COST_N],
+    n: [i64; COST_N],
+}
+
+impl Cost {
+    fn start(&self) -> Option<std::time::Instant> {
+        self.on.then(std::time::Instant::now)
+    }
+    fn stop(&mut self, t: Option<std::time::Instant>, kind: usize, n: usize) {
+        if let Some(t) = t {
+            self.ns[kind] += t.elapsed().as_nanos() as i64;
+            self.n[kind] += n as i64;
+        }
+    }
+}
 const NONE: i64 = -1;
 const CULL_REFRESH: f64 = 0.5; // s: ausgelassene Instanz rechnet trotzdem einmal (Reichweite weiter lernen)
 const CULL_GROW: f32 = 1.25;
@@ -108,6 +142,7 @@ struct Template {
     gpu: bool,                    // G3: Partikel über die Grafikkarte (beim Zuordnen der Bündel festgelegt)
     elem_pbatch: Vec<Option<usize>>, // G3: Partikel-Element -> GPU-Bündel
     prog_off: Vec<i32>,           // G3: Partikel-Element -> Versatz seines Blocks in der Programm-Textur
+    ring_pbatch: Vec<Option<usize>>, // G5: Ringe -> GPU-Bündel
     ribbon_pbatch: Vec<Option<RibbonSlot>>, // G5: Bänder über die Grafikkarte
     grid_pbatch: Vec<Option<(usize, i32, Vector3, f32)>>, // G5: Gitter -> GPU-Bündel, Versatz seines Blocks, Kugel um seine Punkte
     reach_frame: u64,             // G3: Bild, in dem zuletzt eine Instanz die Partikel-Reichweite gemessen hat
@@ -200,6 +235,7 @@ pub struct FwGfxManager {
     #[var]
     #[init(val = true)]
     gpu_particles: bool,
+    cost: Cost,
     packs: Vec<Gd<FwGfxPack>>,
     templates: Vec<Template>,
     by_hash: HashMap<u64, usize>,
@@ -528,6 +564,7 @@ impl FwGfxManager {
         // Ebene für Ebene: erst die obersten Instanzen, dann die Unter-GFX ihrer Container (Zustand aus diesem Bild)
         for level in 0..=self.max_level {
             // A: Zustand der obersten Instanzen (Zeit, Lebensdauer, Ausblenden, Ende, Bindung), dann die Kinder setzen
+            let c_state = self.cost.start();
             for i in 0..self.insts.len() {
                 if !self.insts[i].live || self.insts[i].level != level {
                     continue;
@@ -553,13 +590,17 @@ impl FwGfxManager {
                     self.drive_kids(i);
                 }
                 if !self.insts[i].dkids.is_empty() {
+                    let c = self.cost.start();
                     self.drive_dummies(i, &frustum);
+                    let n = if c.is_some() { self.insts[i].dkids.iter().map(|k| k.len()).sum() } else { 0 };
+                    self.cost.stop(c, COST_DUMMY, n);
                 }
             }
             for i in ended.drain(..) {
                 self.finished += 1;
                 self.stop_slot(i);
             }
+            self.cost.stop(c_state, COST_STATE, 1);
             // B: rechnen und zeichnen
             for i in 0..self.insts.len() {
                 let inst = &mut self.insts[i];
@@ -596,20 +637,31 @@ impl FwGfxManager {
                 } else {
                     None
                 };
-                let mut ext = fill(tpl, &mut self.batches, &mut self.quad, inst.time_ms, inst.once, inst.eff_alpha,
+                let mut ext = fill(tpl, &mut self.batches, &mut self.cost, &mut self.quad, inst.time_ms, inst.once, inst.eff_alpha,
                     inst.eff_fading, inst.world, cam, &pcam, scale, trail, inst.tint, &inst.ltn_ends);
+                if !tpl.ring_pbatch.is_empty() {
+                    let c = self.cost.start();
+                    ext = ext.max(ring_rows(tpl, &mut self.pbatches, inst.time_ms, inst.once, inst.eff_alpha, inst.eff_fading,
+                        &inst.world, inst.tint, scale));
+                    self.cost.stop(c, COST_RING, tpl.ring_pbatch.len());
+                }
                 if !tpl.grid_pbatch.is_empty() {
+                    let c = self.cost.start();
                     ext = ext.max(grid_rows(tpl, &mut self.pbatches, inst.time_ms, inst.once, inst.eff_alpha, inst.eff_fading,
                         &inst.world, cam, &pcam, scale));
+                    self.cost.stop(c, COST_GRID, tpl.grid_pbatch.len());
                 }
                 let mut trail_at = None; // Platz der Lage-Geschichte dieser Instanz in der Emitter-Tabelle
                 if !tpl.ribbon_pbatch.is_empty() {
+                    let c = self.cost.start();
                     ext = ext.max(ribbon_rows(tpl, &mut self.pbatches, &mut self.trail_data, &mut trail_at, inst.time_ms, inst.once,
                         inst.eff_alpha, inst.eff_fading, &inst.world, trail, scale));
+                    self.cost.stop(c, COST_RIBBON, tpl.ribbon_pbatch.len());
                 }
                 if tpl.gpu && !tpl.prog.particles.is_empty() {
                     // G3: Reichweite der Partikel lernen (nur bis die Vorlage gelernt ist, je Bild an einer Instanz der
                     // Vorlage), dann je Emitter eine Zeile
+                    let c = self.cost.start();
                     let learn = tpl.learned_ms < tpl.learn_need && tpl.reach_frame != frame;
                     if learn {
                         ext = ext.max(particle_reach(tpl, inst.time_ms, inst.once, &inst.world, scale, trail));
@@ -621,6 +673,7 @@ impl FwGfxManager {
                         trail_rows(tpl, &mut self.pbatches, &mut self.trail_data, &mut trail_at, inst.time_ms, inst.once, inst.eff_alpha,
                             inst.eff_fading, &inst.world, trail, scale, reach);
                     }
+                    self.cost.stop(c, COST_PARTICLE, tpl.prog.particles.len());
                 }
                 let (t, now) = (inst.tpl, inst.time_ms);
                 let tm = &mut self.templates[t];
@@ -636,6 +689,7 @@ impl FwGfxManager {
         }
         // S3a: Klänge aller lebenden Instanzen (auch ausgelassener / unsichtbarer, Zeit und Lage aus diesem Bild)
         let listener = self.listener_position();
+        let c_av = self.cost.start();
         for i in 0..self.insts.len() {
             if self.insts[i].live && !self.insts[i].sounds.is_empty() {
                 self.tick_sounds(i, listener);
@@ -647,6 +701,7 @@ impl FwGfxManager {
                 self.tick_models(i);
             }
         }
+        self.cost.stop(c_av, COST_AV, 1);
         if !self.warm_pending.is_empty() {
             let mut q = Quad::default();
             q.visible = true;
@@ -660,10 +715,16 @@ impl FwGfxManager {
             }
         }
         let mut draws = 0;
+        let c = self.cost.start();
         for b in self.batches.iter_mut() {
             draws += b.flush(&mut rs);
         }
-        draws += self.flush_gpu(&mut rs);
+        self.cost.stop(c, COST_FLUSH, draws as usize);
+        let c = self.cost.start();
+        let gpu_draws = self.flush_gpu(&mut rs);
+        self.cost.stop(c, COST_FLUSH_GPU, gpu_draws as usize);
+        draws += gpu_draws;
+        self.cost.frames += self.cost.on as i64;
         self.last_draws = draws;
         self.lights_set = lights_set;
         self.last_culled = culled;
@@ -715,6 +776,24 @@ impl FwGfxManager {
     fn gpu_stats(&self) -> PackedInt64Array {
         PackedInt64Array::from(&[self.pbatches.len() as i64, self.last_pslots,
             self.prog.as_ref().map(|p| p.data.len() as i64).unwrap_or(0)])
+    }
+
+    /// Messung: Kosten je Art von Fläche mitzählen (beginnt bei 0)
+    #[func]
+    fn set_cost(&mut self, on: bool) {
+        self.cost = Cost { on, ..Default::default() };
+    }
+
+    /// Seit set_cost: [Bilder, dann je Art (Decal, Ring, Band, Gitter, Partikel, übrige, Bündel schreiben, GPU-Bündel, Zustand,
+    /// davon Kopien an Partikeln, Klänge und Modelle) ns, Zahl]
+    #[func]
+    fn cost(&self) -> PackedInt64Array {
+        let mut v = vec![self.cost.frames];
+        for k in 0..COST_N {
+            v.push(self.cost.ns[k]);
+            v.push(self.cost.n[k]);
+        }
+        PackedInt64Array::from(v.as_slice())
     }
 
     /// Alle Instanzen beenden (Netze bleiben im Vorrat)
@@ -1204,7 +1283,7 @@ impl FwGfxManager {
         self.templates.push(Template {
             path: path.to_string(), hash: h, prog, end_ms, materials: None, elem_batch: Vec::new(), batch_quads: Vec::new(), in_use: 0,
             radius: 0.0, learned_ms: 0.0, learn_need, trail_step_ms, gpu: false, elem_pbatch: Vec::new(), prog_off: Vec::new(),
-            ribbon_pbatch: Vec::new(), grid_pbatch: Vec::new(),
+            ring_pbatch: Vec::new(), ribbon_pbatch: Vec::new(), grid_pbatch: Vec::new(),
             reach_frame: u64::MAX, subs: None, dummy_elems, dummy_reach: 0.0, dummy_learned_ms: 0.0, sound_streams: Vec::new(),
             model_protos: Vec::new(), model_pool: Vec::new(),
         });
@@ -1272,6 +1351,13 @@ impl FwGfxManager {
                 prog_off.push(off as i32);
             }
         }
+        // G5: Ringe über dieselben Bündel, ohne Block (gpu.rs ring_row)
+        let nrings = self.templates[t].prog.rings.len();
+        let mut ring_pbatch = Vec::new();
+        for j in 0..if gpu { nrings } else { 0 } {
+            let m = mats.get(nd + np + j).cloned().flatten();
+            ring_pbatch.push(m.map(|m| self.pbatch_of(&m, scenario)));
+        }
         // G5: Bänder über dieselben Bündel und Texturen (gpu.rs ribbon_block / trail_block)
         let first_ribbon = nd + np + self.templates[t].prog.rings.len();
         let mut ribbon_pbatch = Vec::new();
@@ -1332,7 +1418,7 @@ impl FwGfxManager {
         // Vierecke je Element und Instanz: Decal 1 (Kreuz 102: 2), Partikel ihr Pool (auf der GPU: keine), Ring seine Segmente
         let per: Vec<usize> = self.templates[t].prog.decals.iter().map(|d| if d.kind == 102 { 2 } else { 1 })
             .chain(self.templates[t].prog.particles.iter().map(|q| if gpu { 0 } else { q.pool as usize }))
-            .chain(self.templates[t].prog.rings.iter().map(|r| if r.sects == 0 { ring::DEFAULT_SECTS } else { r.sects } as usize))
+            .chain(self.templates[t].prog.rings.iter().map(ring::max_quads))
             .chain(self.templates[t].prog.ribbons.iter().map(|r| {
                 let prog = &self.templates[t].prog;
                 if gpu && crate::draw::ribbon_on_gpu(prog, r) { 0 } else { crate::draw::ribbon_cap(prog, r) }
@@ -1343,6 +1429,10 @@ impl FwGfxManager {
         for (i, q) in per.into_iter().enumerate() {
             if gpu && i >= nd && i < nd + np {
                 elem_batch.push(None); // Partikel: GPU-Bündel
+                continue;
+            }
+            if gpu && i >= nd + np && i < first_ribbon {
+                elem_batch.push(None); // Ring im GPU-Bündel
                 continue;
             }
             if i >= first_ribbon && i < first_grid && gpu && self.templates[t].prog.ribbons.get(i - first_ribbon)
@@ -1375,6 +1465,7 @@ impl FwGfxManager {
         tpl.gpu = gpu;
         tpl.elem_pbatch = elem_pbatch;
         tpl.prog_off = prog_off;
+        tpl.ring_pbatch = ring_pbatch;
         tpl.ribbon_pbatch = ribbon_pbatch;
         tpl.grid_pbatch = grid_pbatch;
         true
@@ -2148,7 +2239,7 @@ fn bone_world(sk: &Gd<Skeleton3D>, bone: i32) -> Option<Transform3D> {
 // Flächen einer Instanz in ihre Bündel schreiben (Ecken in Weltkoordinaten)
 #[allow(clippy::too_many_arguments)]
 // -> weiteste gezeichnete Ecke vom Ursprung der GFX (Raum der GFX; G2)
-fn fill(tpl: &Template, batches: &mut [Batch], quad: &mut Quad, time_ms: f64, once: bool, alpha: f64, fading: bool,
+fn fill(tpl: &Template, batches: &mut [Batch], cost: &mut Cost, quad: &mut Quad, time_ms: f64, once: bool, alpha: f64, fading: bool,
         world: Transform3D, cam: Option<Vector3>, pcam: &Cam, scale: f32, trail: Option<&Trail>, tint: [f32; 3],
         ltn_ends: &[(u32, u8, Vector3)]) -> f32 {
     let mut ext = 0.0f32;
@@ -2170,6 +2261,7 @@ fn fill(tpl: &Template, batches: &mut [Batch], quad: &mut Quad, time_ms: f64, on
         None => [0.0, 0.0, 10.0],
     };
     let global_loop = if once { NO_LOOP_MS } else { tpl.prog.global_loop };
+    let c0 = if tpl.prog.decals.is_empty() { None } else { cost.start() };
     for (e, d) in tpl.prog.decals.iter().enumerate() {
         let Some(Some(b)) = tpl.elem_batch.get(e) else {
             continue;
@@ -2187,6 +2279,8 @@ fn fill(tpl: &Template, batches: &mut [Batch], quad: &mut Quad, time_ms: f64, on
         }
         batches[*b].push(quad, &world);
     }
+    cost.stop(c0, COST_DECAL, tpl.prog.decals.len());
+    let c0 = if tpl.elem_batch.iter().skip(tpl.prog.decals.len()).any(|b| b.is_some()) { cost.start() } else { None };
     // Partikel (C2a): Vierecke schon in Weltkoordinaten (mit GPU-Partikeln, G3: emit_rows)
     let nd = tpl.prog.decals.len();
     for (j, part) in tpl.prog.particles.iter().enumerate() {
@@ -2306,6 +2400,7 @@ fn fill(tpl: &Template, batches: &mut [Batch], quad: &mut Quad, time_ms: f64, on
             batch.push(q, &world);
         });
     }
+    cost.stop(c0, COST_OTHER, 1);
     ext
 }
 
@@ -2444,6 +2539,37 @@ fn trail_rows(tpl: &Template, pbatches: &mut [PBatch], trail_data: &mut Vec<[f32
         pb.slots += quads;
         pb.grow_bounds(world.origin, reach);
     }
+}
+
+// G5: je aktivem Ring der Instanz eine Zeile der Emitter-Tabelle (gpu.rs ring_row) -> weitester Punkt vom Ursprung
+#[allow(clippy::too_many_arguments)]
+fn ring_rows(tpl: &Template, pbatches: &mut [PBatch], time_ms: f64, once: bool, alpha: f64, fading: bool, world: &Transform3D,
+             tint: [f32; 3], scale: f32) -> f32 {
+    let gfx_alpha = alpha as f32;
+    if gfx_alpha <= HIDE_ALPHA {
+        return 0.0;
+    }
+    let mut ext = 0.0f32;
+    let global_loop = if once { NO_LOOP_MS } else { tpl.prog.global_loop };
+    for (r, b) in tpl.prog.rings.iter().zip(tpl.ring_pbatch.iter()) {
+        let Some(b) = b else {
+            continue;
+        };
+        if fading && r.has(EL_NO_FADE) {
+            continue;
+        }
+        let Some(st) = ring::ring_state(r, time_ms as f32, global_loop) else {
+            continue;
+        };
+        let pb = &mut pbatches[*b];
+        pb.rows.extend_from_slice(&gpu::ring_row(r, &st, pb.slots, gfx_alpha, tint, world));
+        pb.slots += ring::max_quads(r);
+        let mid = Vector3::new(st.pos[0] as f32, st.pos[1] as f32, st.pos[2] as f32);
+        let rad = gpu::ring_reach(r, &st);
+        pb.grow_bounds(*world * mid, rad * scale + 0.01);
+        ext = ext.max(mid.length() + rad);
+    }
+    ext
 }
 
 // G5: je sichtbarem Gitter der Instanz eine Zeile in sein Bündel -> weitester Punkt vom Ursprung der GFX (Raum der GFX, Kugel

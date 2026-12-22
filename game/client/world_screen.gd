@@ -477,6 +477,8 @@ func start(p_login, p_info: Dictionary, changing: bool = false) -> void:
 	_lt("Modelle")
 	await _prewarm_shaders()
 	_lt("Vorwärmen")
+	AttackFx.FwGfx.release_free_memory() # was das Laden kurz brauchte, zurück ans System (Performance-Fahrplan 4 R2)
+	_lt("Speicher zurückgeben")
 	_refresh_quests()
 	_hide_loading()
 	session.set_loading(false)

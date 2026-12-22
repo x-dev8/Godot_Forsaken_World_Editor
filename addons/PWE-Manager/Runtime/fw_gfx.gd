@@ -799,6 +799,32 @@ vec3 ribbon_vertex(int R, int P, int slot, vec2 corner, out vec4 color, out vec2
 	return xfp(em(R + 2), em(R + 3), em(R + 4), qrot(t_rot, p) + t_off);
 }
 
+// Ring 140 / Paraboloid 190 (G5, gpu.rs ring_row; Vergleichsrechnung ring.rs ring_quads): Ecke des Segments slot
+vec3 ring_vertex(int R, int slot, vec2 corner, out vec4 color, out vec2 uv) {
+	vec4 r1 = em(R + 1);
+	vec4 uvm = em(R + 6);
+	vec4 e7 = em(R + 7);
+	color = em(R + 5);
+	vec3 v;
+	if (e7.w > 0.5) {
+		int per = int(e7.y);
+		float part = (float(slot / per) + 1.0 - corner.y) / e7.x;
+		float ang = float((slot % per + int(corner.x + 0.5)) % per) * TAU_ / e7.y;
+		float z = r1.z * part;
+		float rad = sqrt(max(r1.y * z, 0.0));
+		v = vec3(rad * cos(ang), rad * sin(ang), z) * r1.w;
+		uv = vec2(0.5 + 0.5 * part * cos(ang), 0.5 - 0.5 * part * sin(ang));
+	} else {
+		float i = float(slot) + 1.0 - corner.y;
+		float ang = (i > e7.x - 0.5 ? 0.0 : i) * TAU_ / e7.x; // letzte Kante genau auf der ersten
+		float rad = mix(r1.y, r1.z, corner.x);
+		v = vec3(rad * cos(ang), mix(r1.w, e7.y, corner.x), rad * sin(ang));
+		uv = vec2(i / e7.x, 1.0 - corner.x);
+	}
+	uv = uv * uvm.xz + uvm.yw;
+	return xfp(em(R + 2), em(R + 3), em(R + 4), v);
+}
+
 void vertex() {
 	v_alive = 0.0;
 	v_dis_t = 0.0;
@@ -820,10 +846,11 @@ void vertex() {
 	int si = inst - int(r0.x);
 	int P = int(r0.y);
 	bool used = fw_rows > 0 && si >= 0 && float(si) < r0.z;
-	bool band = r0.w < -3.5; // Bänder an Partikeln (ptrail.rs): Partikel-Element im Block des Bands
+	bool band = r0.w < -3.5 && r0.w > -4.5; // Bänder an Partikeln (ptrail.rs): Partikel-Element im Block des Bands
 	if (r0.w < -1.5 && !band) {
 		if (used) {
-			if (r0.w < -2.5) world = ribbon_vertex(R, P, si, UV, v_color, v_uv);
+			if (r0.w < -4.5) world = ring_vertex(R, si, UV, v_color, v_uv);
+			else if (r0.w < -2.5) world = ribbon_vertex(R, P, si, UV, v_color, v_uv);
 			else world = grid_vertex(R, P, si, UV, v_color, v_uv);
 			v_dis_t = r1.x;{TL3}
 			v_alive = 1.0;
@@ -1043,6 +1070,14 @@ const PARTICLE_OUT = "\ttex_color *= v_color;\n\tALBEDO = tex_color.rgb;\n\tALPH
 static func available() -> bool:
 	return ClassDB.class_exists(PLAYER)
 
+# Speicher der C-Bibliothek (rust/src/heap.rs, Performance-Fahrplan 4 R2; ohne Laufzeit oder glibc: false): Bereiche begrenzen
+# (beim Programmstart) und Freies zurückgeben (hinter dem Ladebildschirm)
+static func limit_memory_pools(pools: int) -> bool:
+	return ClassDB.class_exists(RUNTIME) and ClassDB.class_call_static(RUNTIME, "limit_memory_pools", pools)
+
+static func release_free_memory() -> bool:
+	return ClassDB.class_exists(RUNTIME) and ClassDB.class_call_static(RUNTIME, "release_free_memory")
+
 static func compile_text(text: String) -> Dictionary:
 	if not ClassDB.class_exists(RUNTIME):
 		return {"ok": false, "data": PackedByteArray(), "problems": PackedStringArray(["native Laufzeit nicht geladen"]),
@@ -1133,7 +1168,7 @@ static func open_group(group: String) -> RefCounted:
 			_groups[group] = path + " fehlt (Leiste EXPORT, Schritt GFX-Pakete)"
 		else:
 			var pack: RefCounted = ClassDB.instantiate(PACK)
-			if pack.open(FileAccess.get_file_as_bytes(path)):
+			if pack.open_file(path): # nur das Verzeichnis im Speicher, die GFX einzeln nach Bedarf (R2)
 				_groups[group] = pack
 				if str(pack.error()) != "":
 					push_warning("%s: %s" % [path, pack.error()])
@@ -1175,7 +1210,7 @@ static func _dress(player: Node3D, key: String, textures: Callable) -> Node3D:
 # Material über alle GFX (C3: der Manager zeichnet je Material ein Bündel). Eine Textur, die es in den Spieldaten nicht gibt
 # (49 Dateien, 132 GFX), hält nichts auf: das Original zeichnet dann weiß mal Farbe (A3DGFXRenderSlotMan::RegisterSlot PS_NO_TEX,
 # m_pNoTex) wie die Knoten. strict: lädt eine vorhandene nicht, [] (der Manager spielt die GFX dann nicht)
-# gpu_particles (G3 / G5, Effekt-Manager): Partikel (120 - 125), Gitter und Bänder (element_info "gpu") bekommen den GPU-Shader
+# gpu_particles (G3 / G5, Effekt-Manager): Partikel (120 - 125), Gitter, Bänder und Ringe (element_info "gpu") bekommen den GPU-Shader
 # (PARTICLE_SHADER)
 static func element_materials(infos: Array, textures: Callable = Callable(), strict: bool = false,
 		gpu_particles: bool = false) -> Array:

@@ -175,6 +175,20 @@ fn pack_many() {
     assert_eq!(p.program_of("人物\\技能\\B.GFX").unwrap(), b);
     assert!(p.find("人物/技能/c.gfx").is_none());
     assert_eq!(p.texts_of_kind(pack::TEXT_TEXTURE), vec!["光效\\环.dds".to_string()]); // Textur nur einmal
+    // nur Kopf und Verzeichnis im Speicher (R2): dieselben Programme aus den einzeln gelesenen Blöcken
+    let n = pack::Pack::head_size(&bytes).unwrap();
+    assert!(n < bytes.len());
+    let h = pack::Pack::open_head(bytes[..n].to_vec(), bytes.len()).expect("Verzeichnis öffnet");
+    assert_eq!((h.count(), h.size(), h.held()), (2, bytes.len(), n));
+    for (path, want) in [("人物/技能/a.gfx", &a), ("人物/技能/b.gfx", &b)] {
+        let i = h.find(path).unwrap();
+        let (at, len) = h.block(i).unwrap();
+        assert_eq!(&h.program_block(&bytes[at..at + len]).unwrap(), want);
+        assert!(h.program(i).unwrap_err().contains("nicht geladen"));
+        assert!(h.program_block(&bytes[at..at + len - 4]).is_err());
+    }
+    assert!(pack::Pack::open_head(bytes[..n - 1].to_vec(), bytes.len()).is_err());
+    assert!(pack::Pack::open_head(bytes[..n].to_vec(), bytes.len() - 1).is_err());
     // jedes Byte verfälscht oder abgeschnitten: Fehler oder gültig, nie ein Absturz
     for i in 0..bytes.len() {
         let mut x = bytes.clone();
@@ -676,6 +690,70 @@ fn lights_and_rings() {
         x[i] ^= 0x5a;
         let _ = pack::read_single(&x);
         let _ = pack::read_single(&bytes[..i]);
+    }
+}
+
+// G5: Zeile eines Rings (gpu.rs ring_row), ausgewertet wie ring_vertex in fw_gfx.gd -> dieselben Vierecke wie ring_quads,
+// alle Ecken in der Kugel ring_reach
+#[test]
+fn ring_row_like_quads() {
+    use godot::prelude::{Basis, EulerOrder, Transform3D, Vector3};
+    let base = "MOXTVersion: 60\nGFXELEMENTCOUNT: 1\nGFXELEMENTID: 140\nName: R\nSrcBlend: 5\nDestBlend: 2\nRepeatCount: -1\n\
+                TexFile: a.dds\nTexRow: 2\nTexCol: 4\nTexInterval: 100\nRadius: 2\nHeight: 3\nPitch: 0.4\nSects: 12\n\
+                KEYPOINTCOUNT: 1\nStartTime: 0\nKEYPOINT:\nTimeSpan: -1\nPosition: 1.0, 2.0, 3.0\nColor: -2130723088\n\
+                Scale: 1.5\nDirection: 0.1, 0.2, 0.3, 0.9273618\nRad_2D: 0.7\nCTRLMETHODCOUNT: 0\n";
+    let r0 = { let mut r = compile(base).program.rings[0].clone(); r.start = 0.0; r };
+    let mut tile = r0.clone();
+    tile.flags |= EL_TILE;
+    tile.speed1 = 0.3;
+    tile.speed2 = -0.2;
+    let mut center = r0.clone();
+    center.rflags |= RI_ORG_CENTER | RI_NO_HEI_SCALE;
+    center.sects = 0; // Vorgabe 36
+    let mut shell = r0.clone();
+    shell.rflags |= RI_PARABOLOID;
+    shell.sects = 72;
+    let world = Transform3D::new(Basis::from_euler(EulerOrder::XYZ, Vector3::new(0.3, 1.1, -0.4)) * 1.7, Vector3::new(10.0, -4.0, 7.0));
+    for (name, r) in [("Kegel", &r0), ("Kacheln", &tile), ("Mitte", &center), ("Paraboloid", &shell)] {
+        let st = crate::ring::ring_state(r, 730.0, 1.0e9).expect(name);
+        let row = crate::gpu::ring_row(r, &st, 5, 0.5, [0.5, 1.0, 1.0], &world);
+        assert_eq!(row[0], [5.0, 0.0, crate::ring::max_quads(r) as f32, crate::gpu::RING_MARK], "{name}");
+        let (e1, uvm, e7) = (row[1], row[6], row[7]);
+        let corner = |slot: usize, cx: f32, cy: f32| -> (Vector3, [f32; 2]) {
+            let (v, uv) = if e7[3] > 0.5 {
+                let per = e7[1] as usize;
+                let part = ((slot / per) as f32 + 1.0 - cy) / e7[0];
+                let ang = ((slot % per + (cx + 0.5) as usize) % per) as f32 * std::f32::consts::TAU / e7[1];
+                let z = e1[2] * part;
+                let rad = (e1[1] * z).max(0.0).sqrt();
+                (Vector3::new(rad * ang.cos(), rad * ang.sin(), z) * e1[3], [0.5 + 0.5 * part * ang.cos(), 0.5 - 0.5 * part * ang.sin()])
+            } else {
+                let u = (slot as f32 + 1.0 - cy) / e7[0];
+                let ang = u * std::f32::consts::TAU;
+                let rad = e1[1] + (e1[2] - e1[1]) * cx;
+                (Vector3::new(rad * ang.cos(), e1[3] + (e7[1] - e1[3]) * cx, rad * ang.sin()), [u, 1.0 - cx])
+            };
+            let m = |k: usize| row[k][0] * v.x + row[k][1] * v.y + row[k][2] * v.z + row[k][3];
+            (Vector3::new(m(2), m(3), m(4)), [uv[0] * uvm[0] + uvm[1], uv[1] * uvm[2] + uvm[3]])
+        };
+        let reach = crate::gpu::ring_reach(r, &st) + 0.0001;
+        let mid = Vector3::new(st.pos[0] as f32, st.pos[1] as f32, st.pos[2] as f32);
+        let mut q = Quad::default();
+        let mut slot = 0;
+        crate::ring::ring_quads(r, 730.0, 1.0e9, 0.5, [0.5, 1.0, 1.0], &mut q, &mut |qd: &Quad| {
+            for (k, c) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].iter().enumerate() {
+                let (p, uv) = corner(slot, c.0, c.1);
+                let l = Vector3::new(qd.pos[k][0], qd.pos[k][1], qd.pos[k][2]);
+                assert!((p - world * l).length() < 0.0001, "{name} Segment {slot} Ecke {k}: {p} statt {}", world * l);
+                assert!((uv[0] - qd.uv[k][0]).abs() < 0.0001 && (uv[1] - qd.uv[k][1]).abs() < 0.0001, "{name} UV {uv:?} statt {:?}", qd.uv[k]);
+                assert!((l - mid).length() <= reach, "{name}: Ecke außerhalb der Kugel");
+            }
+            for a in 0..4 {
+                assert!((row[5][a] - qd.color[a]).abs() < 0.0001, "{name} Farbe");
+            }
+            slot += 1;
+        });
+        assert_eq!(slot, crate::ring::max_quads(r), "{name}: Vierecke");
     }
 }
 

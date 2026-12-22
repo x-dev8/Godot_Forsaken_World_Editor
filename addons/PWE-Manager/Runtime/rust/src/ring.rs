@@ -26,40 +26,66 @@ fn tan_limited(tan: f32, limit: f32) -> f32 {
     }
 }
 
-// Vierecke des Rings zur GFX-Zeit active (ms); out bekommt jedes Viereck (Raum der GFX, Farbe schon mal gfx_alpha und tint -
-// der Farbe des Partikels, an dem der Ring als Kopie hängt, sonst weiß)
-pub fn ring_quads(r: &Ring, active: f32, global_loop: f32, gfx_alpha: f32, tint: [f32; 3], q: &mut Quad,
-                  out: &mut dyn FnMut(&Quad)) {
-    q.warp_tl = false; // das Viereck teilt sich der Manager mit den Decals (eval.rs Quad.warp_tl)
+// Zustand eines Rings zu einer Zeit: alles, was für jedes Viereck gleich ist (Prozessor: ring_quads, Grafikkarte: gpu.rs
+// ring_row und ring_vertex in fw_gfx.gd)
+pub struct RingState {
+    pub t_el: f32,       // ms seit StartTime
+    pub color: [f32; 4], // Farbe des Keypoints (ohne Alpha der GFX und Tönung)
+    pub rot: [f64; 4],
+    pub pos: [f64; 3],
+    pub scale: f32,      // Scale des Keypoints
+    // Kegel: Radius unten / oben, Höhe unten / oben, schon mal RadScale / HeiScale
+    pub r_bot: f32,
+    pub r_top: f32,
+    pub y_bot: f32,
+    pub y_top: f32,
+    pub uv: [f32; 4],    // Bildkoordinaten (u * x + y, v * z + w): Bildfolge ab StartTime bzw. Kacheln mit Verschieben
+}
+
+pub fn segments(r: &Ring) -> u32 {
+    if r.sects == 0 { DEFAULT_SECTS } else { r.sects }
+}
+
+// Paraboloid 190 (S3i)
+pub fn shell(r: &Ring) -> bool {
+    r.rflags & RI_PARABOLOID != 0
+}
+
+// Ringe eines Paraboloids zu PARABOLOID_SEGS Feldern
+pub fn shell_rings(r: &Ring) -> u32 {
+    (segments(r) / PARABOLOID_SEGS).max(1)
+}
+
+// Vierecke eines Rings
+pub fn max_quads(r: &Ring) -> usize {
+    (if shell(r) { shell_rings(r) * PARABOLOID_SEGS } else { segments(r) }) as usize
+}
+
+pub fn ring_state(r: &Ring, active: f32, global_loop: f32) -> Option<RingState> {
     if r.keypoints.is_empty() {
-        return;
+        return None;
     }
     let (start, total) = (r.start as f64, r.total as f64);
     let cur = kpeval::element_time(active as f64, global_loop as f64, start, total, r.repeat as f64, r.delay as f64);
     if !(r.has(EL_ENDLESS) || (cur >= start && cur <= total)) {
-        return;
+        return None;
     }
     let span = (cur - start).max(0.0);
-    q.t_el = span as f32; // S3f: Elementzeit (Pixel-Shader)
     let mut st = kpeval::evaluate(&r.keypoints, span);
     if !crate::bind::apply(r.bind.as_deref(), &mut st, active as f64, global_loop as f64) {
-        return; // BindEle: Ziel nicht aktiv
+        return None; // BindEle: Ziel nicht aktiv
     }
-    let color = [st.color[0] as f32 * tint[0], st.color[1] as f32 * tint[1], st.color[2] as f32 * tint[2], st.color[3] as f32 * gfx_alpha];
 
     // Form
     let half_h = 0.5 * r.height;
     let d_radius = half_h * tan_limited(r.pitch.tan(), r.radius / half_h);
-    let r_top = r.radius - d_radius;
-    let r_bot = r.radius + d_radius;
     let (y_top, y_bot) = if r.rflags & RI_ORG_CENTER != 0 { (half_h, -half_h) } else { (r.height, 0.0) };
     let k_scale = st.scale as f32;
     let rs = if r.rflags & RI_NO_RAD_SCALE != 0 { 1.0 } else { k_scale };
     let hs = if r.rflags & RI_NO_HEI_SCALE != 0 { 1.0 } else { k_scale };
     // Drehung: Keypoint-Richtung * (Rad_2D um Y, Paraboloid um Z)
-    let shell = r.rflags & RI_PARABOLOID != 0;
     let (sr, cr) = (st.rad * 0.5).sin_cos();
-    let qy = if shell { [0.0, 0.0, sr, cr] } else { [0.0, sr, 0.0, cr] };
+    let qy = if shell(r) { [0.0, 0.0, sr, cr] } else { [0.0, sr, 0.0, cr] };
     let d = st.dir;
     let rot = [
         d[3] * qy[0] + d[0] * qy[3] + d[1] * qy[2] - d[2] * qy[1],
@@ -67,34 +93,54 @@ pub fn ring_quads(r: &Ring, active: f32, global_loop: f32, gfx_alpha: f32, tint:
         d[3] * qy[2] + d[2] * qy[3] + d[0] * qy[1] - d[1] * qy[0],
         d[3] * qy[3] - d[0] * qy[0] - d[1] * qy[1] - d[2] * qy[2],
     ];
-    let place = |radius: f32, y: f32, ang: f32| -> [f32; 3] {
-        let v = [(radius * ang.cos() * rs) as f64, (y * hs) as f64, (radius * ang.sin() * rs) as f64];
-        let w = kpeval::qrot(rot, v);
-        [(w[0] + st.pos[0]) as f32, (w[1] + st.pos[1]) as f32, (w[2] + st.pos[2]) as f32]
-    };
 
-    // Bildkoordinaten: Bildfolge ab StartTime bzw. Kacheln mit Verschieben
+    // Bildkoordinaten
     let cols = r.tex_col.max(1.0);
     let rows = r.tex_row.max(1.0);
-    let interval = r.tex_interval.max(1.0);
     let el_ms = span as f32;
-    let frame = ((el_ms / interval).floor()) % (cols * rows);
-    let tile = r.has(EL_TILE);
-    let shift = [el_ms / 1000.0 * r.speed1, el_ms / 1000.0 * r.speed2];
-    let uv_of = |u: f32, v: f32| -> [f32; 2] {
-        if tile {
-            [u * cols + shift[0], v * rows + shift[1]]
-        } else {
-            [(frame % cols + u) / cols, ((frame / cols).floor() + v) / rows]
-        }
+    let uv = if r.has(EL_TILE) {
+        [cols, el_ms / 1000.0 * r.speed1, rows, el_ms / 1000.0 * r.speed2]
+    } else {
+        let frame = ((el_ms / r.tex_interval.max(1.0)).floor()) % (cols * rows);
+        [1.0 / cols, (frame % cols) / cols, 1.0 / rows, (frame / cols).floor() / rows]
     };
+    Some(RingState {
+        t_el: el_ms,
+        color: st.color.map(|c| c as f32),
+        rot,
+        pos: st.pos,
+        scale: k_scale,
+        r_bot: (r.radius + d_radius) * rs,
+        r_top: (r.radius - d_radius) * rs,
+        y_bot: y_bot * hs,
+        y_top: y_top * hs,
+        uv,
+    })
+}
 
-    let sects = if r.sects == 0 { DEFAULT_SECTS } else { r.sects };
+// Vierecke des Rings zur GFX-Zeit active (ms); out bekommt jedes Viereck (Raum der GFX, Farbe schon mal gfx_alpha und tint -
+// der Farbe des Partikels, an dem der Ring als Kopie hängt, sonst weiß)
+pub fn ring_quads(r: &Ring, active: f32, global_loop: f32, gfx_alpha: f32, tint: [f32; 3], q: &mut Quad,
+                  out: &mut dyn FnMut(&Quad)) {
+    q.warp_tl = false; // das Viereck teilt sich der Manager mit den Decals (eval.rs Quad.warp_tl)
+    let Some(st) = ring_state(r, active, global_loop) else {
+        return;
+    };
+    q.t_el = st.t_el; // S3f: Elementzeit (Pixel-Shader)
+    let rot = st.rot;
+    let k_scale = st.scale;
+    let place = |radius: f32, y: f32, ang: f32| -> [f32; 3] {
+        let w = kpeval::qrot(rot, [(radius * ang.cos()) as f64, y as f64, (radius * ang.sin()) as f64]);
+        [(w[0] + st.pos[0]) as f32, (w[1] + st.pos[1]) as f32, (w[2] + st.pos[2]) as f32]
+    };
+    let uv_of = |u: f32, v: f32| -> [f32; 2] { [u * st.uv[0] + st.uv[1], v * st.uv[2] + st.uv[3]] };
+
+    let sects = segments(r);
     q.visible = true;
     q.corners = 4;
-    q.color = color;
-    if shell {
-        let n = (sects / PARABOLOID_SEGS).max(1);
+    q.color = [st.color[0] * tint[0], st.color[1] * tint[1], st.color[2] * tint[2], st.color[3] * gfx_alpha];
+    if shell(r) {
+        let n = shell_rings(r);
         let ang = |j: u32| std::f32::consts::TAU / PARABOLOID_SEGS as f32 * (j % PARABOLOID_SEGS) as f32;
         // (Ecke im Raum der GFX, Bildkoordinate); verschiedene Vorzeichen von Coeff und Höhe: Radius 0 (wie die Knoten)
         let at = |i: u32, j: u32| -> ([f32; 3], [f32; 2]) {
@@ -125,10 +171,10 @@ pub fn ring_quads(r: &Ring, active: f32, global_loop: f32, gfx_alpha: f32, tint:
         let a0 = u0 * std::f32::consts::TAU;
         let a1 = u1 * std::f32::consts::TAU;
         // Ecken: unten i+1, oben i+1, oben i, unten i -> Dreiecke (0, 1, 2), (0, 2, 3) mit der Diagonale unten i+1 - oben i
-        q.pos[0] = place(r_bot, y_bot, a1);
-        q.pos[1] = place(r_top, y_top, a1);
-        q.pos[2] = place(r_top, y_top, a0);
-        q.pos[3] = place(r_bot, y_bot, a0);
+        q.pos[0] = place(st.r_bot, st.y_bot, a1);
+        q.pos[1] = place(st.r_top, st.y_top, a1);
+        q.pos[2] = place(st.r_top, st.y_top, a0);
+        q.pos[3] = place(st.r_bot, st.y_bot, a0);
         q.uv[0] = uv_of(u1, 1.0);
         q.uv[1] = uv_of(u1, 0.0);
         q.uv[2] = uv_of(u0, 0.0);
