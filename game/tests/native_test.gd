@@ -60,6 +60,11 @@ extends SceneTree
 # Zaubern (attack_fx.gd launch / resolve, 2026-12-22): Naturwut und Segen des Lebens mit den Zeiten des Servers, nativ und als
 # Knoten-Szene - der Effekt am Ziel läuft je Zaubern nur einmal, die beiden Zahlen der Naturwut kommen mit ihren Blitzen, der Tod
 # des Ziels nicht vorher; ein abgebrochenes und ein wiederholtes Zaubern halten nichts zurück.
+# S3h - S3k (die letzten Element-Arten, seitdem ist jede GFX der Spieldaten nativ): Kopien von Modellen und Ringen an Partikeln;
+# ECModel 230 - Folge der Grundaktionen mit ihren Durchläufen, dauerhafte GFX (CoGfx) am Modell und Ereignisse der Aktion laufen als
+# Instanzen des Managers, enden mit der GFX und beginnen beim nächsten Abspielen neu; Blitz-Endpunkte an Haken; das Modell lädt auch
+# ohne Spieldaten (umgewandelte Szene). Werte aus anderen Dateien im Paketbau (RefPoint 122, PhysParams 220). Fehlt eine Textur in
+# den Spieldaten, läuft die GFX trotzdem nativ (weiß mal Farbe wie im Original); lädt eine vorhandene nicht, bleibt sie Knoten-GFX.
 # Aufrufe über ClassDB: fehlt die Erweiterung, meldet der Test das, statt am Klassennamen zu scheitern.
 # Ende: "NATIV-TEST OK" (Exit 0) oder "NATIV-TEST FEHLER" (Exit 1).
 # ====================================================
@@ -74,7 +79,9 @@ const GfxPacks = preload("res://addons/PWE-Manager/Export/client_gfx.gd")
 const PACK_TEST_DIR = "user://native_test/gfx_pakete"
 const MISSING_GFX = "gibt/es/nicht.gfx"
 const SKILL_GFX = "res://addons/PWE-Manager/Data/skill_gfx.json"
-const NOT_NATIVE = "人物/武器效果/普通_人类女牧师权杖07_00亮.gfx" # Element 190 (Paraboloid): noch nicht nativ
+# Seit S3k sind alle GFX der Spieldaten nativ: für die Tests des Wegs "nicht nativ" bekommt diese hier für die Dauer des Tests eine
+# Fassung in GFX_Edit mit einer Element-Art, die es dort nicht gibt (151)
+const NOT_NATIVE = "人物/武器效果/普通_人类女牧师权杖07_00亮.gfx"
 const FIRST_SUFFIX = ["Vec", "TexSpeed", "NoScale", "OrgPt", "GridVector"] # gfx_parser.gd: schon das erste Vorkommen mit _1
 const BENCH_COUNT = 2000
 const BENCH_STEPS = 300
@@ -151,6 +158,7 @@ func _run() -> void:
 		_check("Partikel %d x %d Schritte: Rust %.3f ms, GDScript %.1f ms (%.0fx), Prüfsumme %.6f / %.6f" % [BENCH_COUNT, BENCH_STEPS,
 			t_native / 1000.0, t_script / 1000.0, float(t_script) / maxf(1.0, t_native), native, script],
 			absf(native - script) <= 1e-9 * maxf(1.0, absf(script)) and t_native < t_script)
+		_make_not_native()
 		_check_compiler()
 		_check_model()
 		_check_writer()
@@ -173,12 +181,41 @@ func _run() -> void:
 		_check_s3g2()
 		_check_s3g_ribbons()
 		_check_warp_original()
+		await _check_s3k()
+		_check_no_texture()
 		await _check_cast()
+		_drop_not_native()
 	Sources.release()
 	Parser.release_decoder()
 	FwGfx.release()
 	print("NATIV-TEST %s (%d Prüfungen)" % ["OK" if failures == 0 else "FEHLER", checks])
 	quit(0 if failures == 0 else 1)
+
+var _made = [] # für NOT_NATIVE angelegt: Datei, dann Ordner von innen nach außen
+
+func _make_not_native() -> void:
+	var file = Sources.gfx_file(NOT_NATIVE)
+	var target = Parser.edit_path_for(file)
+	if FileAccess.file_exists(target):
+		_check("%s gibt es schon (wird nicht angefasst)" % target, false)
+		return
+	var text = "\n".join(Parser._decoder().read_lines(file))
+	_made = [target]
+	var d = target.get_base_dir()
+	while not DirAccess.dir_exists_absolute(d):
+		_made.append(d)
+		d = d.get_base_dir()
+	DirAccess.make_dir_recursive_absolute(target.get_base_dir())
+	var f = FileAccess.open(target, FileAccess.WRITE)
+	f.store_string(text.replace("GFXELEMENTID: 190", "GFXELEMENTID: 151"))
+	f.close()
+	Sources.forget_edited()
+
+func _drop_not_native() -> void:
+	for p in _made:
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(p))
+	_made.clear()
+	Sources.forget_edited()
 
 # Zaubern mit den Zeiten des Servers (Naturwut: Treffer nach 2,0 und 2,5 s, Segen des Lebens nach 2,7 s) - beide Wege zugleich
 func _check_cast() -> void:
@@ -781,7 +818,7 @@ func _check_containers() -> void:
 	var top = CONTAINER_GFX[0].to_lower()
 	var broken = {}
 	for k in texts:
-		broken[k] = texts[k] if k == top else "MOXTVersion: 93\nGFXELEMENTCOUNT: 1\nGFXELEMENTID: 230\nName: E\n"
+		broken[k] = texts[k] if k == top else "MOXTVersion: 93\nGFXELEMENTCOUNT: 1\nGFXELEMENTID: 151\nName: E\n"
 	var r: Dictionary = ClassDB.class_call_static(CLASS, "build_pack", broken)
 	var why = PackedStringArray(r["skipped"].get(top, PackedStringArray()))
 	var cut: Dictionary = ClassDB.class_call_static(CLASS, "build_pack", {top: texts[top]})
@@ -1131,6 +1168,191 @@ func _check_s3d() -> void:
 	node.free()
 	mgr.release()
 	mgr.free()
+
+const COPY_GFX = {"怪物/击中/冰封击中.gfx": 3, "怪物/通用/小飞船加速火.gfx": 3} # Kopien an Partikeln -> gezeigte bei 900 ms
+const TORCH_GFX = "人物/技能/人类男火把动作.gfx" # ECModel 230: Fackel mit drei Flammen (CoGfx)
+const MARK_GFX = "策划联入/猎手标记.gfx" # ECModel 230: nur eine GFX als Ereignis der Aktion
+const WINGS_GFX = "人物/时装/巨人装备四级子效果.gfx" # ECModel 230: Flügel, viele Ereignisse, Blitze zwischen Haken
+const PLANE_GFX = "程序联入/坐骑效果子二.gfx" # 2 x Partikel auf Modellflächen (122)
+const PHYS_GFX = "怪物/技能/独眼巨怪技能1_脚下爆炸效果.gfx" # Physik-Partikel 220
+
+func _check_s3k() -> void:
+	var packs = GfxPacks.new()
+	var data = []
+	for p in [PLANE_GFX, PHYS_GFX]:
+		var file = Sources.gfx_file(p)
+		var text = "\n".join(Parser._decoder().read_lines(file))
+		var full = packs.with_data(text, file, Sources.importer())
+		var bare: Dictionary = ClassDB.class_call_static(CLASS, "compile_gfx", text)
+		var ok = FwGfx.compile_text(full)
+		data.append([full.count("\nRefPoint: "), full.count("\nPhysParams: "), bare["problems"].size(), ok["ok"], str(ok.get("problems", ""))])
+	_check("S3k: Werte aus anderen Dateien - RefPoint %d (2 x 128), PhysParams %d; ohne sie abgelehnt (%d / %d Gründe), mit ihnen nativ %s / %s %s" % [
+		data[0][0], data[1][1], data[0][2], data[1][2], data[0][3], data[1][3], str(packs.warnings)], data[0][0] == 256 and data[1][1] == 1
+		and data[0][2] > 0 and data[1][2] > 0 and data[0][3] and data[1][3] and packs.warnings.is_empty())
+	var texts = _texts_with_subs(COPY_GFX.keys() + [TORCH_GFX, MARK_GFX, WINGS_GFX])
+	for p in [TORCH_GFX, MARK_GFX, WINGS_GFX]:
+		texts.merge(_texts_with_subs(_ecm_gfx(p)))
+	var m: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
+	m.add_pack(FwGfx.open_pack(ClassDB.class_call_static(CLASS, "build_pack", texts)["data"]))
+	root.add_child(m)
+	m.set_process(false)
+	for p in COPY_GFX:
+		var prepared = FwGfx.prepare(m, p)
+		var h = m.play(p, Transform3D.IDENTITY)
+		for t in [100.0, 900.0]:
+			m.set_time(h, t)
+			m.advance(0.0)
+		var shown = 0
+		var ready = 0
+		for k in m.dummy_kids(h, 0):
+			if m.is_shown(k):
+				shown += 1
+				var hs = m.model_nodes(k)
+				ready += 1 if hs.is_empty() or (hs[0].visible and hs[0].driver._model != null) else 0
+		m.stop(h)
+		_check("S3h: Kopien an Partikeln %s: vorbereitet %s, gezeigt %d (erwartet %d, bereit %d), nach stop laufend %d" % [p, prepared, shown,
+			COPY_GFX[p], ready, m.live_count()], prepared and shown == COPY_GFX[p] and ready == shown and m.live_count() == 0)
+	# Ablauf einer kombinierten Aktion (A3DCombActDynData): a einmal, b dreimal (Zeitachse springt zurück), c einmal
+	var e = load("res://addons/PWE-Manager/Runtime/fw_gfx_ecm.gd").new()
+	e._parts = [[&"a", 1000.0, 1, 0.0], [&"b", 500.0, 3, 1000.0], [&"c", 200.0, 1, 1500.0]]
+	var line = []
+	for t in [999.0, 1700.0, 2600.0, 5000.0]:
+		var st = e._state(t)
+		line.append([st["part"], st["loop"], int(st["line"])])
+	e.loops = -1
+	var again = e._state(2800.0)
+	e.free()
+	_check("S3k: Zeitachse der Aktion %s, endlos im zweiten Durchlauf %s" % [str(line), str(again)],
+		line == [[0, 0, 999], [1, 1, 1200], [2, 0, 1600], [2, 0, 1700]] and again["whole"] == 1 and again["part"] == 0 and is_equal_approx(again["pos"], 100.0))
+	# Fackel: drei CoGfx als Instanzen am bewegten Modell, Ende und Neubeginn mit demselben Halter
+	var torch_ok = FwGfx.prepare(m, TORCH_GFX)
+	var h1 = m.play(TORCH_GFX, Transform3D(Basis(Vector3.UP, 0.5), Vector3(3, 1, -2)))
+	m.set_time(h1, 450.0)
+	m.advance(0.0)
+	await process_frame
+	m.advance(0.016)
+	var holder = m.model_nodes(h1)[0]
+	var off = 0.0
+	for c in holder._slots:
+		off = maxf(off, c.global_transform.origin.distance_to(m.placement(c.handle).origin) if c.playing() else INF)
+	var run = m.live_count()
+	var pos = holder.driver._player.current_animation_position
+	m.stop(h1)
+	await process_frame
+	var left = m.live_count()
+	var h2 = m.play(TORCH_GFX, Transform3D.IDENTITY)
+	m.advance(0.016)
+	await process_frame
+	var same = m.model_nodes(h2)[0] == holder and holder._slots.all(func(c): return c.playing())
+	m.stop(h2)
+	await process_frame
+	_check("S3k: Fackel vorbereitet %s, %d CoGfx (laufend %d), Abstand zum Platz am Modell bis %.5f m, Aktion bei %.3f s; nach stop %d, wieder abgespielt %s, danach %d" % [
+		torch_ok, holder._slots.size(), run, off, pos, left, same, m.live_count()], torch_ok and holder._slots.size() == 3 and run >= 4
+		and off < 0.001 and absf(pos - 0.466) < 0.02 and left == 0 and same and m.live_count() == 0)
+	# Zielmarke: die GFX kommt als Ereignis, je Durchlauf nur einmal; unsichtbar läuft sie weiter statt neu zu beginnen
+	var mark_ok = FwGfx.prepare(m, MARK_GFX)
+	var h3 = m.play(MARK_GFX, Transform3D.IDENTITY)
+	for k in 4:
+		m.advance(0.05)
+		await process_frame
+	var mh = m.model_nodes(h3)[0]
+	var first = mh._live.map(func(l): return l[0])
+	for k in 4:
+		m.advance(0.05)
+		await process_frame
+	var still = mh._live.map(func(l): return l[0])
+	m.fade_out(h3, 500.0)
+	for k in 6:
+		m.advance(0.05)
+		await process_frame
+	var faded = float(m.gfx_alpha(first[0])) if not first.is_empty() and m.alive(first[0]) else -1.0
+	for k in 6:
+		m.advance(0.05)
+		await process_frame
+	_check("S3k: Zielmarke vorbereitet %s, Ereignis läuft %s und startet nicht doppelt %s, blendet mit der GFX aus (Alpha %.2f), danach laufend %d" % [
+		mark_ok, str(first), first == still, faded, m.live_count()], mark_ok and first.size() == 1 and first == still and faded > 0.0
+		and faded < 0.6 and m.live_count() == 0)
+	# Flügel: über die ganze Aktion alle Ereignisse, die Blitze bekommen beide Enden von ihren Haken
+	var wings_ok = FwGfx.prepare(m, WINGS_GFX)
+	var h4 = m.play(WINGS_GFX, Transform3D.IDENTITY)
+	var fired = {}
+	var ends = 0
+	var wh = null
+	for k in 120:
+		m.advance(0.05)
+		await process_frame
+		wh = m.model_nodes(h4)[0] if not m.model_nodes(h4).is_empty() else wh
+		for l in wh._live:
+			fired[l[0]] = true
+			ends = maxi(ends, l[3].size())
+	var evs = wh.events.size()
+	m.stop(h4)
+	await process_frame
+	_check("S3k: Flügel vorbereitet %s, Folge %s, %d Ereignisse, in 6 s %d gestartet, Blitz-Enden je Ereignis %d, nach stop laufend %d" % [wings_ok,
+		str(wh.seq), evs, fired.size(), ends, m.live_count()], wings_ok and evs > 20 and fired.size() >= evs and ends == 2 and m.live_count() == 0)
+	m.release()
+	m.free()
+	# wie der exportierte Client: die umgewandelte Szene (Leiste EXPORT, Schritt GFX-Pakete) statt der .ecm
+	var imp = load("res://addons/PWE-Manager/ECM/ecm_importer.gd").new(Sources.data_root())
+	imp.runtime = true
+	var ecm = "Models\\特效用ECM\\巨人翅膀04\\巨人翅膀04.ecm"
+	var conv: String = imp.converted_ecm(imp.find_game_file(ecm))
+	if conv == "":
+		print("NATIV-TEST: Hinweis  S3k umgewandeltes ECModel übersprungen: %s fehlt (Leiste EXPORT)" % ecm)
+		return
+	var sc: PackedScene = imp.source_ecm(ecm)["scene"]
+	var seq = FwGfx.ecm_sequence(sc, "动作1")
+	var params = 0
+	for ev in FwGfx._root_meta(sc, "action_events", {}).get("动作1", []):
+		params += ev.get("params", []).size()
+	_check("S3k: Flügel aus der umgewandelten Szene %s, Folge %s, %d Blitz-Endpunkte" % [sc.resource_path, str(seq), params],
+		sc.resource_path == conv and seq.get("base", []).size() == 5 and params > 0)
+
+const NO_TEX_GFX = "人物/技能/刺客/刺客奇袭_第2次刀光效果.gfx" # Blitze mit 轨迹\\113轨迹.dds, das es in den Spieldaten nicht gibt
+
+# Texturen, die nicht laden: alle vorhandenen (find_game_file) oder nur fehlende
+class TexSource:
+	var there = true
+	func texture(_path: String) -> Texture2D:
+		return null
+	func find_game_file(rel: String) -> String:
+		return "res://" + rel if there else ""
+
+func _check_no_texture() -> void:
+	var infos = [{"texture": "gibt\\es_nicht.dds", "blend_add": true, "z_off": false, "src_one": false, "priority": 0}]
+	var src = TexSource.new()
+	var broken = FwGfx.element_materials(infos, Callable(src, "texture"), true).size()
+	src.there = false
+	var white = FwGfx.element_materials(infos, Callable(src, "texture"), true)
+	var m: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
+	m.add_pack(FwGfx.open_pack(ClassDB.class_call_static(CLASS, "build_pack", _texts_with_subs([NO_TEX_GFX]))["data"]))
+	var gone = Array(m.element_infos(NO_TEX_GFX)).filter(func(i): return Sources.importer().find_game_file("gfx/textures/"
+		+ str(i["texture"]).replace("\\", "/")) == "").size()
+	var ok = FwGfx.prepare(m, NO_TEX_GFX)
+	m.release()
+	m.free()
+	_check("Fehlende Textur: vorhandene, die nicht lädt -> %d Materialien, nicht in den Spieldaten -> %d ohne TexFile; %s mit %d solchen Elementen nativ vorbereitet %s" % [
+		broken, white.size(), NO_TEX_GFX, gone, ok], broken == 0 and white.size() == 1 and white[0].get_shader_parameter("TexFile") == null
+		and gone > 0 and ok)
+
+# GFX an den ECModels einer GFX: ihre CoGfx und die Ereignisse der gespielten Aktion
+func _ecm_gfx(path: String) -> Array:
+	var out = []
+	var d: Dictionary = {}
+	for line in Parser._decoder().read_lines(Sources.gfx_file(path)):
+		var k = str(line).get_slice(": ", 0)
+		if k in ["ECMPath", "ECMActName"]:
+			d[k] = str(line).substr(k.length() + 2).strip_edges()
+	var sc: PackedScene = Sources.ecm(d["ECMPath"])["scene"]
+	for e in FwGfx._root_meta(sc, "action_events", {}).get(d["ECMActName"], []):
+		if int(e["type"]) == 100:
+			out.append(str(e["files"][0]).replace("\\", "/"))
+	var inst = sc.instantiate()
+	for n in inst.find_children("*", "", true, false):
+		if n.has_meta(&"gfx_path"):
+			out.append(str(n.get_meta(&"gfx_path")).replace("\\", "/"))
+	inst.free()
+	return out
 
 # S3e: GFX ohne Elemente und Container mit einer Unter-GFX, die es in den Spieldaten nicht gibt, laufen nativ wie die Knoten:
 # die leere zeichnet nichts und endet nicht von selbst; der Container legt für die fehlende Unter-GFX keine Kind-Instanz an

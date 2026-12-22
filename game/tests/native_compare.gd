@@ -3,7 +3,7 @@ extends SceneTree
 # ====================================================
 # Bildvergleich und Zeitmessung Knoten-GFX <-> native Laufzeit (Performance-Fahrplan 3, N2 Durchstich), mit Fenster:
 #   godot --path <Projekt> --resolution 640x400 [--rendering-method gl_compatibility] \
-#         -s res://game/tests/native_compare.gd -- [--shots=<Ordner>] [--bench] [--only=<Nr.>]
+#         -s res://game/tests/native_compare.gd -- [--shots=<Ordner>] [--bench] [--only=<Nr.>] [--ab=<Nr.>] [--bis=<Nr.>]
 # Je GFX aus GFX_LIST (Decals 100 / 101 / 102, alle Controller-Arten 100 - 111 der Decals, Bildfolgen, Kacheln, Spiegeln,
 # Bahnen, 2D): die Knoten-GFX wie im Editor / Client (gfx_parser.gd build_file_node + create_id_200.gd build_elements, Kopf
 # mit Time_Manual) und derselbe Text über den Übersetzer (FwGfxRuntime.compile_gfx) als FwGfxPlayer (Runtime/fw_gfx.gd
@@ -25,6 +25,8 @@ extends SceneTree
 # BindEle (BIND_LIST, S3b): Abspieler gegen Manager; die Knoten ohne BindEle nur zur Auskunft.
 # Pfade an Decals / Partikel-Emittern / Bändern (PATH_EL_LIST, NODES_INFO, S3g) und das Warp-Band über einem Band (NODES_INFO,
 # S3j): wie das Original - Abspieler gegen Manager, die Knoten nur zur Auskunft.
+# ART_*-Listen (S3h - S3k): die letzten Element-Arten; was die Knoten nicht wie das Original zeigen (Kopien an Partikeln, ECModel
+# 230, Physik), nur zur Auskunft. --ab / --bis: nur dieser Teil der Liste, um mehrere Läufe nebeneinander zu starten.
 # Ende: "NATIV-BILDVERGLEICH OK" (Exit 0) oder "NATIV-BILDVERGLEICH FEHLER".
 # ====================================================
 
@@ -32,6 +34,7 @@ const FwGfx = preload("res://addons/PWE-Manager/Runtime/fw_gfx.gd")
 const Builder = preload("res://addons/PWE-Manager/GFX/create_id_200.gd")
 const Parser = preload("res://addons/PWE-Manager/GFX/gfx_parser.gd")
 const Sources = preload("res://addons/PWE-Manager/GFX/gfx_sources.gd")
+const GfxPacks = preload("res://addons/PWE-Manager/Export/client_gfx.gd")
 const TMP = "user://native_compare"
 const Renderer = preload("../client/renderer.gd")
 
@@ -202,6 +205,34 @@ const PATH_EL_LIST = [
 	"程序联入/指向标子效果.gfx", # Decals 102 mit Bahn 102 vor dem Pfad, Partikel
 	"怪物/击中/噩梦击中子.gfx", # Decals 100 und Bänder auf Pfaden, Partikel
 ]
+# S3h - S3k: die letzten Element-Arten. ART_LIST gegen die Knoten wie GFX_LIST, ART_MODEL_LIST wie MODEL_LIST; ART_INFO_LIST
+# Abspieler gegen Manager wie BIND_LIST (die Knoten zeigen dort weniger bzw. anderen Zufall), ART_COPY_LIST nur der Manager
+# (Kopien an Partikeln zeigt der Abspieler nicht, die Knoten lassen sie weg): etwas muss zu sehen sein. Nummern nach PATH_EL_LIST.
+const ART_LIST = [
+	"人物/武器效果/普通_人类女牧师权杖07_00亮.gfx", # Paraboloid 190
+	"人物/通用/精灵眨眼.gfx", # Paraboloid 190
+	"怪物/技能/boos冰女_治疗波_流动上升效果子.gfx", # Gitter 211 (flach zum Bildschirm)
+	"怪物/怪物身上效果/腐化之源身上闪光.gfx", # 3 x Gitter 211, Partikel
+	"人物/通用/亮相_巨剑地面闪电子.gfx", # Blitz-Schweif 180
+	"人物/技能/法师/绝对领域法阵子效果1back.gfx", # 4 x Blitz-Schweif 180, Bänder
+	"怪物/宠物/宠物_飞走.gfx", # Partikel 123, deren Textur in den Spieldaten fehlt (weiß mal Farbe wie im Original)
+]
+const ART_MODEL_LIST = [
+	"人物/技能/断罪者/地狱烈焰_火轨迹子效果.gfx", # Modell mit FacingDir (Bewegungsrichtung)
+]
+const ART_INFO_LIST = [
+	["人物/武器效果/火枪07-03_轨迹旋转子效果.gfx", "Bänder an Partikeln wie das Original, die Knoten zeigen dort nichts"],
+	["人物/技能/狼人/狼人_残影子效果.gfx", "Bänder an Kurven-Partikeln, die Knoten zeigen dort nichts"],
+	["怪物/通用/海洋之神水旋.gfx", "Partikelsystem als Dummy: diese Partikel zeichnen nichts"],
+	["怪物/技能/人造人技能2.gfx", "Blitz-Pfad in einem späteren Keypoint"],
+	["程序联入/坐骑效果子二.gfx", "Partikel auf den Flächen eines .mox-Modells (122), die Knoten starten am Emitter"],
+	["怪物/技能/独眼巨怪技能1_脚下爆炸效果.gfx", "Physik-Partikel 220 mit eigenem Zufall"],
+]
+const ART_COPY_LIST = [
+	"怪物/通用/小飞船加速火.gfx", # Ringe an Partikeln
+	"怪物/击中/冰封击中.gfx", # Modelle (Eis) an Partikeln
+	"人物/技能/人类男火把动作.gfx", # ECModel 230: Fackel; ihre Flammen (CoGfx) laufen auf eigener Uhr (Aktion und Ereignisse: native_test.gd)
+]
 # Einträge der GFX_LIST, die mit Absicht anders laufen als die Knoten (wie das Original): Abspieler gegen Manager, die Knoten
 # nur zur Auskunft - Band auf einem Pfad (S3g); Warp-Band (S3j) nur im gezeigten Stück, die Knoten zeichnen das ganze Netz
 # deckend und überdecken dort das andere Band
@@ -225,6 +256,8 @@ const BENCH_FRAMES = 120
 var shots = ""
 var bench = false
 var only = -1
+var from = 0 # --ab / --bis: nur dieser Bereich (mehrere Läufe nebeneinander)
+var to = 1 << 30
 var failures = 0
 var checks = 0
 var cam: Camera3D
@@ -240,7 +273,14 @@ func _initialize() -> void:
 			bench = true
 		elif a.begins_with("--only="):
 			only = int(a.substr(7))
+		elif a.begins_with("--ab="):
+			from = int(a.substr(5))
+		elif a.begins_with("--bis="):
+			to = int(a.substr(6))
 	_run.call_deferred()
+
+func _skip(n: int) -> bool:
+	return n != only if only >= 0 else n < from or n > to
 
 func _check(text: String, ok: bool) -> void:
 	checks += 1
@@ -267,52 +307,66 @@ func _run() -> void:
 	env.environment.background_color = Color.BLACK
 	root.add_child(env)
 	for i in GFX_LIST.size():
-		if only >= 0 and i != only:
+		if _skip(i):
 			continue
 		if NODES_INFO.has(i):
 			await _compare(i, GFX_LIST[i], true, NODES_INFO[i])
 		else:
 			await _compare(i, GFX_LIST[i])
 	for j in CONTAINER_LIST.size():
-		if only >= 0 and GFX_LIST.size() + j != only:
+		if _skip(GFX_LIST.size() + j):
 			continue
 		await _compare_container(GFX_LIST.size() + j, CONTAINER_LIST[j])
 	for j in BIND_LIST.size():
 		var n = GFX_LIST.size() + CONTAINER_LIST.size() + j
-		if only >= 0 and n != only:
+		if _skip(n):
 			continue
 		await _compare(n, BIND_LIST[j], true)
 	for j in MODEL_LIST.size():
 		var n = GFX_LIST.size() + CONTAINER_LIST.size() + BIND_LIST.size() + j
-		if only >= 0 and n != only:
+		if _skip(n):
 			continue
 		await _compare_container(n, MODEL_LIST[j], "Modell")
 	for j in DISSOLVE_LIST.size():
 		var n = GFX_LIST.size() + CONTAINER_LIST.size() + BIND_LIST.size() + MODEL_LIST.size() + j
-		if only >= 0 and n != only:
+		if _skip(n):
 			continue
 		await _compare_container(n, DISSOLVE_LIST[j], "Pixel-Shader")
 	for j in MODEL_SHADER_LIST.size():
 		var n = GFX_LIST.size() + CONTAINER_LIST.size() + BIND_LIST.size() + MODEL_LIST.size() + DISSOLVE_LIST.size() + j
-		if only >= 0 and n != only:
+		if _skip(n):
 			continue
 		await _compare_container(n, MODEL_SHADER_LIST[j], "Modell")
 	var base = GFX_LIST.size() + CONTAINER_LIST.size() + BIND_LIST.size() + MODEL_LIST.size() + DISSOLVE_LIST.size() \
 		+ MODEL_SHADER_LIST.size()
 	for j in PATH_LIST.size():
-		if only >= 0 and base + j != only:
+		if _skip(base + j):
 			continue
 		await _compare_container(base + j, PATH_LIST[j], "Pfad")
 	for j in PATH_MODEL_LIST.size():
 		var n = base + PATH_LIST.size() + j
-		if only >= 0 and n != only:
+		if _skip(n):
 			continue
 		await _compare_container(n, PATH_MODEL_LIST[j], "Modell")
 	for j in PATH_EL_LIST.size():
 		var n = base + PATH_LIST.size() + PATH_MODEL_LIST.size() + j
-		if only >= 0 and n != only:
+		if _skip(n):
 			continue
 		await _compare(n, PATH_EL_LIST[j], true, "Pfad wie das Original, die Knoten mit geradem Versatz")
+	base += PATH_LIST.size() + PATH_MODEL_LIST.size() + PATH_EL_LIST.size()
+	for j in ART_LIST.size() + ART_MODEL_LIST.size() + ART_INFO_LIST.size() + ART_COPY_LIST.size():
+		if _skip(base + j):
+			continue
+		var k = j - ART_LIST.size()
+		if k < 0:
+			await _compare(base + j, ART_LIST[j])
+		elif k < ART_MODEL_LIST.size():
+			await _compare_container(base + j, ART_MODEL_LIST[k], "Modell")
+		elif k < ART_MODEL_LIST.size() + ART_INFO_LIST.size():
+			var it = ART_INFO_LIST[k - ART_MODEL_LIST.size()]
+			await _compare(base + j, it[0], true, it[1])
+		else:
+			await _compare_container(base + j, ART_COPY_LIST[k - ART_MODEL_LIST.size() - ART_INFO_LIST.size()], "Modell", true)
 	if bench:
 		await _bench(GFX_LIST[BENCH_GFX])
 	await _finish()
@@ -358,7 +412,7 @@ func _source(path: String) -> Array:
 	var file = Sources.gfx_file(path.get_slice("#", 0))
 	if file == "":
 		return ["", false]
-	var text = "\n".join(Parser._decoder().read_lines(file))
+	var text: String = GfxPacks.new().with_data("\n".join(Parser._decoder().read_lines(file)), file, Sources.importer())
 	if path.ends_with("#bahn"):
 		# Kreisbahn 102 hinter jedem Pfad, der allein in seinem Keypoint steht (S3g)
 		var re = RegEx.create_from_string("CtrlMethodCount: 1\nCtrlType: 110\n((?:(?!InterpolateMode:)[^\n]*\n)*)")
@@ -446,8 +500,8 @@ func _compare(idx: int, path: String, bound := false, why := "BindEle wie das Or
 	var mgr_mean = 0.0 if h >= 0 else INF
 	var direct = path in CPU_UNSTABLE and h >= 0 and bool(mgr.gpu_particles) # Knoten gegen Manager statt gegen den Abspieler
 	# 152: nicht genau auf einem Vielfachen der Zeit je Punkt (ganze ms) - dort rechnet die Grafikkarte der Knoten x / y knapp
-	# darunter und zeigt einen Punkt weniger als das Original (und die native Laufzeit)
-	var t_shift = 0.37 if src[0].contains("GFXELEMENTID: 152") else 0.0
+	# darunter und zeigt einen Punkt weniger als das Original (und die native Laufzeit); 180: ebenso auf einem Vielfachen von 40 ms
+	var t_shift = 0.37 if src[0].contains("GFXELEMENTID: 152") or src[0].contains("GFXELEMENTID: 180") else 0.0
 	for f in FRACTIONS:
 		var t = length * f + t_shift
 		node.Time_Ms = t
@@ -516,7 +570,8 @@ func _compare(idx: int, path: String, bound := false, why := "BindEle wie das Or
 	await _frames(1)
 
 # Container: Knoten (wie der Importer: oberste GFX nicht in der Verschachtelung) gegen den Manager
-func _compare_container(idx: int, path: String, what := "Container") -> void:
+# info: die Knoten zeigen dort mit Absicht etwas anderes - nur prüfen, dass der Manager etwas zeigt
+func _compare_container(idx: int, path: String, what := "Container", info := false) -> void:
 	var texts = {}
 	var todo = [path]
 	while not todo.is_empty():
@@ -524,7 +579,7 @@ func _compare_container(idx: int, path: String, what := "Container") -> void:
 		var key = p.replace("\\", "/").to_lower()
 		if texts.has(key) or Sources.gfx_file(p) == "":
 			continue
-		texts[key] = "\n".join(Parser._decoder().read_lines(Sources.gfx_file(p)))
+		texts[key] = GfxPacks.new().with_data("\n".join(Parser._decoder().read_lines(Sources.gfx_file(p))), Sources.gfx_file(p), Sources.importer())
 		todo.append_array(Array(ClassDB.class_call_static("FwGfxRuntime", "compile_gfx", texts[key])["subs"]))
 	var built: Dictionary = ClassDB.class_call_static("FwGfxRuntime", "build_pack", texts)
 	var node = _build_node_file(Sources.gfx_file(path))
@@ -578,6 +633,7 @@ func _compare_container(idx: int, path: String, what := "Container") -> void:
 	var worst_mean = 0.0
 	var worst_share = 0.0
 	var pixels = 0
+	var shown_pixels = 0
 	for f in FRACTIONS:
 		var t = length * f
 		node.Time_Ms = t
@@ -599,11 +655,12 @@ func _compare_container(idx: int, path: String, what := "Container") -> void:
 			var stem = shots.path_join("%s_%02d_%03d" % [tag, idx, int(f * 100)])
 			a.save_png(stem + "_knoten.png")
 			b.save_png(stem + "_manager.png")
-		if d[0] > MAX_MEAN or d[1] > MAX_SHARE:
+		shown_pixels += int(ClassDB.class_call_static("FwGfxRuntime", "image_diff", b.get_data(), b.get_data(), FLOOR, BIG)[3])
+		if (d[0] > MAX_MEAN or d[1] > MAX_SHARE) and not info:
 			print("    t = %.0f ms: Mittel %.2f, große Abweichung %.1f %%, größte %d, Effekt-Pixel %d" % [t, d[0], d[1] * 100.0, int(d[2]), int(d[3])])
 	_check("%d %s (%s, %d GFX im Paket, %.0f ms): Knoten <-> Manager Abweichung Mittel bis %.2f, groß bis %.2f %%, Effekt-Pixel %d" % [
 		idx, path, what, built["count"], length, worst_mean, worst_share * 100.0, pixels],
-		worst_mean <= MAX_MEAN and worst_share <= MAX_SHARE and pixels > 0)
+		(info and shown_pixels > 0) or (not info and worst_mean <= MAX_MEAN and worst_share <= MAX_SHARE and pixels > 0))
 	node.queue_free()
 	mgr.queue_free()
 	if light != null:
