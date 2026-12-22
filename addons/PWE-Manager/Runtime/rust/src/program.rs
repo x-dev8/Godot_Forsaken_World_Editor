@@ -26,7 +26,8 @@ pub const EL_ZERO_SPAN: u32 = 8192; // Keypoints ohne Dauer (total ist dann Star
 pub const EL_SURFACE: u32 = 16384; // MatchSurface: liegt auf dem Boden (Ebene XZ der GFX) statt in der Ebene der Keypoint-Richtung
 pub const EL_SURFACE_PARENT_DIR: u32 = 32768; // SurfaceUseParentDir: Drehung auf dem Boden aus der Keypoint-Richtung
 pub const EL_NO_ZTEST: u32 = 65536; // ZEnable 0 (Partikel; mit 2DRender der GFX)
-pub const EL_WARP: u32 = 131072; // Warp 1 (Hitzeflimmern): Textur verschiebt das Bild dahinter (gfx_parser.gd warp_fragment)
+pub const EL_WARP: u32 = 131072; // Warp 1 (Hitzeflimmern): Textur verschiebt das Bild dahinter (gfx_parser.gd warp_fragment);
+// nur Decals, Gitter 210, Partikel und Bänder wie das Original (Ringe / Blitze zeichnen normal)
 
 // Partikel (120 - 125, C2): Schalter aus der Datei (pflags)
 pub const PA_BIND: u32 = 1; // IsBind (fehlt: an)
@@ -330,7 +331,7 @@ pub const RI_NO_HEI_SCALE: u32 = 4;
 pub struct Ring {
     pub priority: i32,
     pub tex: i32,
-    pub flags: u32, // EL_* (Mischen, SrcBlend ONE, endlos, Kacheln, CanDoFadeOut, ohne Dauer, ohne Tiefentest, Warp)
+    pub flags: u32, // EL_* (Mischen, SrcBlend ONE, endlos, Kacheln, CanDoFadeOut, ohne Dauer, ohne Tiefentest; Warp kennt der Ring nicht)
     pub rflags: u32, // RI_*
     pub start: f32,
     pub total: f32,
@@ -504,7 +505,7 @@ pub struct Lightning {
     pub kind: u32, // 150 / 152
     pub priority: i32,
     pub tex: i32,
-    pub flags: u32,  // EL_* (Mischen, SrcBlend ONE, endlos, Kacheln, Spiegeln, Tausch, CanDoFadeOut, ohne Dauer, Tiefentest, Warp)
+    pub flags: u32,  // EL_* (Mischen, SrcBlend ONE, endlos, Kacheln, Spiegeln, Tausch, CanDoFadeOut, ohne Dauer, Tiefentest; Warp kennt der Blitz nicht)
     pub lflags: u32, // LT_*
     pub start: f32,
     pub total: f32,

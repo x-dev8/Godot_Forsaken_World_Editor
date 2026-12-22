@@ -147,6 +147,11 @@ pub struct Quad {
     pub per_corner: bool,       // Bänder 110: Farbe je Ecke (ccol) statt color
     pub ccol: [[f32; 4]; 4],
     pub t_el: f32, // S3f: Elementzeit in ms seit StartTime (Pixel-Shader der .sdr, UV2.y) wie v_current_time - LocalStartTime
+    // Bildschirm-Warp (A3DTLWARPVERTEX: Decal 101, Partikel ohne 3DParticle): UV2 = wuv statt (Helligkeit, Elementzeit) - die
+    // Fläche von 0 nach 1 (x entlang der Breite, y entlang der Höhe); der Warp-Shader liest daraus ihre Größe auf dem Bild
+    // (gfx_parser.gd warp_fragment)
+    pub warp_tl: bool,
+    pub wuv: [[f32; 2]; 4],
 }
 
 const CORNER_UV: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
@@ -264,6 +269,13 @@ pub fn evaluate(d: &Decal, active: f32, global_loop: f32, cam: V3, out: &mut Qua
         }
     }
     out.color = color;
+    // Warp wie das Original (A3DDecalEx::DrawToBuffer): 3D-Decals 100 / 102 mit Alpha * 0,5, das Decal 101 auf dem Bildschirm
+    // (Stärke aus seiner Größe auf dem Bild, Ecken der Fläche in UV2)
+    out.warp_tl = d.has(EL_WARP) && d.kind == 101;
+    out.wuv = CORNER_UV;
+    if d.has(EL_WARP) && d.kind != 101 {
+        out.color[3] *= 0.5;
+    }
 
     // --- Bahnen 102 / 103: Mittelpunkt um den Drehpunkt, 102 dreht die Fläche mit ---
     let mut target = d.kp0_pos;
@@ -438,6 +450,6 @@ pub fn evaluate(d: &Decal, active: f32, global_loop: f32, cam: V3, out: &mut Qua
 impl Default for Quad {
     fn default() -> Self {
         Quad { visible: false, pos: [[0.0; 3]; 8], uv: [[0.0; 2]; 4], color: [1.0; 4], corners: 4, per_corner: false,
-            ccol: [[1.0; 4]; 4], t_el: 0.0 }
+            ccol: [[1.0; 4]; 4], t_el: 0.0, warp_tl: false, wuv: CORNER_UV }
     }
 }

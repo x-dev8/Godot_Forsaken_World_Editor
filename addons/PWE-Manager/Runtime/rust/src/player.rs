@@ -345,6 +345,9 @@ pub fn element_info(p: &Program, i: usize) -> VarDictionary {
             put(&mut d, "src_one", e.has(EL_SRC_ONE));
             put(&mut d, "z_off", e.has(EL_NO_ZTEST));
             put(&mut d, "warp", e.has(EL_WARP));
+            // 2D-Partikel: Bildschirm-Warp (A3DTLWARPVERTEX) - auf der CPU mit den Ecken in UV2 (eval.rs Quad.wuv), der
+            // GPU-Shader rechnet ihn selbst
+            put(&mut d, "warp_tl", e.has(EL_WARP) && !e.pa(crate::program::PA_3D));
             put(&mut d, "priority", e.priority as i64);
             // DummyEle: zeichnet selbst nichts (Kopien der Unter-GFX an den Partikeln, nur im Manager) - kein Material
             put(&mut d, "dummy", e.pa(crate::program::PA_DUMMY));
@@ -360,6 +363,7 @@ pub fn element_info(p: &Program, i: usize) -> VarDictionary {
         put(&mut d, "src_one", e.has(EL_SRC_ONE));
         put(&mut d, "z_off", p.head_flags & HEAD_2D_RENDER != 0);
         put(&mut d, "warp", e.has(EL_WARP));
+        put(&mut d, "warp_tl", e.has(EL_WARP) && e.kind == 101); // Decal 101: Bildschirm-Warp (Ecken in UV2)
         put(&mut d, "priority", e.priority as i64);
     }
     d

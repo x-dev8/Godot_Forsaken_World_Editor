@@ -741,6 +741,7 @@ pub fn particle_quads(p: &Particle, active: f32, global_loop: f32, world: &Trans
             return;
         }
         let mut cell = [[0.0f32; 2]; 4];
+        quad.warp_tl = p.has(EL_WARP) && !p.pa(PA_3D); // Bildschirm-Warp der 2D-Partikel (A3DTLWARPVERTEX)
         if !p.pa(PA_3D) {
             // 2D (Fill_Vert_2D): Billboard zur Kamera, Drehung in der Bildebene, ZOffset zur Kamera hin
             let fw = if ns1 { p.width } else { p.width * pt.size * pt.k_scale * g_scale };
@@ -753,6 +754,7 @@ pub fn particle_quads(p: &Particle, active: f32, global_loop: f32, world: &Trans
                 let (rx, ry) = (ox * cs - oy * sn, ox * sn + oy * cs);
                 quad.pos[k] = add(add(c, mul(cam.right, rx)), mul(cam.up, ry));
                 cell[k] = [0.5 + 0.5 * cn[0], 0.5 - 0.5 * cn[1]];
+                quad.wuv[k] = cell[k];
             }
         } else if p.pa(PA_FACING) {
             // 3D entlang der Flugrichtung (Fill_Vert_3D Facing), zur Kamera gedreht

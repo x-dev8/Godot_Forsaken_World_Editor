@@ -73,7 +73,8 @@ void fragment() {
 """
 const COLOR_OUT = "\ttex_color *= vec4(COLOR.rgb * UV2.x, COLOR.a);\n\tALBEDO = tex_color.rgb;\n\tALPHA = tex_color.a;\n"
 
-# GPU-Partikel des Effekt-Managers (Performance-Fahrplan 4, G3): Marken {BLEND} {ZOFF} {WARP} {OUT} (GLSL nutzt selbst %)
+# GPU-Partikel des Effekt-Managers (Performance-Fahrplan 4, G3): Marken {BLEND} {ZOFF} {WARP} {OUT} (GLSL nutzt selbst %);
+# {TL0} - {TL2}: Stärke des Warps (2D-Partikel auf dem Bildschirm, sonst Alpha), ohne Warp leer
 const PARTICLE_SHADER = """shader_type spatial;
 render_mode {BLEND}, depth_draw_opaque, cull_disabled, unshaded, skip_vertex_transform{ZOFF};
 
@@ -783,7 +784,7 @@ void vertex() {
 				bool ns1 = bit(h0.y, 64);
 				bool ns2 = bit(h0.y, 128);
 				vec2 cn = vec2(UV.x * 2.0 - 1.0, 1.0 - UV.y * 2.0);
-				vec2 cell;
+				vec2 cell;{TL0}
 				vec3 cam_right = normalize(INV_VIEW_MATRIX[0].xyz);
 				vec3 cam_up = normalize(INV_VIEW_MATRIX[1].xyz);
 				vec3 cam_back = normalize(INV_VIEW_MATRIX[2].xyz);
@@ -792,7 +793,7 @@ void vertex() {
 					// 2D: Billboard zur Kamera, Drehung in der Bildebene, ZOffset zur Kamera hin
 					float fw = ns1 ? h14.x : h14.x * size * e5.w * g_scale;
 					float fh = ns2 ? h14.y : h14.y * size * e5.w * g_scale;
-					vec3 c = xfp(w0, w1, w2, pos) + cam_back * h15.x;
+					vec3 c = xfp(w0, w1, w2, pos) + cam_back * h15.x;{TL1}
 					float sn = sin(prad);
 					float cs = cos(prad);
 					float ox = (cn.x + w_co) * fw;
@@ -854,7 +855,7 @@ void vertex() {
 				}
 				if (bit(h0.y, 2048)) uv = uv.yx;
 				v_uv = uv;
-				v_color = vec4(col.rgb, alpha * r1.w);
+				v_color = vec4(col.rgb, alpha * r1.w);{TL2}
 				v_alive = 1.0;
 			}
 		}
@@ -892,12 +893,15 @@ static func compile_path(gfx_path: String) -> Dictionary:
 	return r
 
 # Fester Shader (aus dem gemeinsamen Vorrat der GFX-Shader). warp: Hitzeflimmern wie die Knoten-GFX (gfx_parser.gd
-# warp_fragment: die Textur verschiebt das Bild dahinter, Stärke = Alpha der Vertex-Farbe; immer Alpha-Mischen)
-static func shader(blend_add: bool, z_off: bool, warp: bool = false) -> Shader:
-	var key = "%s|%s|%s" % [blend_add and not warp, z_off, warp]
+# warp_fragment: die Textur verschiebt das Bild dahinter; immer Alpha-Mischen) - 3D: Stärke = Alpha der Vertex-Farbe (bei
+# 3D-Decals / -Gittern schon mal 0,5, eval.rs / grid.rs); warp_tl: Bildschirm-Warp (Decal 101, 2D-Partikel auf der CPU), die
+# Größe auf dem Bild aus den Ecken der Fläche in UV2 (draw.rs uv2_of)
+static func shader(blend_add: bool, z_off: bool, warp: bool = false, warp_tl: bool = false) -> Shader:
+	var key = "%s|%s|%s%s" % [blend_add and not warp, z_off, warp, "|tl" if warp and warp_tl else ""]
 	if not _shaders.has(key):
 		var code = SHADER % ["blend_add" if blend_add and not warp else "blend_mix", ", depth_test_disabled" if z_off else "",
-			Parser.WARP_UNIFORM if warp else "", Parser.warp_fragment("tex_color", "COLOR.a") if warp else COLOR_OUT]
+			Parser.WARP_UNIFORM if warp else "",
+			Parser.warp_fragment("tex_color", "COLOR.a", "\t", "UV2" if warp_tl else "") if warp else COLOR_OUT]
 		_shaders[key] = Parser.shared_shader(_element_time(Parser.add_gfx_alpha(code), "UV2.y"))
 	return _shaders[key]
 
@@ -908,13 +912,20 @@ const DIS_TIME_LINE = "float dis_t = Dis_Time;"
 static func _element_time(code: String, expr: String) -> String:
 	return code.replace(DIS_TIME_LINE, "float dis_t = %s;" % expr)
 
-# GPU-Partikel-Shader (G3) je Mischmodus / Tiefentest / Warp, durch dieselben Nachbearbeitungen wie die übrigen GFX-Shader
+# GPU-Partikel-Shader (G3) je Mischmodus / Tiefentest / Warp, durch dieselben Nachbearbeitungen wie die übrigen GFX-Shader.
+# Warp wie das Original: 2D-Partikel auf dem Bildschirm (halbe Größe auf dem Bild aus Breite / Höhe und Tiefe der Mitte),
+# 3D-Partikel mit ihrem Alpha (gfx_parser.gd warp_fragment)
 static func particle_shader(blend_add: bool, z_off: bool, warp: bool = false) -> Shader:
 	var key = "p|%s|%s|%s" % [blend_add and not warp, z_off, warp]
 	if not _shaders.has(key):
 		var code = PARTICLE_SHADER.replace("{BLEND}", "blend_add" if blend_add and not warp else "blend_mix") \
-			.replace("{ZOFF}", ", depth_test_disabled" if z_off else "").replace("{WARP}", Parser.WARP_UNIFORM if warp else "") \
-			.replace("{OUT}", Parser.warp_fragment("tex_color", "v_color.a") if warp else PARTICLE_OUT)
+			.replace("{ZOFF}", ", depth_test_disabled" if z_off else "") \
+			.replace("{WARP}", Parser.WARP_UNIFORM + "varying vec2 v_warp;\n" if warp else "") \
+			.replace("{TL0}", "\n\t\t\t\tvec2 tl_half = vec2(-1.0);\n\t\t\t\tfloat tl_depth = 1.0;" if warp else "") \
+			.replace("{TL1}", "\n\t\t\t\t\ttl_half = vec2(fw, fh);\n\t\t\t\t\ttl_depth = -(VIEW_MATRIX * vec4(c, 1.0)).z;" if warp else "") \
+			.replace("{TL2}", "\n\t\t\t\tv_warp = tl_half.x >= 0.0 ? " + Parser.warp_tl_vertex("tl_half", "tl_depth", "v_color.a") \
+				+ " : vec2(clamp(v_color.a, 0.0, 1.0));" if warp else "") \
+			.replace("{OUT}", Parser.warp_fragment_k("tex_color", "v_warp") if warp else PARTICLE_OUT)
 		_shaders[key] = Parser.shared_shader(_element_time(Parser.add_gfx_alpha(code), "v_dis_t"))
 	return _shaders[key]
 
@@ -1008,14 +1019,16 @@ static func element_materials(infos: Array, textures: Callable = Callable(), str
 		var tex_path = str(info["texture"])
 		var warp = bool(info.get("warp", false))
 		var gpu = gpu_particles and int(info.get("kind", 0)) in [120, 121, 122, 123, 124, 125]
+		var warp_tl = warp and bool(info.get("warp_tl", false)) and not gpu # der GPU-Shader rechnet den Bildschirm-Warp selbst
 		var ps: Dictionary = info.get("shader", {})
-		var key = "%s|%s|%s|%d|%s|%s%s%s" % [info["blend_add"], info["z_off"], info["src_one"], int(info["priority"]),
-			tex_path.replace("\\", "/").to_lower(), warp, "|gpu" if gpu else "", "|ps" + str(ps).md5_text() if not ps.is_empty() else ""]
+		var key = "%s|%s|%s|%d|%s|%s%s%s%s" % [info["blend_add"], info["z_off"], info["src_one"], int(info["priority"]),
+			tex_path.replace("\\", "/").to_lower(), warp, "|tl" if warp_tl else "", "|gpu" if gpu else "",
+			"|ps" + str(ps).md5_text() if not ps.is_empty() else ""]
 		if _mat_cache.has(key):
 			mats.append(_mat_cache[key])
 			continue
 		var mat = ShaderMaterial.new()
-		mat.shader = particle_shader(info["blend_add"], info["z_off"], warp) if gpu else shader(info["blend_add"], info["z_off"], warp)
+		mat.shader = particle_shader(info["blend_add"], info["z_off"], warp) if gpu else shader(info["blend_add"], info["z_off"], warp, warp_tl)
 		if info["src_one"]:
 			mat.set_shader_parameter(Parser.SRC_ONE, true)
 		mat.render_priority = int(info["priority"])
@@ -1056,7 +1069,7 @@ static func dissolve_data(ps: Dictionary) -> Dictionary:
 static func _v4_text(v: Vector4) -> String:
 	return "%f, %f, %f, %f" % [v.x, v.y, v.z, v.w]
 
-# Feste Shader-Menge (C3): je Variante (additiv / Alpha / Warp, mit / ohne Tiefentest) ein Material mit weißer Textur - zum
+# Feste Shader-Menge (C3): je Variante (additiv / Alpha / Warp 3D / Warp Bildschirm, mit / ohne Tiefentest) ein Material mit weißer Textur - zum
 # Vorwärmen (FwGfxManager.warm zeichnet damit ein Bild lang je ein kleines Viereck über den Bündel-Weg: gleicher Shader,
 # gleicher Netz-Aufbau, also dieselben Pipelines wie jede native GFX)
 static func warm_materials() -> Array:
@@ -1064,10 +1077,10 @@ static func warm_materials() -> Array:
 		var img = Image.create(4, 4, false, Image.FORMAT_RGBA8)
 		img.fill(Color.WHITE)
 		var tex = ImageTexture.create_from_image(img)
-		for v in [[false, false], [true, false], [false, true]]: # [additiv, Warp]
+		for v in [[false, false, false], [true, false, false], [false, true, false], [false, true, true]]: # [additiv, Warp, Bildschirm]
 			for z in [false, true]:
 				var mat = ShaderMaterial.new()
-				mat.shader = shader(v[0], z, v[1])
+				mat.shader = shader(v[0], z, v[1], v[2])
 				mat.set_shader_parameter("TexFile", tex)
 				_warm.append(mat)
 	return _warm

@@ -1180,7 +1180,9 @@ fn compile_ring(e: &Element, idx: usize, p: &mut Program, label: &str, problems:
     }
     let (start, total0, endless) = element_times(e);
     let total = if total0 <= start && !endless { start + 3000.0 } else { total0 };
-    let warp = truthy("Warp");
+    // Warp: A3DGFXRing kennt im Original keinen (kein DrawToBuffer) - ein Ring mit "Warp: 1" zeichnet normal (gfx_parser.gd
+    // warp_fragment)
+    let warp = false;
     let dest = d0.get("DestBlend").unwrap_or("");
     let blend_add = (dest == "2" || dest == "4") && !warp;
     let src_one = d0.get("SrcBlend").unwrap_or("5").trim() == "2";
@@ -1327,7 +1329,6 @@ fn compile_lightning(e: &Element, idx: usize, p: &mut Program, label: &str, prob
     if !e.loose_ctrls.is_empty() || !e.affectors.is_empty() {
         problems.push(format!("{}: Affektoren / CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
-    // Warp (S3j): wie die Knoten (create_id_140.gd: warp_fragment mit dem Alpha je Ecke, Alpha-Mischen, Zeichenrang zuerst)
     if e.keypoints.iter().skip(1).any(|k| k.ctrls.iter().any(|c| c.ctype == 110)) {
         problems.push(format!("{}: CtrlType 110 (Pfad) außerhalb von Keypoint 0 noch nicht nativ", label));
     }
@@ -1347,7 +1348,9 @@ fn compile_lightning(e: &Element, idx: usize, p: &mut Program, label: &str, prob
     }
     let (start, total0, endless) = element_times(e);
     let total = if total0 <= start && !endless { start + 3000.0 } else { total0 };
-    let warp = truthy("Warp");
+    // Warp: A3DGFXLightning kennt im Original keinen (kein DrawToBuffer, m_bWarp ohne Wirkung) - ein Blitz mit "Warp: 1"
+    // zeichnet normal wie die Knoten (create_id_150.gd)
+    let warp = false;
     let dest = d0.get("DestBlend").unwrap_or("");
     let blend_add = (dest == "2" || dest == "4") && !warp;
     let src_one = d0.get("SrcBlend").unwrap_or("5").trim() == "2";

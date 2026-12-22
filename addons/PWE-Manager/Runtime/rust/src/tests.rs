@@ -262,18 +262,60 @@ fn text_roundtrip() {
 #[test]
 fn refuses_unsupported() {
     // Warp (G8a): übersetzt, Alpha-Mischen und ganz vorn gezeichnet
-    let warp = compile(&SAMPLE.replace("Warp: 0", "Warp: 1"));
+    let warp = compile(&SAMPLE.replace("Warp: 0", "Warp: 1").replace("TexFile: 光效\\环.dds\nWidth", "TexFile: 光效\\环.dds\nWarp: 1\nWidth"));
     assert!(warp.problems.is_empty(), "{:?}", warp.problems);
-    assert!(warp.program.decals.iter().any(|d| d.has(EL_WARP) && !d.has(EL_BLEND_ADD) && d.priority == -128));
-    // S3j: Warp an Bändern und Blitzen ebenso (DestBlend 2 wäre sonst additiv)
+    assert!(warp.program.decals.iter().all(|d| d.has(EL_WARP) && !d.has(EL_BLEND_ADD) && d.priority == -128));
+    // Stärke wie A3DDecalEx::DrawToBuffer: 3D-Decal 100 mit Alpha * 0,5, das Decal 101 auf dem Bildschirm (Ecken in UV2)
+    let plain = compile(SAMPLE);
+    let (mut q0, mut q1) = (Quad::default(), Quad::default());
+    for (i, kind, tl) in [(0usize, 100u32, false), (1, 101, true)] {
+        let (d0, d1) = (&plain.program.decals[i], &warp.program.decals[i]);
+        assert_eq!(d1.kind, kind);
+        eval::evaluate(d0, 350.0, plain.program.global_loop, [0.0, 0.0, 10.0], &mut q0);
+        eval::evaluate(d1, 350.0, warp.program.global_loop, [0.0, 0.0, 10.0], &mut q1);
+        assert!(q0.visible && q1.visible && !q0.warp_tl && q1.warp_tl == tl);
+        let k = if tl { 1.0 } else { 0.5 };
+        assert!((q1.color[3] - q0.color[3] * k).abs() < 1e-6 && q0.color[3] > 0.0, "{} {:?} {:?}", kind, q0.color, q1.color);
+        assert_eq!(q1.wuv, [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+        assert_eq!(crate::draw::uv2_of(&q1, 2, 1.0), if tl { [1.0, 1.0] } else { [1.0, q1.t_el] });
+    }
+    // Partikel: ohne 3DParticle auf dem Bildschirm (Ecken der Fläche in UV2), mit 3DParticle 3D
+    let wp = compile(&PARTICLE.replace("Warp: 0", "Warp: 1"));
+    assert!(wp.problems.is_empty(), "{:?}", wp.problems);
+    let cam = crate::peval::Cam::from(None);
+    let world = godot::prelude::Transform3D::IDENTITY;
+    for three_d in [false, true] {
+        let src = if three_d { PARTICLE.replace("Warp: 0", "Warp: 1").replace("3DParticle: 0", "3DParticle: 1") } else { PARTICLE.replace("Warp: 0", "Warp: 1") };
+        let c = compile(&src);
+        let d = &c.program.particles[0];
+        assert!(d.has(EL_WARP) && d.priority == -128 && d.pa(PA_3D) == three_d);
+        let mut n = 0;
+        crate::peval::particle_quads(d, 500.0, c.program.global_loop, &world, &cam, 1.0, None, &mut Quad::default(), &mut |qd: &Quad| {
+            n += 1;
+            assert_eq!(qd.warp_tl, !three_d);
+            if !three_d {
+                // UV2 läuft über die Fläche: x entlang der Breite (Ecke 0 -> 1), y entlang der Höhe (Ecke 1 -> 2)
+                assert_eq!(qd.wuv, [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+            }
+        });
+        assert!(n > 0);
+    }
+    // S3j: Warp an Bändern ebenso (DestBlend 2 wäre sonst additiv)
     let wr = compile(&RIBBON.replace("Warp: 0", "Warp: 1"));
     assert!(wr.problems.is_empty(), "{:?}", wr.problems);
     assert!(wr.program.ribbons.iter().all(|r| r.has(EL_WARP) && !r.has(EL_BLEND_ADD) && r.priority == -128));
+    // Blitze und Ringe kennen im Original keinen Warp (kein DrawToBuffer): "Warp: 1" zeichnet normal wie ohne
     let wl = compile(&LIGHTNING.replacen("Warp: 0", "Warp: 1", 1));
+    let nl = compile(LIGHTNING);
     assert!(wl.problems.is_empty(), "{:?}", wl.problems);
-    let (a, b) = (&wl.program.lightnings[0], &wl.program.lightnings[1]);
-    assert!(a.has(EL_WARP) && !a.has(EL_BLEND_ADD) && a.priority == -128, "{:?} {}", a.flags, a.priority);
-    assert!(!b.has(EL_WARP) && b.priority > -128);
+    for (a, b) in wl.program.lightnings.iter().zip(nl.program.lightnings.iter()) {
+        assert!(!a.has(EL_WARP) && a.flags == b.flags && a.priority == b.priority && a.priority > -128, "{:?} {}", a.flags, a.priority);
+    }
+    let wring = compile(&LIGHT_RING.replace("Warp: 0", "Warp: 1"));
+    let nring = compile(LIGHT_RING);
+    assert!(wring.problems.is_empty(), "{:?}", wring.problems);
+    let (a, b) = (&wring.program.rings[0], &nring.program.rings[0]);
+    assert!(!a.has(EL_WARP) && a.flags == b.flags && a.priority == b.priority && a.has(EL_BLEND_ADD));
     let other = SAMPLE.replace("GFXELEMENTID: 101", "GFXELEMENTID: 190");
     assert!(compile(&other).problems.iter().any(|p| p.contains("190")));
 }

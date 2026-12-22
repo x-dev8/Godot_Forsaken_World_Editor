@@ -182,6 +182,7 @@ fn iup(l: &Lightning, k: usize) -> V3 {
 #[allow(clippy::too_many_arguments)]
 pub fn lightning_quads(l: &Lightning, active: f32, global_loop: f32, cam: V3, g_scale: f32, gfx_alpha: f32, q: &mut Quad,
                        out: &mut dyn FnMut(&Quad)) {
+    q.warp_tl = false; // Blitze kennen keinen Warp (A3DGFXLightning ohne DrawToBuffer)
     if !valid(l) || l.keypoints.is_empty() {
         return;
     }

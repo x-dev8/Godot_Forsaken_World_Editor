@@ -14,6 +14,7 @@ pub const DEFAULT_SECTS: u32 = 36; // _default_sects in A3DGFXRing.cpp
 
 // Vierecke des Rings zur GFX-Zeit active (ms); out bekommt jedes Viereck (Raum der GFX, Farbe schon mal gfx_alpha)
 pub fn ring_quads(r: &Ring, active: f32, global_loop: f32, gfx_alpha: f32, q: &mut Quad, out: &mut dyn FnMut(&Quad)) {
+    q.warp_tl = false; // das Viereck teilt sich der Manager mit den Decals (eval.rs Quad.warp_tl)
     if r.keypoints.is_empty() {
         return;
     }

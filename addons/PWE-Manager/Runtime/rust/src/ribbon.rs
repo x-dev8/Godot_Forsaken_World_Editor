@@ -248,6 +248,7 @@ pub fn ribbon_time(r: &Ribbon, active: f32, global_loop: f32) -> f32 {
 // DefaultAlpha. out bekommt jedes Viereck (Farbe je Ecke).
 pub fn ribbon_quads(r: &Ribbon, active: f32, global_loop: f32, gfx_alpha: f32, trail: Option<&Trail>, q: &mut Quad,
                     out: &mut dyn FnMut(&Quad)) {
+    q.warp_tl = false; // 3D-Warp (A3DTrail::DrawToBuffer: Alpha), nie auf dem Bildschirm
     let v = ribbon_time(r, active, global_loop);
     if !r.has(EL_ENDLESS) && (v < r.start || v > r.total) {
         return; // fragment(): discard

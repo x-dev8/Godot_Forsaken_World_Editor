@@ -72,6 +72,7 @@ fn point(g: &Grid, idx: usize, t: f32) -> ([f64; 3], [f64; 4]) {
 // schon mit DefaultAlpha. out bekommt jedes Viereck (Farbe je Ecke).
 pub fn grid_quads(g: &Grid, active: f32, global_loop: f32, cam: [f32; 3], gfx_alpha: f32, q: &mut Quad,
                   out: &mut dyn FnMut(&Quad)) {
+    q.warp_tl = false; // 3D-Gitter 210 (2D 211 ist nicht nativ)
     let (w, h) = (g.w as usize, g.h as usize);
     if g.keypoints.is_empty() || w < 2 || h < 2 || g.points.len() < w * h {
         return;
@@ -162,6 +163,9 @@ pub fn grid_quads(g: &Grid, active: f32, global_loop: f32, cam: [f32; 3], gfx_al
                 color[k] = ((c[k] * diffuse[k] / 256.0).floor() / 255.0) as f32;
             }
             color[3] *= gfx_alpha;
+            if g.has(EL_WARP) {
+                color[3] *= 0.5; // Warp wie das Original: A3DGridDecalEx::DrawToBuffer Alpha * 0,5
+            }
             verts.push(([v[0] as f32, v[1] as f32, v[2] as f32], color, uv_of(col, row)));
         }
     }

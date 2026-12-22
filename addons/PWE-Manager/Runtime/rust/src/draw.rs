@@ -162,8 +162,9 @@ impl Writer {
                     let uv = q.uv[k % 4];
                     self.abuf[ao + l.uv_off..ao + l.uv_off + 4].copy_from_slice(&uv[0].to_le_bytes());
                     self.abuf[ao + l.uv_off + 4..ao + l.uv_off + 8].copy_from_slice(&uv[1].to_le_bytes());
-                    self.abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&bright.to_le_bytes());
-                    self.abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&q.t_el.to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
+                    let u2 = uv2_of(q, k, bright);
+                    self.abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&u2[0].to_le_bytes());
+                    self.abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&u2[1].to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
                 }
             }
             // unsichtbar: alle Ecken auf 0 -> Dreiecke ohne Fläche
@@ -212,8 +213,9 @@ impl Writer {
                             abuf[ao + l.color_off..ao + l.color_off + 4].copy_from_slice(&rgba);
                             abuf[ao + l.uv_off..ao + l.uv_off + 4].copy_from_slice(&qd.uv[k][0].to_le_bytes());
                             abuf[ao + l.uv_off + 4..ao + l.uv_off + 8].copy_from_slice(&qd.uv[k][1].to_le_bytes());
-                            abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&bright.to_le_bytes());
-                            abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&qd.t_el.to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
+                            let u2 = uv2_of(qd, k, bright);
+                            abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&u2[0].to_le_bytes());
+                            abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&u2[1].to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
                         }
                         n += 1;
                     });
@@ -575,8 +577,9 @@ impl Batch {
             let uv = q.uv[k % 4];
             self.abuf[ao + l.uv_off..ao + l.uv_off + 4].copy_from_slice(&uv[0].to_le_bytes());
             self.abuf[ao + l.uv_off + 4..ao + l.uv_off + 8].copy_from_slice(&uv[1].to_le_bytes());
-            self.abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&bright.to_le_bytes());
-            self.abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&q.t_el.to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
+            let u2 = uv2_of(q, k, bright);
+            self.abuf[ao + l.uv2_off..ao + l.uv2_off + 4].copy_from_slice(&u2[0].to_le_bytes());
+            self.abuf[ao + l.uv2_off + 4..ao + l.uv2_off + 8].copy_from_slice(&u2[1].to_le_bytes()); // S3f: Elementzeit (Pixel-Shader)
         }
         self.count += quads;
         true
@@ -616,6 +619,17 @@ impl Batch {
 }
 
 // Farbe als RGBA8 und Helligkeit über 1 (UV2.x; der Shader multipliziert wieder)
+// UV2 einer Ecke: (Helligkeit, Elementzeit); beim Bildschirm-Warp die Ecke der Fläche (eval.rs Quad.wuv, gfx_parser.gd
+// warp_fragment: die Größe auf dem Bild aus ihrer Änderung je Bildpunkt)
+#[inline]
+pub fn uv2_of(q: &Quad, k: usize, bright: f32) -> [f32; 2] {
+    if q.warp_tl {
+        q.wuv[k % 4]
+    } else {
+        [bright, q.t_el]
+    }
+}
+
 pub fn corner_rgba(c: [f32; 4]) -> ([u8; 4], f32) {
     let bright = c[0].max(c[1]).max(c[2]).max(1.0);
     ([c[0] / bright, c[1] / bright, c[2] / bright, c[3]].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8), bright)
