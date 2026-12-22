@@ -14,7 +14,9 @@ Aufbau
                           --server oder Export "dedicated_server" -> Server, --bot -> Test-Bot,
                           sonst Client (Login im Spielstil; ohne Spieldaten das einfache
                           Fenster). Netz und Sitzung hängen unter "Game" (keine Autoloads,
-                          project.godot braucht keine Einträge).
+                          project.godot braucht keine Einträge). Der Client begrenzt beim Start die
+                          Speicher-Töpfe von glibc auf 4 (fw_gfx.gd limit_memory_pools) und gibt nach dem Betreten
+                          der Welt freien Speicher ans System zurück (release_free_memory)
   common/protocol.gd      Protokoll-Version, Anfragen, Antwort-Codes mit deutschen Texten
   common/net.gd           Nachrichten über ENet (Anfrage / Antwort mit Nummer und Zeitlimit,
                           Meldungen vom Server), rohe Pakete statt RPC
@@ -78,10 +80,12 @@ Aufbau
                           Prozesses über alle Kerne, GPU-Auslastung (AMD: gpu_busy_percent, sonst GPU-Zeit je Bild), FPS
   client/frame_graph.gd   Diagramm der Bildzeiten der letzten 20 s im ausführlichen Monitor (F11): jede Säule das längste Bild,
                           Ausreißer rot, darüber die langsamsten 1 %, Zahl und größter Ausreißer mit seiner Aufteilung
-  client/fx_store.gd      Effekt-Vorrat: alle GFX (und Klänge) der Spieler-Fertigkeiten aller Klassen und Rassen
-                          (Plugin Data/skill_gfx.json, Docs/Skill-GFX-Liste.txt), einmal beim Programmstart im Hintergrund
-                          geladen und bis zum Beenden gehalten (Vulkan; Grenze 1,9 GB VRAM; aus unter 6 GB RAM / 3 GB frei;
-                          "frei" ist unter Linux MemAvailable aus /proc/meminfo - Godots Wert ist MemFree + Swap)
+  client/fx_store.gd      Effekt-Vorrat: Texturen, Modelle und Klänge aller GFX der Spieler-Fertigkeiten aller Klassen und
+                          Rassen (Plugin Data/skill_gfx.json, Docs/Skill-GFX-Liste.txt), einmal beim Programmstart im Hintergrund
+                          geladen und bis zum Beenden gehalten (~80 MB RAM; die Effekte selbst liest die native Laufzeit aus dem
+                          Paket; Knoten-Szenen nur noch für GFX, die dort fehlen, oder mit --fx_nativ=aus). Vulkan; Grenze
+                          1,9 GB VRAM; aus unter 6 GB RAM / 3 GB frei
+                          ("frei" ist unter Linux MemAvailable aus /proc/meminfo - Godots Wert ist MemFree + Swap)
   client/attack_fx.gd     Angriffs-Effekte: Angriffspunkte der Aktionen, Flug- und Treffer-GFX (.att), Wirkung
                           (Zahl, Leben) erst beim Einschlag; Fertigkeiten mit Zauberzeit starten ihren Angriff schon mit
                           der Aktion (launch, das Geschoss fliegt mit der Bewegung), der Treffer des Servers wird daran
@@ -128,7 +132,8 @@ Aufbau
                           geänderte Fassung in res://GFX_Edit überlagert das Original (räumt danach auf); Paket übersetzter
                           GFX (FwGfxPack: finden, abspielen, Version 1 abgelehnt); Schritt GFX-Pakete der Leiste EXPORT im
                           Kleinen (Export/client_gfx.gd: Gruppen, Gründe, fehlende / doppelte GFX, Stempel mit GFX_Edit,
-                          fw_gfx.gd open_group); Effekt-Manager FwGfxManager (Vorrat, Griffe, einmal, Bindung an Knoten /
+                          fw_gfx.gd open_group), Paket nach Bedarf gelesen (open_file: nur Kopf und Verzeichnis im
+                          Speicher, jede GFX wie aus dem ganzen Paket); Effekt-Manager FwGfxManager (Vorrat, Griffe, einmal, Bindung an Knoten /
                           Knochen, Ausblenden, Lebensdauer, Durchlauf-Länge, unsichtbarer Knoten); Platzhalter nativer
                           GFX in Baum und Szene (fw_gfx.gd nativize_tree / nativize_scene, fw_gfx_slot.gd); G8a: Warp,
                           Kamerawackeln ohne Dauer, Licht 130 wie das Knoten-Licht (200 Zeiten) und im Manager; G7: ungebundene

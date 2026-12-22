@@ -131,6 +131,15 @@ an editor plugin that reads the original game data, plus a playable client/serve
 - Trails, also those behind each particle of an effect, are now calculated by the graphics card too. They were the most
   expensive kind of effect left on the processor, e.g. the priest's light from heaven 1.1 → 0.014 ms and the bard's water
   songs about 0.65 → 0.2 ms per frame and effect.
+- The client needs much less memory. In Port Kalaires with Vulkan 1.8 GB instead of 4.2 GB, with OpenGL on four threads
+  1.5 GB instead of 1.9 GB, at the same frame rate and loading time:
+  - The effects of all player skills are still kept ready from the start, but only their textures, models and sounds. The old
+    node scenes, which nothing used any more, took 1.3 GB. Keeping them ready now takes about 3 s instead of 8.5 s.
+  - The effect packs (90 MB) are read piece by piece when an effect is first used instead of staying in memory as a whole.
+  - Memory that is only needed while loading is given back to the system before the loading screen closes.
+  - Ambient sounds are no longer held twice.
+- Rings and domes of effects are now calculated by the graphics card, like particles, grids and trails.
+- Needs a new **EXPORT** (the effect packs have a new version).
 
 **Settings**
 - A new slider below V-sync limits the frame rate to 60, 120 or 144 FPS or turns the limit off. It takes effect at once
