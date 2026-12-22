@@ -624,11 +624,9 @@ fn compile_ribbon(e: &Element, idx: usize, p: &mut Program, label: &str, problem
     if !e.loose_ctrls.is_empty() {
         problems.push(format!("{}: CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
-    if truthy("Warp") {
-        // Der Knoten-Shader zeichnet ein Warp-Band über die ganze aktive Fläche deckend (Verschiebung 0 außerhalb des
-        // gezeigten Stücks) und überdeckt so andere durchsichtige Flächen - nativ noch nicht nachgebildet
-        problems.push(format!("{}: Warp am Band noch nicht nativ", label));
-    }
+    // Warp (S3j): wie das Original nur das gezeigte Stück (A3DTrail hat nur die lebenden Stücke im Netz), Stärke = Alpha je
+    // Ecke samt der weichen Enden wie die Knoten (v_base_color.a * mask). Der Knoten-Shader zeichnet das ganze Netz deckend
+    // (Verschiebung 0 außerhalb des Stücks) und überdeckt dort andere Warp-Flächen (暗伤轨迹) - das bleibt den Knoten.
     if truthy("IsDummy") {
         notes.push(format!("{}: IsDummy - nicht gezeichnet", label));
         return None;
@@ -1329,9 +1327,7 @@ fn compile_lightning(e: &Element, idx: usize, p: &mut Program, label: &str, prob
     if !e.loose_ctrls.is_empty() || !e.affectors.is_empty() {
         problems.push(format!("{}: Affektoren / CtrlMethods ohne Keypoint noch nicht nativ", label));
     }
-    if truthy("Warp") {
-        problems.push(format!("{}: Warp am Blitz noch nicht nativ", label));
-    }
+    // Warp (S3j): wie die Knoten (create_id_140.gd: warp_fragment mit dem Alpha je Ecke, Alpha-Mischen, Zeichenrang zuerst)
     if e.keypoints.iter().skip(1).any(|k| k.ctrls.iter().any(|c| c.ctype == 110)) {
         problems.push(format!("{}: CtrlType 110 (Pfad) außerhalb von Keypoint 0 noch nicht nativ", label));
     }
@@ -1351,12 +1347,17 @@ fn compile_lightning(e: &Element, idx: usize, p: &mut Program, label: &str, prob
     }
     let (start, total0, endless) = element_times(e);
     let total = if total0 <= start && !endless { start + 3000.0 } else { total0 };
+    let warp = truthy("Warp");
     let dest = d0.get("DestBlend").unwrap_or("");
-    let blend_add = dest == "2" || dest == "4";
+    let blend_add = (dest == "2" || dest == "4") && !warp;
     let src_one = d0.get("SrcBlend").unwrap_or("5").trim() == "2";
     let layer = d0.get("RenderLayer").map(|v| text::to_int(v) as i32).unwrap_or(0);
     let rank = LAYER_RANK.iter().find(|(l, _)| *l == layer).map(|(_, r)| *r).unwrap_or(0);
-    let priority = (rank * ORDER_STEP + (idx as i32).clamp(0, ORDER_STEP - 1)).clamp(PRIORITY_MIN + 1, PRIORITY_MAX);
+    let priority = if warp {
+        PRIORITY_MIN
+    } else {
+        (rank * ORDER_STEP + (idx as i32).clamp(0, ORDER_STEP - 1)).clamp(PRIORITY_MIN + 1, PRIORITY_MAX)
+    };
     let tex = match d0.get("TexFile") {
         Some(t) if !t.is_empty() => {
             let t = t.to_string();
@@ -1392,7 +1393,8 @@ fn compile_lightning(e: &Element, idx: usize, p: &mut Program, label: &str, prob
             | bit(truthy("UVExchg"), EL_UV_EXCHG)
             | bit(d0.has("CanDoFadeOut") && !truthy("CanDoFadeOut"), EL_NO_FADE)
             | bit(total0 <= start && !endless, EL_ZERO_SPAN)
-            | bit(!z_on, EL_NO_ZTEST),
+            | bit(!z_on, EL_NO_ZTEST)
+            | bit(warp, EL_WARP),
         lflags: bit(curve_ctrl.is_some(), LT_CURVED)
             | bit(truthy("UseNormal"), LT_USE_NORMAL)
             | bit(truthy("Pos1Enable") || truthy("Pos2Enable"), LT_EXT_POS)

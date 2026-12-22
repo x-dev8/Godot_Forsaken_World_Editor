@@ -265,6 +265,15 @@ fn refuses_unsupported() {
     let warp = compile(&SAMPLE.replace("Warp: 0", "Warp: 1"));
     assert!(warp.problems.is_empty(), "{:?}", warp.problems);
     assert!(warp.program.decals.iter().any(|d| d.has(EL_WARP) && !d.has(EL_BLEND_ADD) && d.priority == -128));
+    // S3j: Warp an Bändern und Blitzen ebenso (DestBlend 2 wäre sonst additiv)
+    let wr = compile(&RIBBON.replace("Warp: 0", "Warp: 1"));
+    assert!(wr.problems.is_empty(), "{:?}", wr.problems);
+    assert!(wr.program.ribbons.iter().all(|r| r.has(EL_WARP) && !r.has(EL_BLEND_ADD) && r.priority == -128));
+    let wl = compile(&LIGHTNING.replacen("Warp: 0", "Warp: 1", 1));
+    assert!(wl.problems.is_empty(), "{:?}", wl.problems);
+    let (a, b) = (&wl.program.lightnings[0], &wl.program.lightnings[1]);
+    assert!(a.has(EL_WARP) && !a.has(EL_BLEND_ADD) && a.priority == -128, "{:?} {}", a.flags, a.priority);
+    assert!(!b.has(EL_WARP) && b.priority > -128);
     let other = SAMPLE.replace("GFXELEMENTID: 101", "GFXELEMENTID: 190");
     assert!(compile(&other).problems.iter().any(|p| p.contains("190")));
 }

@@ -289,7 +289,7 @@ pub fn element_info(p: &Program, i: usize) -> VarDictionary {
             put(&mut d, "blend_add", e.has(EL_BLEND_ADD));
             put(&mut d, "src_one", e.has(EL_SRC_ONE));
             put(&mut d, "z_off", e.has(EL_NO_ZTEST));
-            put(&mut d, "warp", false);
+            put(&mut d, "warp", e.has(EL_WARP));
             put(&mut d, "priority", e.priority as i64);
             return d;
         }

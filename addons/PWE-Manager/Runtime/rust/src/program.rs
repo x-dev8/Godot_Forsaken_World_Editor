@@ -504,7 +504,7 @@ pub struct Lightning {
     pub kind: u32, // 150 / 152
     pub priority: i32,
     pub tex: i32,
-    pub flags: u32,  // EL_* (Mischen, SrcBlend ONE, endlos, Kacheln, Spiegeln, Tausch, CanDoFadeOut, ohne Dauer, Tiefentest)
+    pub flags: u32,  // EL_* (Mischen, SrcBlend ONE, endlos, Kacheln, Spiegeln, Tausch, CanDoFadeOut, ohne Dauer, Tiefentest, Warp)
     pub lflags: u32, // LT_*
     pub start: f32,
     pub total: f32,
