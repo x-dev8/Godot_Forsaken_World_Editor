@@ -3874,6 +3874,11 @@ func _on_hit(d: Dictionary) -> void:
 	if src != null and attack_fx != null and attack_fx.importer != null:
 		if skill != 0 and attack_fx.resolve(src, skill, dst, _hit_result.bind(d, dst)):
 			return # das Geschoss fliegt schon seit der Bewegung (launch beim Zaubern)
+		if skill != 0 and int(d.get("perform", 1)) > 1:
+			# weitere Wirkung derselben Fertigkeit (skill_cast.gd _perform, z.B. 2. Schlag der Naturwut) ohne eigenen
+			# Angriffspunkt: ihre GFX lief schon mit der ersten (雷鸣术_击中 enthält beide Blitze) - nur Zahl und Leben
+			_hit_result(d, dst)
+			return
 		attack_fx.play(src, src.get("model"), action, dst, _hit_result.bind(d, dst), int(d.get("elapsed", 0)) if skill != 0 else 0)
 	else:
 		_hit_result(d, dst)

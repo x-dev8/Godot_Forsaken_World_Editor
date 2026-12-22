@@ -53,7 +53,9 @@ const MAX_LIFE = 3.0 # s
 const HIT_MAX_LIFE = 2.0 # s: endloses Treffer-GFX (HIT_GFX_MAX_TIMESPAN, _ANGELICA21)
 const DEFAULT_HEIGHT = 1.8
 const MOVE_PARABOLIC = 1
-const ON_TARGET = [7, 13] # Treffer am Ziel, kein Flug
+const MOVE_CUSTOM_PARABOLIC = 10 # CGfxCustomParabolicMove (angelica_att.gd custom)
+const ON_TARGET = [7, 13] # Treffer am Ziel, kein Flug - die "Flug"-GFX liegt dort (_on_target)
+const MOVE_ON_TARGET_FIX = 13 # enumOnTargetFix: bleibt am Ort; 7 enumOnTarget folgt dem Ziel
 const MAX_EVENT_LIFE = 10.0 # s: GFX eines Aktions-Ereignisses höchstens
 # Ende eines Aktions-GFX wie GFX_BINDING::~GFX_BINDING -> A3DGFXExMan::QueueFadeOutGfx: es läuft weiter und wird über
 # FadeOut ms (Ereignis der .ecm, fast immer 1000) linear durchsichtig (Alpha * Rest / FadeOut), höchstens FADE_MAX ms
@@ -697,6 +699,34 @@ static func _bone(sk: Skeleton3D, hook: String) -> int:
 func pending(target: Node) -> int:
 	return int(_pending.get(target.get_instance_id(), 0)) if is_instance_valid(target) else 0
 
+# "Flug"-GFX eines Angriffspunkts am Ziel (enumOnTarget 7 / enumOnTargetFix 13, A3DSkillGfxEvent / CGfxOnTargetMove): sie
+# liegt an der Endlage des Flugs (fly end_pos, meist die Füße) am Ziel, +Z vom Angreifer zum Ziel (waagrecht), 7 folgt dem
+# Ziel, 13 bleibt am Ort; sie läuft einmal, höchstens fly_time (MaxFlyTime). Vorher verworfen - z.B. die Naturwut des
+# Magiers (法师_雷鸣术.att: 雷鸣术_击中 = Wolke über dem Ziel und zwei Blitze bei 2,05 / 2,45 s) zeigte nur einen Schlag
+func _on_target(att: Dictionary, attacker, target) -> void:
+	var fly: Dictionary = att.get("fly", {})
+	var file = str(fly.get("gfx", ""))
+	var pos = _pos_of(target, target.get("model"), fly.get("end_pos", {"bottom": true}))
+	var dir = Vector3.FORWARD
+	if is_instance_valid(attacker):
+		var d = target.global_position - attacker.global_position
+		d.y = 0
+		if d.length() > 0.001:
+			dir = d.normalized()
+	var world = Transform3D(dir_basis(dir, float(fly.get("scale", 1.0))), pos)
+	var life = maxf(0.1, int(att.get("fly_time", 5000)) / 1000.0)
+	var n = null
+	if int(att.get("move_mode", 7)) == MOVE_ON_TARGET_FIX:
+		n = spawn(file, world, self)
+	else:
+		n = spawn_on(file, target, target.global_transform.affine_inverse() * world)
+	if typeof(n) == TYPE_INT:
+		fx.set_once(n, true)
+		fx.set_life(n, life, 0.0)
+	elif n is Node:
+		_play_once(n, n, _free_if_valid)
+		get_tree().create_timer(life).timeout.connect(_free_if_valid.bind(n))
+
 # cb nach dem letzten ausstehenden Einschlag auf target (sofort, wenn keiner aussteht)
 func after_impacts(target: Node, cb: Callable) -> void:
 	if pending(target) == 0:
@@ -722,6 +752,8 @@ func _fire(attacker, model, att_path: String, target, key: int, impact: Callable
 	var att = _att_of(att_path)
 	var fly: Dictionary = att.get("fly", {})
 	var mode = int(att.get("move_mode", 7))
+	if mode in ON_TARGET and str(fly.get("gfx", "")) != "":
+		_on_target(att, attacker, target)
 	var fly_gfx = str(fly.get("gfx", "")) if not mode in ON_TARGET else ""
 	var is_native = native(fly_gfx)
 	var scene = _scene(fly_gfx) if fly_gfx != "" and not is_native else null
@@ -746,6 +778,17 @@ func _fire(attacker, model, att_path: String, target, key: int, impact: Callable
 	var f = {"node": node, "handle": h, "size": size, "pos": from, "att": att, "attacker": attacker, "target": target, "key": key,
 		"impact": impact, "shot": shot, "from": from, "t": 0.0,
 		"mode": mode, "speed": maxf(0.1, float(att.get("fly_speed", 20.0))), "max": maxf(0.1, int(att.get("fly_time", 0)) / 1000.0)}
+	if mode == MOVE_CUSTOM_PARABOLIC:
+		# CGfxCustomParabolicMove::StartMove: waagrecht gerade zum Ziel, dazu ein Bogen entlang der um -InitYaw um die
+		# Flugrichtung gedrehten Senkrechten
+		var c: Dictionary = att.get("custom", {})
+		var horz = (to - from).normalized() if (to - from).length() > 0.001 else Vector3.FORWARD
+		f["hpos"] = from
+		f["pdir"] = Quaternion(horz, deg_to_rad(-float(c.get("init_yaw", 0.0)))) * Vector3.UP
+		f["ang"] = -float(c.get("angle_speed", 0.0)) * TAU # rad / s
+		f["fix"] = absf(float(c.get("fix_amplitude", 0.0)))
+		f["prop"] = absf(float(c.get("proportional_amplitude", 0.0)))
+		f["seg"] = maxi(1, absi(int(c.get("seg", 1))))
 	if mode == MOVE_PARABOLIC:
 		var flat = Vector3(to.x - from.x, 0, to.z - from.z)
 		var dist = flat.length()
@@ -771,6 +814,24 @@ func _process(delta: float) -> void:
 			pos = f["from"] + f["vel"] * t + Vector3(0, 0.5 * (vy + f["vy"]) * t, 0)
 			dir = (f["vel"] + Vector3(0, vy, 0)).normalized()
 			arrived = f["t"] >= f["total"]
+		elif f["mode"] == MOVE_CUSTOM_PARABOLIC: # CGfxCustomParabolicMove::TickMove: Sinus-Bogen über den Rest des Wegs
+			var to = _pos_of(target, target.get("model"), f["att"].get("hit", {}).get("pos", {})) if alive else f["hpos"]
+			var hd: Vector3 = to - f["hpos"]
+			var rest = hd.length()
+			var hdir = hd / rest if rest > 0.000001 else Vector3.FORWARD
+			var step = f["speed"] * delta
+			if step >= rest:
+				f["hpos"] = to
+				arrived = true
+			else:
+				f["hpos"] += hdir * step
+			var total = maxf(0.001, (to - f["from"]).length() / f["seg"])
+			var amp = f["fix"] if f["fix"] != 0.0 else total * f["prop"]
+			if f["ang"] != 0.0:
+				f["pdir"] = Quaternion(hdir, f["ang"] * delta) * f["pdir"]
+			var np: Vector3 = f["hpos"] + f["pdir"] * (amp * absf(sin(rest * PI / total)))
+			dir = (np - pos).normalized() if (np - pos).length() > 0.000001 else hdir
+			pos = np
 		else: # gerade, folgt dem Ziel
 			var to = _pos_of(target, target.get("model"), f["att"].get("hit", {}).get("pos", {})) if alive else pos
 			var d = to - pos
