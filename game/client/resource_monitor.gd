@@ -62,6 +62,11 @@ var _cpu_ticks = -1.0
 var _cpu_at = 0
 var _gpu_file = "" # /sys/class/drm/cardN/device/gpu_busy_percent oder ""
 var _measuring = false
+# Was lange dauert, liest ein Hintergrund-Auftrag (_ask): gpu_busy_percent kostet bis 5 ms (der Kernel fragt die Karte), die
+# Zeichenzeiten warten auf den Render-Thread - auf dem Hauptthread machte die Anzeige sonst jede Sekunde selbst einen Ruckler
+var _slow = {} # letztes Ergebnis: gpu (Text), cpu_ms, gpu_ms (Zeichnen)
+var _slow_next = {}
+var _slow_task = -1 # Auftrag im WorkerThreadPool (-1 = keiner; liest nur Zahlen, lädt keine Ressourcen)
 var _resmon = false # kurze Zeile (Einstellung resmon)
 var _detail = false # ausführlich (Einstellung resmon_detail)
 var _frames: Array = [] # [Zeitpunkt µs, Bildzeit ms] der letzten WINDOW_SEC
@@ -162,7 +167,36 @@ func _ready() -> void:
 	_detail = bool(s.value("resmon_detail"))
 	_apply()
 
+# Auftrag abholen, sobald er fertig ist (wait: warten), und den nächsten geben
+func _ask(again: bool, wait: bool = false) -> void:
+	if _slow_task >= 0:
+		if not wait and not WorkerThreadPool.is_task_completed(_slow_task):
+			return
+		WorkerThreadPool.wait_for_task_completion(_slow_task)
+		_slow_task = -1
+		_slow = _slow_next
+	if again:
+		_slow_next = {}
+		var vp = get_viewport().get_viewport_rid() if _measuring else RID()
+		# ohne Render-Thread beantwortet der Hauptthread die Fragen an den RenderingServer: hier kosten sie nichts, und der
+		# Auftrag darf sie nicht stellen (beim Beenden warteten beide aufeinander)
+		var threaded = Renderer.render_thread_on()
+		if not threaded:
+			_draw_times(_slow_next, vp)
+		_slow_task = WorkerThreadPool.add_task(_read_slow.bind(_slow_next, _gpu_file, vp if threaded else RID()), false, "Leistungsanzeige")
+
+static func _read_slow(out: Dictionary, gpu_file: String, vp: RID) -> void:
+	if gpu_file != "":
+		out["gpu"] = _read(gpu_file).strip_edges()
+	_draw_times(out, vp)
+
+static func _draw_times(out: Dictionary, vp: RID) -> void:
+	if vp.is_valid():
+		out["cpu_ms"] = RenderingServer.viewport_get_measured_render_time_cpu(vp)
+		out["gpu_ms"] = RenderingServer.viewport_get_measured_render_time_gpu(vp)
+
 func _exit_tree() -> void:
+	_ask(false, true)
 	_census.stop()
 	_split.stop()
 	if instance == self:
@@ -212,6 +246,8 @@ func _apply() -> void:
 		# Zeichenzeit je Bild messen (GPU-Anteil ohne gpu_busy_percent, ausführlich auch CPU)
 		RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 		_measuring = true
+	if visible:
+		_ask(true)
 
 func _process(delta: float) -> void:
 	var now = Time.get_ticks_usec()
@@ -229,6 +265,7 @@ func _process(delta: float) -> void:
 	if _t < UPDATE_SEC:
 		return
 	_t = 0.0
+	_ask(true)
 	var vram = RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED)
 	var line = "VRAM %s%sRAM %s%sCPU %s%sGPU %s%s%d FPS" % [_bytes(vram), SEP, _bytes(_rss()), SEP, _cpu(), SEP, _gpu(), SEP,
 		int(Engine.get_frames_per_second())]
@@ -240,7 +277,6 @@ func _process(delta: float) -> void:
 
 # Drei Zeilen der ausführlichen Anzeige
 func _detail_text(now: int) -> String:
-	var vp = get_viewport().get_viewport_rid()
 	var sum = 0.0
 	var n = 0
 	var longest = 0.0
@@ -253,7 +289,7 @@ func _detail_text(now: int) -> String:
 	var l1 = "Bild Ø %s ms, längstes %s ms%sTakt %s%sPhysik %s%sZeichnen %s%s%sRest %s ms%sZeichnen CPU %s / GPU %s ms" % [
 		_num(sum / maxf(1.0, n), 1), _num(longest, 1), SEP, _num(sp["process"], 1), SEP, _num(sp["physics"], 1), SEP,
 		_num(sp["draw"], 1), " (Render-Thread)" if Renderer.render_thread_on() else "", SEP, _num(sp["rest"], 1), SEP,
-		_num(RenderingServer.viewport_get_measured_render_time_cpu(vp), 1), _num(RenderingServer.viewport_get_measured_render_time_gpu(vp), 1)]
+		_num(_slow.get("cpu_ms", 0.0), 1), _num(_slow.get("gpu_ms", 0.0), 1)]
 	var l2 = "Draw-Calls %s%sObjekte %s%sDreiecke %s M" % [
 		_int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)), SEP,
 		_int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)), SEP,
@@ -340,9 +376,9 @@ func _cpu() -> String:
 # Auslastung der Grafikkarte in %
 func _gpu() -> String:
 	if _gpu_file != "":
-		var v = _read(_gpu_file).strip_edges()
+		var v = str(_slow.get("gpu", ""))
 		return (v + " %") if v.is_valid_int() else "-"
-	var gpu_ms = RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
+	var gpu_ms = float(_slow.get("gpu_ms", 0.0))
 	var fps = Engine.get_frames_per_second()
 	if gpu_ms <= 0.0 or fps <= 0.0:
 		return "-"
