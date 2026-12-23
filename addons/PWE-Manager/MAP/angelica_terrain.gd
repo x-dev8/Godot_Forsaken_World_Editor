@@ -24,6 +24,7 @@ extends RefCounted
 # ====================================================
 
 const TRN2_ID = 0x54524E32 # "TRN2"
+const GfxRefresh = preload("../ECM/gfx_refresh.gd")
 const TILES = preload("angelica_tiles.gd") # Kacheln der Map (P5-C, split_tiles)
 const OBJECTS = preload("angelica_world_objects.gd")
 const TILES_NODE = "Kacheln"
@@ -685,6 +686,7 @@ func _tile_key(t: Dictionary, key: String) -> Dictionary:
 		var cr = key.split("_")
 		var tr = Node3D.new()
 		tr.name = "Kachel_" + key
+		tr.set_meta(GfxRefresh.STAMP_META, GfxRefresh.stamp()) # Effekte als Platzhalter (K1): der Client sucht keine Knoten-GFX darin
 		t["tiles"][key] = {"root": tr, "rect": Rect2(t["lo"].x + int(cr[0]) * t["size"], t["lo"].y + int(cr[1]) * t["size"], t["size"], t["size"])}
 	return t["tiles"][key]
 

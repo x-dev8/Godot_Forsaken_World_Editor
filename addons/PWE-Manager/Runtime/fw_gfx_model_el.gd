@@ -1,3 +1,4 @@
+@tool
 extends Node3D
 
 # Element-Knoten unter dem Halter eines Modells 160 (fw_gfx_model.gd): Eltern-Node des Modell-Treibers gfx_model_160.gd, der

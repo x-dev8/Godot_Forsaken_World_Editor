@@ -21,15 +21,20 @@ extends RefCounted
 #                               open_group; null ohne Erweiterung. Abspielen über Griffnummern (play / play_on_node /
 #                               play_on_bone, set_once, set_life, fade_out, stop, alive ...), siehe manager.rs
 #   prepare(Manager, GfxPath[, Vorrat, Texturen, Klänge])  Vorlage vorbereiten: Materialien wie bei spawn, Vorrat an Netzen
-#                               -> false, wenn die GFX nicht nativ geht (nicht im Paket oder eine Textur fehlt - dann
-#                               spielt der Aufrufer die Knoten-Szene). Lichter (130, G8a) legt der Manager selbst an.
+#                               -> false, wenn sie sich nicht spielen lässt (GFX fehlt oder ist nicht übersetzbar, eine
+#                               Textur ist nicht umgewandelt). Steht sie in keinem Paket, übersetzt provide() sie aus den
+#                               Spieldaten (nicht im exportierten Spiel). Lichter (130, G8a) legt der Manager selbst an.
 #                               Container (200): die Unter-GFX werden mit vorbereitet (Kind-Instanzen im Manager).
 #                               Klänge (170, Performance-Fahrplan 4 S3a): Callable(Pfad relativ zu sfx\) -> AudioStream,
 #                               Standard gfx_sources.gd; fehlende Dateien spielen nicht (wie bei den Knoten), die GFX bleibt nativ.
 #   release()                   Shader und Materialien freigeben (Weltwechsel, Ende)
-#   nativize_tree(Wurzel, native)  native GFX eines Baums gegen Platzhalter tauschen (C1d, fw_gfx_slot.gd): jede GFX-Wurzel
-#                               mit Pfad (gfx_path_of), für die native.call(Pfad) true sagt -> Anzahl getauschter
-#   nativize_scene(Szene, native)  dasselbe für eine PackedScene (neu gepackt; ohne native GFX dieselbe Szene)
+#   provide(Manager, GfxPath[, Importer])  GFX, die in keinem Paket steht (kein EXPORT, neue GFX), samt Unter-GFX übersetzen
+#                               und als kleines Paket dazugeben -> steht sie jetzt drin?
+#   gfx_paths_of(Szene)         GfxPath aller GFX einer Szene (Platzhalter fw_gfx_slot.gd; alte Importe: Knoten-GFX)
+#   world_manager(Knoten, Importer)  Effekt-Manager einer eigenen 3D-Welt (Figurenvorschau, Kopfbild) samt ihren Platzhaltern
+#   nativize_tree(Wurzel, native)  alte Importe (vor K1): Knoten-GFX eines Baums gegen Platzhalter tauschen (C1d): jede GFX-
+#                               Wurzel mit Pfad (gfx_path_of), für die native.call(Pfad) true sagt -> Anzahl getauschter
+#   late_scene(Szene, native)   Modell-Szene eines ECModels in einer GFX (S3k): ihre Platzhalter startet der Halter (late)
 # Materialien: ein fester Shader je Mischmodus (additiv / Alpha / Warp) und Tiefentest, durch dieselben Nachbearbeitungen wie die
 # Knoten-GFX (gfx_parser.gd add_gfx_alpha: GFX_Alpha, SrcBlend ONE, Pixel-Shader-Platz, sRGB-Mischen unter Vulkan, Nebel
 # nach Schwarz) - so zeigen Knoten und native Laufzeit dieselben Farben. Je Element ein ShaderMaterial (Textur, Src_One,
@@ -40,6 +45,8 @@ extends RefCounted
 
 const RUNTIME = "FwGfxRuntime"
 const PLAYER = "FwGfxPlayer"
+const MISSING = "Native GFX-Laufzeit fehlt (addons/PWE-Manager/Runtime/bin, für dieses System nicht gebaut oder nicht geladen): keine Effekte"
+const PACKER = "res://addons/PWE-Manager/Export/client_gfx.gd" # übersetzt GFX aus den Spieldaten (provide)
 const PACK = "FwGfxPack"
 const MANAGER = "FwGfxManager"
 const PACK_DIR = "res://ECM_Import/GFX_Pakete" # schreibt Export/client_gfx.gd, kommt ins Daten-Paket
@@ -48,12 +55,13 @@ const GROUPS = ["fertigkeiten", "uebrige"]
 const Parser = preload("../GFX/gfx_parser.gd")
 const Sources = preload("../GFX/gfx_sources.gd")
 const Slot = preload("fw_gfx_slot.gd")
+const GfxFiles = preload("fw_gfx_files.gd")
 const ModelHolder = preload("fw_gfx_model.gd")
 const EcmHolder = preload("fw_gfx_ecm.gd")
 const ModelMesh = preload("fw_gfx_mesh.gd")
-const IMPORT_GFX_DIR = "res://ECM_Import/gfx/" # importierte GFX-Szenen (Karten-Effekte), wie gfx_refresh.gd
-const GFX_PATH_META = &"gfx_path" # CoGfx (ecm_cogfx.gd): GfxPath der GFX
-const PARAM_NODE = "CoGfx_Param" # Blitz-Endpunkte an Haken (ecm_cogfx_param.gd): setzt danach der Platzhalter (links)
+const IMPORT_GFX_DIR = "res://ECM_Import/gfx/" # importierte GFX-Szenen (Karten-Effekte alter Importe)
+const GFX_PATH_META = &"gfx_path" # CoGfx alter Importe (vor K1): GfxPath der GFX
+const PARAM_NODE = "CoGfx_Param" # dort die Blitz-Endpunkte an Haken (ecm_cogfx_param.gd): setzt danach der Platzhalter (links)
 const LTN_WHICH = {"StartPos": 0, "EndPos": 1} # Uniform des Knoten-Blitzes -> which von set_lightning_end
 
 static var _shaders = {} # "add|z" -> Shader
@@ -62,6 +70,7 @@ static var _mat_cache = {} # "add|z|one|Rang|Textur" -> ShaderMaterial: gleiche 
 static var _warm = [] # je Shader-Variante ein Material mit weißer Textur (warm_materials)
 static var _pwarm = [] # dasselbe für den GPU-Partikel-Shader (warm_particle_materials)
 static var _groups = {} # Gruppe -> FwGfxPack oder Text (warum nicht)
+static var _own_packs = {} # GfxPath (klein, mit /) -> FwGfxPack aus provide(), null = geht nicht
 static var _loop_streams = {} # "<Instanz-ID>|loop" -> AudioStream mit dem Loop-Schalter eines Klang-Elements (S3a)
 
 const SHADER = """shader_type spatial;
@@ -1377,6 +1386,7 @@ static func group_error(group: String) -> String:
 
 static func close_groups() -> void:
 	_groups.clear()
+	_own_packs.clear()
 
 static func spawn_from_pack(pack: RefCounted, gfx_path: String, textures: Callable = Callable()) -> Node3D:
 	if pack == null or not available():
@@ -1517,6 +1527,18 @@ static func new_manager() -> Node3D:
 			m.add_pack(pack)
 	return m
 
+# Effekt-Manager für eine eigene 3D-Welt (Figurenvorschau, Kopfbild): Kind von parent; die Platzhalter dort spielen über ihn
+# (fw_gfx_slot.gd use_in), Texturen und Modelle aus importer, ohne Klänge. null = native Laufzeit fehlt
+static func world_manager(parent: Node, importer) -> Node3D:
+	var m = new_manager()
+	if m == null:
+		return null
+	parent.add_child(m)
+	var textures = Callable(importer, "source_texture")
+	var models = Callable(importer, "source_model")
+	Slot.use_in(m, func(p): return prepare(m, p, 0, textures, func(_w): return null, models))
+	return m
+
 static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures: Callable = Callable(), sounds: Callable = Callable(),
 		models: Callable = Callable(), _busy: Dictionary = {}) -> bool:
 	if manager == null:
@@ -1525,14 +1547,15 @@ static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures:
 	if _busy.has(key):
 		return true # Container-Kreis: wird gerade weiter oben vorbereitet (der Manager bricht ihn beim Abspielen ab)
 	if not manager.is_prepared(gfx_path):
-		if not manager.has(gfx_path):
+		var importer = textures.get_object() if textures.is_valid() else null
+		if not manager.has(gfx_path) and not provide(manager, gfx_path, importer):
 			return false
-		# Container 200: erst die Unter-GFX (Kind-Instanzen im Manager); geht eine nicht, bleibt die ganze GFX Knoten-Szene.
+		# Container 200: erst die Unter-GFX (Kind-Instanzen im Manager); geht eine nicht, spielt die ganze GFX nicht.
 		# Eine Unter-GFX in keinem Paket gibt es in den Spieldaten nicht (der Paketbau behält einen Container nur dann, S3e):
 		# sie zeigt wie bei den Knoten nichts, der Manager legt für sie keine Kind-Instanz an
 		_busy[key] = true
 		for sub in manager.sub_paths(gfx_path):
-			if not manager.has(sub):
+			if not manager.has(sub) and not provide(manager, sub, importer):
 				continue
 			if not prepare(manager, sub, count, textures, sounds, models, _busy):
 				_busy.erase(key)
@@ -1555,6 +1578,23 @@ static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures:
 	if count > 0:
 		manager.reserve(gfx_path, count)
 	return true
+
+# GFX, die in keinem Paket des Managers steht, aus den Spieldaten übersetzen (Projekt ohne EXPORT, neue GFX in GFX_Edit) und als
+# eigenes Paket dazugeben; je GFX einmal übersetzt, gilt für alle Manager. importer: ecm_importer.gd, sonst gfx_sources.gd.
+# Das exportierte Spiel hat keine Spieldaten: dort stehen alle GFX in den Paketen (Leiste EXPORT)
+static func provide(manager: Node3D, gfx_path: String, importer = null) -> bool:
+	if OS.has_feature("template"):
+		return false
+	var key = gfx_path.strip_edges().replace("\\", "/").to_lower()
+	if not _own_packs.has(key):
+		if importer == null or not importer.has_method("gfx_source"):
+			importer = Sources.importer()
+		var data: PackedByteArray = load(PACKER).new().pack_one(gfx_path, importer) if importer != null else PackedByteArray()
+		_own_packs[key] = open_pack(data) if not data.is_empty() else null
+	if _own_packs[key] == null:
+		return false
+	manager.add_pack(_own_packs[key])
+	return manager.has(gfx_path)
 
 # Unter-GFX, die eine GFX als Kopien an ihren Partikeln zeigt (DummyEle, G5): ihre Decals zeichnet dort der Partikel-Shader, mit
 # eigenen Materialien (allein abgespielt rechnet sie weiter der Prozessor). Fehlt etwas, bleiben die Kind-Instanzen
@@ -1619,7 +1659,7 @@ static func _ecm_holder(info: Dictionary, models: Callable, ready: Callable) -> 
 				evs.append(e)
 			else:
 				push_warning("ECModel %s: GFX %s der Aktion %s nicht nativ, fehlt" % [path.get_file(), str(e["files"][0]), act])
-	return EcmHolder.make_ecm(info, nativize_scene(packed, ready, true), evs, ecm_sequence(packed, act))
+	return EcmHolder.make_ecm(info, late_scene(packed, ready), evs, ecm_sequence(packed, act))
 
 # Grundaktionen einer kombinierten Aktion: Meta action_seq (ecm_importer.gd: nur, wenn sie nicht aus der einen Grundaktion mit
 # ihrem Namen besteht), sonst die Aktion selbst mit den Durchläufen aus action_loops
@@ -1709,7 +1749,7 @@ static func loop_stream(stream: AudioStream, loop: bool) -> AudioStream:
 	_loop_streams[key] = result
 	return result
 
-# GfxPath einer GFX-Wurzel: Meta gfx_path (CoGfx, ecm_cogfx.gd) bzw. Instanz einer importierten GFX-Szene
+# GfxPath einer Knoten-GFX alter Importe: Meta gfx_path (CoGfx) bzw. Instanz einer importierten GFX-Szene
 # (ECM_Import/gfx/<Pfad>.scn); "" = keine
 static func gfx_path_of(n: Node) -> String:
 	var p = str(n.get_meta(GFX_PATH_META, ""))
@@ -1717,59 +1757,49 @@ static func gfx_path_of(n: Node) -> String:
 		p = n.scene_file_path.substr(IMPORT_GFX_DIR.length()).get_basename() + ".gfx"
 	return p
 
-# Native GFX unter root gegen Platzhalter tauschen (Performance-Fahrplan 3, C1d): jede GFX-Wurzel mit Pfad, für die
-# native.call(Pfad) true sagt (der Aufrufer bereitet sie dabei vor, attack_fx.gd native) und nicht selbst Teil einer anderen
-# GFX (Unter-GFX eines Containers), wird ein fw_gfx_slot.gd mit Name, Lage, Sichtbarkeit, Metas, Besitzer, Tempo
+# Knoten-GFX alter Importe (vor K1) unter root gegen Platzhalter tauschen (Performance-Fahrplan 3, C1d): jede GFX-Wurzel mit
+# Pfad, für die native.call(Pfad) true sagt (der Aufrufer bereitet sie dabei vor, attack_fx.gd native) und nicht selbst Teil
+# einer anderen GFX (Unter-GFX eines Containers), wird ein fw_gfx_slot.gd mit Name, Lage, Sichtbarkeit, Metas, Besitzer, Tempo
 # (Play_Speed), Alpha und Blitz-Endpunkten (GfxParam) der alten; die alte ist danach frei. -> Anzahl getauschter
-static func nativize_tree(root: Node, native: Callable, late: bool = false) -> int:
+static func nativize_tree(root: Node, native: Callable) -> int:
 	if root == null or not native.is_valid():
 		return 0
 	var n = 0
 	for c in root.find_children("*", "Node3D", true, false):
 		if not is_instance_valid(c) or c.get_script() == Slot:
-			continue # Teil einer schon getauschten GFX bzw. schon ein Platzhalter
+			continue # Teil einer schon getauschten GFX bzw. ein Platzhalter
 		var p = gfx_path_of(c)
 		var param = c.get_node_or_null(PARAM_NODE)
 		var ends = _ends_of(param) if param != null else {}
 		if p == "" or (param != null and ends.is_empty()) or _inside_gfx(c, root) or not native.call(p):
 			continue
-		_swap(c, p, late, ends)
+		_swap(c, p, ends)
 		n += 1
 	return n
 
-# Szene mit nativen GFX -> neu gepackte Szene mit Platzhaltern; ohne (oder Fehler beim Packen) dieselbe Szene. Prüft erst den
-# Zustand der Szene (ohne zu instanzieren)
-# late: die Platzhalter startet und beendet jemand anderes (CoGfx eines ECModels, fw_gfx_ecm.gd)
-static func nativize_scene(packed: PackedScene, native: Callable, late: bool = false) -> PackedScene:
-	if packed == null or not native.is_valid() or not _scene_has_native(packed, native):
+# Szene eines ECModels in einer GFX (S3k): ihre Platzhalter startet und beendet der Halter (fw_gfx_ecm.gd, late); die GFX, für die
+# native.call(Pfad) false sagt (ECModels in GFX eines ECModels legt das Original nicht an), fallen weg. Ohne GFX dieselbe Szene
+static func late_scene(packed: PackedScene, native: Callable) -> PackedScene:
+	if gfx_paths_of(packed).is_empty():
 		return packed
 	var root = packed.instantiate()
-	var out = packed
-	if nativize_tree(root, native, late) > 0:
-		var neu = PackedScene.new()
-		if neu.pack(root) == OK:
-			out = neu
+	nativize_tree(root, native) # alter Import
+	for c in root.find_children("*", "Node3D", true, false):
+		if c.get_script() == Slot:
+			if native.call(c.gfx_path):
+				c.late = true
+			else:
+				c.get_parent().remove_child(c)
+				c.free()
+	var out = PackedScene.new()
+	var ok = out.pack(root) == OK
 	root.free()
-	return out
+	return out if ok else packed
 
-static func _scene_has_native(packed: PackedScene, native: Callable) -> bool:
-	return gfx_paths_of(packed).any(native)
-
-# GfxPath aller GFX einer Szene, jeder einmal (aus ihrem Zustand, ohne zu instanzieren)
+# GfxPath aller GFX einer Szene, jeder einmal (aus ihrem Zustand, ohne zu instanzieren): Platzhalter (Eigenschaft gfx_path),
+# in alten Importen die Meta bzw. die Instanzen von GFX-Szenen
 static func gfx_paths_of(packed: PackedScene) -> Array:
-	var st = packed.get_state() if packed != null else null
-	if st == null:
-		return []
-	var out = {}
-	var want = "metadata/" + str(GFX_PATH_META)
-	for i in st.get_node_count():
-		var inst = st.get_node_instance(i)
-		if inst != null and inst.resource_path.begins_with(IMPORT_GFX_DIR):
-			out[inst.resource_path.substr(IMPORT_GFX_DIR.length()).get_basename() + ".gfx"] = true
-		for k in st.get_node_property_count(i):
-			if st.get_node_property_name(i, k) == want:
-				out[str(st.get_node_property_value(i, k))] = true
-	return out.keys()
+	return GfxFiles.paths_of(packed).keys()
 
 # Liegt n in einer anderen GFX (Datei-Knoten gfx_data_node.gd bzw. GFX mit Pfad zwischen n und root)?
 static func _inside_gfx(n: Node, root: Node) -> bool:
@@ -1797,10 +1827,9 @@ static func _ends_of(param: Node) -> Dictionary:
 		out.append([str(data.get("Name", "")).strip_edges().hash(), LTN_WHICH[l["uniform"]], str(l.get("bone", ""))])
 	return {"skeleton": param.get_parent().get_path_to(sk), "links": out}
 
-static func _swap(old: Node3D, path: String, late: bool = false, ends: Dictionary = {}) -> Node3D:
+static func _swap(old: Node3D, path: String, ends: Dictionary = {}) -> Node3D:
 	var s: Node3D = Slot.new()
 	s.gfx_path = path
-	s.late = late
 	if not ends.is_empty():
 		s.skeleton = ends["skeleton"]
 		s.links = ends["links"]
@@ -1811,8 +1840,8 @@ static func _swap(old: Node3D, path: String, late: bool = false, ends: Dictionar
 	s.transform = old.transform
 	s.visible = old.visible
 	for m in old.get_meta_list():
-		s.set_meta(m, old.get_meta(m))
-	s.set_meta(GFX_PATH_META, path)
+		if m != GFX_PATH_META:
+			s.set_meta(m, old.get_meta(m))
 	var parent = old.get_parent()
 	var idx = old.get_index()
 	var own = old.owner

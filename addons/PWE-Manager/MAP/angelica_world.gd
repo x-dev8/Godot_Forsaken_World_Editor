@@ -394,26 +394,21 @@ func _group(parent: Node3D, name: String, root: Node3D) -> Node3D:
 	g.owner = root
 	return g
 
-# Effekte als Instanzen der importierten .gfx (eine Szene je Datei)
+# Effekte als Platzhalter (K1, ecm_importer.gd gfx_slot): die native Laufzeit spielt sie, im Spiel wie im Editor
 func _build_effects(list: Array, parent: Node3D, root: Node3D) -> int:
 	var count = 0
 	for e in list:
-		var scene = importer.source_gfx_scene(e["path"])
-		if scene == null:
+		var slot: Node3D = importer.gfx_slot(e["path"])
+		if slot == null:
 			continue
-		# Mit Instanz-Zustand: gespeichert wird nur, was von der GFX-Szene abweicht
-		var inst = scene.instantiate(PackedScene.GEN_EDIT_STATE_INSTANCE)
-		# Die Wurzel trägt DefaultScale als Scale, SetScale kommt dazu
-		var s: Vector3 = inst.scale if inst is Node3D else Vector3.ONE
-		inst.transform = Buildings.transform_of(e["dir"], e["up"], e["pos"], s * e["scale"])
-		inst.name = "%s_%d" % [importer._node_name(e["path"].replace("\\", "/").get_file().get_basename()), e["id"]]
-		if "Play_Speed" in inst:
-			inst.Play_Speed = e["speed"]
-		if "Alpha" in inst:
-			inst.Alpha = e["alpha"]
-		inst.set_meta("valid_time", e["valid_time"])
-		parent.add_child(inst)
-		inst.owner = root
+		# Der Platzhalter trägt DedaultScale als Scale, SetScale kommt dazu
+		slot.transform = Buildings.transform_of(e["dir"], e["up"], e["pos"], slot.scale * e["scale"])
+		slot.name = "%s_%d" % [importer._node_name(e["path"].replace("\\", "/").get_file().get_basename()), e["id"]]
+		slot.speed = e["speed"]
+		slot.alpha = e["alpha"]
+		slot.set_meta("valid_time", e["valid_time"])
+		parent.add_child(slot)
+		slot.owner = root
 		count += 1
 	return count
 

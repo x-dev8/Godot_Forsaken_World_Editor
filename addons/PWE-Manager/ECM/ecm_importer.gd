@@ -8,12 +8,13 @@ extends RefCounted
 # Texturen, Unter-GFX und Modelle der GFX:
 #   .ecm  SkinModelPath -> .smd (auf .fbx umbenannte Pfade werden auf die .smd zurückgeführt)
 #         Skins: die der .smd und AddiSkinPath ("Models\" + Pfad, wie CECModel::Load)
-#         CoGfx: die GFX, die dauerhaft an Hooks des Modells hängen, samt Blitz-Endpunkten an Hooks
-#                (ecm_cogfx.gd, ecm_cogfx_param.gd)
-#   .gfx  Datei-Node samt Elementen (gfx_parser.gd, create_id_200.gd) als Wurzel der Szene
+#         CoGfx: die GFX, die dauerhaft an Hooks des Modells hängen, samt Blitz-Endpunkten an Hooks, als Platzhalter
+#                (ecm_cogfx.gd, gfx_slot(); Runtime/fw_gfx_slot.gd spielt sie nativ, im Spiel und im Editor)
+#   .gfx  nur von Hand (Leiste, zum Bearbeiten): Datei-Node samt Elementen (gfx_parser.gd, create_id_200.gd) als Wurzel der
+#         Szene. Modelle und Maps brauchen diese Szenen seit K1 (2026-12-23) nicht mehr, der EXPORT packt sie nicht ein
 #   .smd  Modelle der GFX (Element 160) wie das Modell einer .ecm, als <SMD>_model.scn
 #   .trn2 Map (maps\<map>\): Terrain, Gebäude (litmodels\<map>\), Wasser und Objekte (Effekte,
-#         ECModelle, Sounds aus <map>.ecwld), als <map>.tscn
+#         ECModelle, Sounds aus <map>.ecwld), als <map>.scn; Effekte als Platzhalter wie die CoGfx
 #         (angelica_terrain.gd, angelica_buildings.gd, angelica_world.gd)
 # Die GFX-Elemente holen Texturen, Unter-GFX, Modelle, ECModelle und Klänge über gfx_sources.gd
 # von hier (source_*), wie Angelica: gfx\textures\<TexFile>, gfx\<GfxPath>,
@@ -27,7 +28,7 @@ extends RefCounted
 # Import setzt sie noch nicht um; Kind-Modelle der .ecm fehlen noch.
 # build_ecm() baut eine .ecm ohne zu speichern (Laufzeit, z.B. NPCs ohne importierte Szene).
 # runtime = true (Spiel zur Laufzeit): nichts wird geschrieben, Texturen, Klänge und Unter-Szenen
-# bleiben im Speicher; gfx_scene() liefert dann eine GFX als PackedScene (z.B. Angriffs-Effekte).
+# bleiben im Speicher.
 # ====================================================
 
 const OUT_ROOT = "res://ECM_Import"
@@ -43,9 +44,9 @@ const SMD_SCENE_SUFFIX = "_model" + SCENE_EXT
 const Sources = preload("../GFX/gfx_sources.gd")
 const Builder = preload("angelica_model_builder.gd")
 const Parser = preload("../GFX/gfx_parser.gd")
-const GfxRefresh = preload("gfx_refresh.gd") # Stempel des GFX-Codes in importierten Szenen
+const GfxRefresh = preload("gfx_refresh.gd") # Stempel der Platzhalter in importierten Modell-Szenen
+const Slot = preload("../Runtime/fw_gfx_slot.gd") # Platzhalter einer GFX (gfx_slot)
 const Att = preload("../GFX/angelica_att.gd")
-const Store = preload("../Data/angelica_store.gd")
 const SafeWrite = preload("safe_write.gd") # Zwischendatei + Umbenennen (mehrere Umwandlungs-Prozesse, P4-C)
 const ATT_BIN = "_att.bin" # eingelesene .att (Leiste EXPORT, Performance-Fahrplan P2f2): store_var neben den Szenen
 
@@ -58,9 +59,7 @@ var _game_roots: Array = []
 var _context_root = "" # Spielordner der Datei, die gerade importiert wird
 var _stack: Array = [] # verschachtelte Importe: [Datei, Spielordner davor, files.root davor]
 var _cache = {} # je Import einmal gebaut: Quelle -> PackedScene / Texture2D
-var _ensured = {} # ensure_gfx: schon geprüfte bzw. umgewandelte GFX (Quelle -> true), je Import
 var _tex_builder = null # lädt die Texturen der GFX
-var _readable = {} # lost_models: ModelPath -> .smd jetzt lesbar?
 var runtime = false # nichts schreiben (siehe oben)
 
 
@@ -177,7 +176,6 @@ func _enter(path: String) -> void:
 		warnings = []
 		written = []
 		_cache.clear()
-		_ensured.clear()
 		_tex_builder = null
 		Sources.begin(self)
 	_stack.append([path, _context_root, files.root])
@@ -437,18 +435,18 @@ func _import_ecm(ecm_path: String) -> Dictionary:
 	var root: Node3D = built["root"]
 	root.set_meta("ecm_path", ecm_path)
 	root.set_meta("smd_path", smd_path)
-	root.set_meta(GfxRefresh.STAMP_META, GfxRefresh.stamp()) # Stand der eingebackenen CoGfx (Client baut ältere neu)
-	var cogfx = preload("ecm_cogfx.gd").new(files, warnings)
+	root.set_meta(GfxRefresh.STAMP_META, GfxRefresh.stamp()) # CoGfx als Platzhalter (der Client stellt ältere Importe um)
+	var cogfx = preload("ecm_cogfx.gd").new(self)
 	cogfx.build(root, root.get_node("Skeleton3D"), builder.hook_bones, model["ecm"]["cogfx"])
 	# Angriffspunkte und GFX- / Klang-Ereignisse (P2f2): der Client liest dafür die .ecm nicht mehr (attack_fx.gd points_of);
-	# ihre GFX und .att gleich mit umwandeln
+	# ihre .att gleich mit umwandeln (die GFX stehen in den GFX-Paketen, Export/client_gfx.gd)
 	# immer setzen, auch leer: sonst liest attack_fx.gd points_of doch die .ecm (die es im Export nicht gibt, P2f6)
 	root.set_meta("attack_points", attack_points(model["ecm"]))
 	root.set_meta("action_events", action_events(model["ecm"]))
 	root.set_meta("action_loops", action_loops(model["ecm"])) # Durchläufe der Aktionen (Client world_npc.gd, Map-Modelle)
 	root.set_meta("action_seq", action_sequences(model["ecm"])) # ECModels in GFX (Runtime/fw_gfx_ecm.gd, S3k)
 	if not runtime:
-		import_action_assets(model["ecm"])
+		import_atts(model["ecm"])
 	return _save_model(root, built, smd_path, scene_path)
 
 # .ecm nur im Speicher bauen (schreibt nichts, Texturen direkt aus den Spieldaten), für Figuren zur
@@ -503,7 +501,6 @@ func import_gfx(gfx_path: String) -> Dictionary:
 		return {"error": gfx_path + " nicht gefunden"}
 	_enter(gfx_path)
 	var node = build_gfx(gfx_path, _node_name(gfx_path.get_file().get_basename()))
-	node.set_meta(GfxRefresh.STAMP_META, GfxRefresh.stamp()) # Stand des GFX-Codes (Client baut ältere Karten-Effekte neu)
 	for child in node.get_children():
 		_set_owner(child, node)
 	var packed = PackedScene.new()
@@ -527,28 +524,32 @@ func gfx_source(gfx_path: String) -> String:
 static func is_edited(src: String) -> bool:
 	return src.begins_with(Sources.EDIT_DIR + "/")
 
-# GfxPath (relativ zu gfx\) -> Szene der GFX; mit runtime nur im Speicher gebaut, null = fehlt. Eine geänderte GFX (GFX_Edit)
-# wird immer neu gebaut - eine vorhandene Umwandlung könnte noch vom Original stammen.
-func gfx_scene(gfx_path: String) -> PackedScene:
-	var src = gfx_source(gfx_path)
-	if src == "" or src.get_extension().to_lower() != "gfx":
-		warn("GFX " + gfx_path + " nicht in den Spieldaten")
+# Platzhalter einer GFX der Spieldaten (K1, Runtime/fw_gfx_slot.gd), nicht im Baum: Name nach der Datei, Scale = DedaultScale
+# der GFX (A3DGFXEx::CalcActualScale); null = fehlt (Hinweis)
+func gfx_slot(gfx_path: String) -> Node3D:
+	var src = source_gfx(gfx_path)
+	if src == "":
 		return null
-	if runtime and not is_edited(src):
-		# schon umgewandelt (Map-Import, Leiste EXPORT) und mit dem jetzigen GFX-Code: laden statt bauen
-		var conv = out_path(src, SCENE_EXT)
-		if ResourceLoader.exists(conv):
-			var packed = load(conv) as PackedScene
-			if packed != null and not GfxRefresh.outdated(packed) and (Store.listing_active(src) or not lost_models(packed)):
-				return packed
-		if Store.listing_active(src): # exportiertes Spiel ohne Original-Daten (P2f6): bauen ginge nur zu einer leeren Szene
-			warn("GFX " + gfx_path + " ist nicht umgewandelt")
-			return null
-	var res = import_gfx(src)
-	if res.has("error"):
-		warn(res["error"])
-		return null
-	return res["packed"] if res.has("packed") else load(res["scene"]) as PackedScene
+	var s: Node3D = Slot.new()
+	s.name = _node_name(src.get_file().get_basename())
+	s.gfx_path = gfx_path.strip_edges().replace("\\", "/")
+	s.scale = Vector3.ONE * gfx_scale(src)
+	return s
+
+# DedaultScale aus dem Kopf einer .gfx (steht vor dem ersten Element)
+func gfx_scale(src: String) -> float:
+	var key = "scale:" + src
+	if not _cache.has(key):
+		var v = 1.0
+		for line in files.read_lines(src):
+			var l = line.strip_edges()
+			if l.begins_with("GFXELEMENTID:"):
+				break
+			if l.begins_with("DedaultScale:"):
+				v = l.trim_prefix("DedaultScale:").strip_edges().to_float()
+				break
+		_cache[key] = v
+	return _cache[key]
 
 # Angriffs-Datei (gfx\SkillAttack\<att_path>) eingelesen (angelica_att.gd): umgewandelt als <att>_att.bin, sonst aus den
 # Spieldaten; {} = fehlt
@@ -586,48 +587,16 @@ static func att_gfx(att: Dictionary) -> Array:
 			out.append(str(att[k]["gfx"]))
 	return out
 
-# GFX umwandeln, falls es noch keine Szene mit dem jetzigen GFX-Code gibt (GfxPath relativ zu gfx\) -> "" oder Fehler
-func ensure_gfx(gfx_path: String) -> String:
-	var src = gfx_source(gfx_path)
-	if src == "" or src.get_extension().to_lower() != "gfx":
-		return "GFX " + gfx_path + " nicht in den Spieldaten"
-	if _ensured.has(src) or _cache.has(src):
-		return ""
-	_ensured[src] = true
-	var conv = out_path(src, SCENE_EXT)
-	if ResourceLoader.exists(conv) and not is_edited(src): # geänderte GFX immer neu (Umwandlung evtl. vom Original)
-		var packed = load(conv) as PackedScene
-		if packed != null and not GfxRefresh.outdated(packed) and not lost_models(packed):
-			return ""
-	var res = import_gfx(src)
-	if res.has("error"):
-		return res["error"]
-	_ensured[src] = true # import_gfx leert die Liste als oberster Import
-	return ""
-
-# GFX der Aktions-Ereignisse (100) und die .att der Angriffspunkte samt ihren GFX umwandeln (Leiste EXPORT, Map-Import der
-# NPC-Modelle) -> Anzahl GFX
-func import_action_assets(ecm: Dictionary) -> int:
-	var gfx = {}
-	var events = action_events(ecm)
-	for a in events:
-		for e in events[a]:
-			if int(e["type"]) == 100:
-				for f in e["files"]:
-					gfx[str(f)] = true
-	var points = attack_points(ecm)
+# Die .att der Angriffspunkte umwandeln (Leiste EXPORT, Map-Import der NPC-Modelle) -> Anzahl
+func import_atts(ecm: Dictionary) -> int:
 	var atts = {}
+	var points = attack_points(ecm)
 	for a in points:
 		for p in points[a]:
 			atts[str(p[1])] = true
 	for att_path in atts:
-		for g in att_gfx(save_att(att_path)):
-			gfx[g] = true
-	for g in gfx:
-		var err = ensure_gfx(g)
-		if err != "":
-			warn(err)
-	return gfx.size()
+		save_att(att_path)
+	return atts.size()
 
 # Terrain einer Map (.trn2 in maps\<map>\) -> Szene <map>.scn (binär wie Modelle und GFX, Performance-Fahrplan P4-C: eine
 # Text-Szene wandelt der Godot-Export selbst um und behält dabei die ganze Map im Speicher - bei 46 Maps über 12 GB). Eine
@@ -801,11 +770,6 @@ func source_gfx(gfx_path: String) -> String:
 		return ""
 	return p
 
-# GfxPath -> importierte Szene der .gfx (je Import einmal), null = fehlt
-func source_gfx_scene(gfx_path: String) -> PackedScene:
-	var src = source_gfx(gfx_path)
-	return null if src == "" else _scene_of(src, import_gfx)
-
 # TexFile -> Textur (kopiert bzw. umgewandelt wie die Modell-Texturen), null = fehlt
 func source_texture(tex_path: String) -> Texture2D:
 	var key = "tex:" + tex_path.to_lower()
@@ -846,33 +810,6 @@ func converted_texture(src: String) -> String:
 func converted_model(src: String) -> String:
 	var conv = out_path(src, SMD_SCENE_SUFFIX)
 	return conv if conv != "" and ResourceLoader.exists(conv) else ""
-
-# Knoten-Szene einer GFX mit Modell-Element 160 ohne Modell, das die Spieldaten jetzt hergeben? Z.B. die Eiszapfen 冰刺 des
-# Eispfeil-Frosts: alte .smd 5 - 7, die der Leser vor 2026-12-21 nicht kannte. Dann ist die Szene veraltet, auch wenn der
-# Stempel des GFX-Codes (gfx_refresh.gd) stimmt. Liest nur den Aufbau der Szene (SceneState), Unter-GFX der Container
-# stecken mit darin.
-func lost_models(packed: PackedScene) -> bool:
-	var st = packed.get_state()
-	for i in st.get_node_count():
-		if st.get_node_name(i) != &"Model_GFX":
-			continue
-		var model = ""
-		var has = false
-		for j in st.get_node_property_count(i):
-			var k = st.get_node_property_name(i, j)
-			if k == &"Model_Path":
-				model = str(st.get_node_property_value(i, j))
-			elif k == &"Model_Resource":
-				has = st.get_node_property_value(i, j) != null
-		if not has and model != "" and _model_readable(model):
-			return true
-	return false
-
-func _model_readable(model_path: String) -> bool:
-	if not _readable.has(model_path):
-		var src = _model_source(model_path)
-		_readable[model_path] = src != "" and not reader.read_smd(src).has("error")
-	return _readable[model_path]
 
 # ModelPath (relativ zu gfx\models) -> .smd der Spieldaten, "" = fehlt
 func _model_source(model_path: String) -> String:

@@ -31,6 +31,7 @@ const ServerPanel = preload("Server/server_panel.gd")
 const CheckPanel = preload("Abgleich/check_panel.gd")
 const ExportPanel = preload("Export/export_panel.gd")
 const Sources = preload("GFX/gfx_sources.gd")
+const GfxEditor = preload("Runtime/fw_gfx_editor.gd") # Effekte der Szenen im 3D-Fenster (K1)
 const VFS = preload("Data/angelica_vfs.gd")
 
 var _ecm_panel: EditorDock = null
@@ -89,6 +90,7 @@ func _exit_tree():
 		remove_dock(_server_panel)
 		_server_panel.queue_free()
 		_server_panel = null
+	GfxEditor.release() # Effekt-Manager des 3D-Fensters
 	Parser.release_decoder()
 	Sources.release()
 	VFS.reset() # offene .pck schließen

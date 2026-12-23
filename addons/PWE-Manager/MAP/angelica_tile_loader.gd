@@ -1,3 +1,4 @@
+@tool
 extends Node
 
 # ====================================================
@@ -6,6 +7,8 @@ extends Node
 # Warum nicht je Welt ein Thread: glibc gibt jedem neuen Thread einen eigenen Speicherbereich, der nach dem Freigeben belegt
 # bleibt (Vulkan, drei Maps im Kreis: +2 GB je Runde). Warum nicht der WorkerThreadPool: dort geladene Kacheln hielten über
 # den Weltwechsel ~2.900 Ressourcen fest (Wiederbesuch s9: 7.245 statt 4.389).
+# Zur Szene lädt der Thread gleich die Texturen, Modelle und Klänge der GFX, deren Platzhalter darin stehen (Runtime/
+# fw_gfx_files.gd): sonst lüde sie der Hauptthread, wenn die GFX erscheint. Der Job hält sie bis cancel().
 # Ein Auftrag (Job) gehört dem Anfragenden; wird er verworfen (cancel), lädt der Thread ihn nicht mehr bzw. vergisst das
 # Ergebnis. Beim Beenden des Spiels warten die Threads ihren laufenden Auftrag ab.
 # LADEN UND FREIGEBEN NIE ZUGLEICH (Hänger beim Weltwechsel, angelica_material_guard.gd): ein Lade-Thread legt Materialien an;
@@ -22,6 +25,7 @@ const NODE_NAME = "Kachel_Lader"
 const GROUP = "Kachel_Welt" # Knoten angelica_tiles.gd, die gerade eine Welt zeigen
 const THREADS = 2
 const Guard = preload("angelica_material_guard.gd")
+const GfxFiles = preload("../Runtime/fw_gfx_files.gd")
 const SHADER_DIRS = ["res://addons/PWE-Manager/ECM", "res://addons/PWE-Manager/MAP"]
 const TRASH_BUDGET_US = 2000 # so lange gibt trash() je Bild frei
 const PATIENCE_MS = 3000 # so lange wartet trash() auf eine Pause der Threads, dann fangen sie keinen neuen Auftrag an
@@ -204,8 +208,15 @@ static func _run(st: State) -> void:
 		var path = job.path
 		var t0 = Time.get_ticks_msec()
 		var s = ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_REUSE) as PackedScene
-		if not job.finish(s, Time.get_ticks_msec() - t0):
+		var files = []
+		for f in GfxFiles.of_scene(s) if s != null else PackedStringArray():
+			if not job.is_cancelled():
+				files.append(ResourceLoader.load(f))
+		if not job.finish(s, files, Time.get_ticks_msec() - t0):
 			st.throw_away(s) # verworfen: nicht hier im Thread freigeben
+			for f in files:
+				st.throw_away(f)
+		files.clear()
 		s = null
 		job = null
 		st.lock.lock()
@@ -238,6 +249,7 @@ class Job extends RefCounted:
 	var path = ""
 	var order = 0.0
 	var scene: PackedScene = null
+	var files: Array = [] # Texturen, Modelle, Klänge der GFX in der Szene
 	var ms = 0
 	var loader = null # Knoten Kachel_Lader
 	var _done = false
@@ -245,11 +257,12 @@ class Job extends RefCounted:
 	var _m = Mutex.new()
 
 	# -> false: verworfen, die Szene bleibt beim Aufrufer
-	func finish(s: PackedScene, p_ms: int) -> bool:
+	func finish(s: PackedScene, p_files: Array, p_ms: int) -> bool:
 		_m.lock()
 		var keep = not _cancelled
 		if keep:
 			scene = s
+			files = p_files.duplicate()
 		ms = p_ms
 		_done = true
 		_m.unlock()
@@ -265,11 +278,13 @@ class Job extends RefCounted:
 	func cancel() -> void:
 		_m.lock()
 		_cancelled = true
-		var s = scene
+		var old = files + [scene]
 		scene = null
+		files = []
 		_m.unlock()
-		if s != null and is_instance_valid(loader):
-			loader.trash(s)
+		for r in old:
+			if r != null and is_instance_valid(loader):
+				loader.trash(r)
 
 	func is_cancelled() -> bool:
 		_m.lock()
