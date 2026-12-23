@@ -310,6 +310,7 @@ const BIG = 24 # 0-255: "große" Abweichung
 # Grenzen je Bild (Effekt-Pixel): Mittel und Anteil großer Abweichungen
 const MAX_MEAN = 4.0
 const MAX_SHARE = 0.03
+const NOISE_PX = 0.1 # Eigenrauschen feiner Modell-Texturen: Kamera um so viele Bildpunkte gedreht
 const MANAGER_MAX_MEAN = 0.01
 const GPU_MAX_MEAN = 1.0 # G3: Partikel im Shader des Managers gegen dieselbe Rechnung auf dem Prozessor (Abspieler; Warp-Partikel ~0,7: der Prozessor-Weg verschiebt mit 8-Bit-Farbe)
 const BENCH_GFX = 7 # 冲击_曝光 (6 Decals)
@@ -719,6 +720,7 @@ func _compare_container(idx: int, path: String, what := "Container", info := fal
 	var worst_share = 0.0
 	var pixels = 0
 	var shown_pixels = 0
+	var noisy = 0 # Zeiten im Eigenrauschen der Textur
 	for f in FRACTIONS:
 		var t = length * f
 		node.Time_Ms = t
@@ -742,6 +744,25 @@ func _compare_container(idx: int, path: String, what := "Container", info := fal
 		var on_cpu = await _shot()
 		ref_mean = maxf(ref_mean, ClassDB.class_call_static("FwGfxRuntime", "image_diff", on_cpu.get_data(), b.get_data(), FLOOR, BIG)[0])
 		var d: PackedFloat64Array = ClassDB.class_call_static("FwGfxRuntime", "image_diff", a.get_data(), b.get_data(), FLOOR, BIG)
+		if what == "Modell" and (d[0] > MAX_MEAN or d[1] > MAX_SHARE):
+			# Modelle auf der Grafikkarte (G5): ihre Ecken liegen um Bruchteile eines Bildpunkts anders. Feine Texturen ohne
+			# Mipmaps flimmern dabei - Maß ist das Eigenrauschen: dieselbe Knoten-GFX, die Kamera um NOISE_PX gedreht
+			node.visible = true
+			mgr.set_alpha(h, 0.0)
+			mgr.advance(0.0)
+			ref.set_alpha(hr, 0.0)
+			ref.advance(0.0)
+			var aim = cam.transform
+			cam.rotate_object_local(Vector3.UP, deg_to_rad(cam.fov) / root.size.y * NOISE_PX)
+			var turned = await _shot()
+			cam.transform = aim
+			node.visible = false
+			var own: PackedFloat64Array = ClassDB.class_call_static("FwGfxRuntime", "image_diff", a.get_data(), turned.get_data(), FLOOR, BIG)
+			print("    t = %.0f ms: Mittel %.2f / %.1f %%, Eigenrauschen bei %.1f Bildpunkten %.2f / %.1f %%" % [t, d[0], d[1] * 100.0, NOISE_PX, own[0], own[1] * 100.0])
+			if d[0] <= own[0] and d[1] <= own[1]:
+				noisy += 1
+				d[0] = 0.0
+				d[1] = 0.0
 		worst_mean = maxf(worst_mean, d[0])
 		worst_share = maxf(worst_share, d[1])
 		pixels += int(d[3])
@@ -753,8 +774,8 @@ func _compare_container(idx: int, path: String, what := "Container", info := fal
 		shown_pixels += int(ClassDB.class_call_static("FwGfxRuntime", "image_diff", b.get_data(), b.get_data(), FLOOR, BIG)[3])
 		if (d[0] > MAX_MEAN or d[1] > MAX_SHARE) and not info:
 			print("    t = %.0f ms: Mittel %.2f, große Abweichung %.1f %%, größte %d, Effekt-Pixel %d" % [t, d[0], d[1] * 100.0, int(d[2]), int(d[3])])
-	_check("%d %s (%s, %d GFX im Paket, %.0f ms): Knoten <-> Manager Abweichung Mittel bis %.2f, groß bis %.2f %%, Effekt-Pixel %d" % [
-		idx, path, what, built["count"], length, worst_mean, worst_share * 100.0, pixels],
+	_check("%d %s (%s, %d GFX im Paket, %.0f ms): Knoten <-> Manager Abweichung Mittel bis %.2f, groß bis %.2f %%, Effekt-Pixel %d%s" % [
+		idx, path, what, built["count"], length, worst_mean, worst_share * 100.0, pixels, ", %d Zeiten im Eigenrauschen" % noisy if noisy > 0 else ""],
 		(info and shown_pixels > 0) or (not info and worst_mean <= MAX_MEAN and worst_share <= MAX_SHARE and pixels > 0))
 	_check("%d Grafikkarte = Prozessor%s: Abweichung Mittel bis %.3f" % [idx, " (Auskunft)" if what == "Modell" or path in REF_INFO else "",
 		ref_mean], ref_mean <= GPU_MAX_MEAN or what == "Modell" or path in REF_INFO)
@@ -866,7 +887,7 @@ func _rebuild_models(n: Node) -> void:
 	for c in n.get_children():
 		_rebuild_models(c)
 
-# Modelle 160 (S3d) der Instanz h: Kugeln um die sichtbaren Netze ihrer Halter (die Reichweite lernt der Manager nur aus
+# Modelle 160 der Instanz h: Kugeln um sie bzw. um die sichtbaren Netze ihrer Halter (die Reichweite lernt der Manager nur aus
 # Vierecken)
 func _model_spheres(mgr: Node3D, h: int, out: Array) -> void:
 	if not mgr.has_method("model_nodes"):
@@ -874,6 +895,10 @@ func _model_spheres(mgr: Node3D, h: int, out: Array) -> void:
 	for n in mgr.model_nodes(h):
 		if n != null and n.visible:
 			_mesh_spheres(n, out)
+	for j in 32 if mgr.has_method("model_state") else 0: # auf der Grafikkarte (G5): Kugel um das Modell in seiner Aktion
+		var st: Dictionary = mgr.model_state(h, j)
+		if not st.is_empty():
+			out.append([st["mitte"], maxf(0.05, st["radius"])])
 
 func _mesh_spheres(n: Node, out: Array) -> void:
 	if n is VisualInstance3D and n.is_visible_in_tree():

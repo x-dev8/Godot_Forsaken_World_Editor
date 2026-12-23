@@ -3943,9 +3943,10 @@ func _frost_pool(w) -> void:
 		await _frames(3)
 	var watchers = get_root().get_tree().node_added.get_connections().size()
 	if counts[0][3]:
-		# seit S3d nativ (Kopien = Kind-Instanzen des Managers, ihre Modelle unter Haltern): das zweite Mal keine neuen Halter
+		# seit S3d nativ (Kopien = Kind-Instanzen des Managers), ihre Modelle seit G5 auf der Grafikkarte ohne jeden Halter
 		_check("Frost als Statuseffekt (nativ): erstes Mal %d Modell-Halter neu, zweites Mal %d neu; Knoten-Kopien %d / %d; Empfänger von node_added %d" % [
-			counts[0][2], counts[1][2], counts[0][0], counts[1][0], watchers], counts[0][2] > 0 and counts[1][2] == 0
+			counts[0][2], counts[1][2], counts[0][0], counts[1][0], watchers], counts[1][2] == 0
+			and (counts[0][2] == 0 if fxm.gpu_models else counts[0][2] > 0)
 			and counts[0][0] == 0 and counts[1][0] == 0 and watchers <= 4)
 	else:
 		_check("Frost als Statuseffekt: erstes Mal %d Kopien neu, zweites Mal %d neu / %d aus dem Vorrat; Empfänger von node_added %d" % [
@@ -4182,11 +4183,12 @@ func _native_fx(w) -> void:
 	# C1d: native Karten-GFX als Platzhalter (fw_gfx_slot.gd) - jede spielt bzw. ist zur Tageszeit / im Abstand versteckt, keine
 	# Knoten-GFX mit nativem Pfad mehr in der Karte; native CoGfx der NPC-Modelle in neu gepackten Szenen
 	# C3: feste Shader-Menge im Ladebildschirm vorgewärmt (G8a: additiv / Alpha / Warp 3D / Warp Bildschirm, je mit und ohne
-	# Tiefentest; G3: additiv / Alpha / Warp für den GPU-Partikel-Shader, je mit und ohne Tiefentest), alles Laufende in wenigen
+	# Tiefentest; G3: additiv / Alpha / Warp für den GPU-Partikel-Shader, je mit und ohne Tiefentest; G5: 11 Modell-Shader, unter
+	# Forward+ dazu 2 zum Ausblenden der spiegelnden), alles Laufende in wenigen
 	# gebündelten Zeichenaufrufen
 	_check("Native GFX gebündelt (C3): %d Shader-Varianten vorgewärmt, %d Bündel, %d Instanzen in %d Zeichenaufrufen" % [fx.warmed,
 		mgr.batch_count(), mgr.live_count(), mgr.last_draw_count()], fx.warmed == FwGfxRef.warm_materials().size() + FwGfxRef.warm_particle_materials().size()
-		and fx.warmed == 14
+		+ FwGfxRef.ModelMesh.warm_models().size() and fx.warmed == (27 if FwGfxRef.Parser.forward_plus() else 25)
 		and mgr.batch_count() > 0
 		and mgr.last_draw_count() <= mgr.batch_count())
 	var Slot = load("res://addons/PWE-Manager/Runtime/fw_gfx_slot.gd")

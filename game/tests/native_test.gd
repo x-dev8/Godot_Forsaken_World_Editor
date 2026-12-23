@@ -186,6 +186,7 @@ func _run() -> void:
 		_check_s3e()
 		_check_s3f()
 		await _check_s3f_models()
+		_check_models_gpu()
 		await _check_s3g()
 		_check_s3g2()
 		_check_ribbon_pieces()
@@ -1112,6 +1113,7 @@ func _check_s3d() -> void:
 	var built: Dictionary = ClassDB.class_call_static(CLASS, "build_pack", texts)
 	var mgr: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
 	mgr.add_pack(FwGfx.open_pack(built["data"]))
+	mgr.gpu_models = false # Vergleichsweg mit Haltern; auf der Grafikkarte: _check_models_gpu
 	root.add_child(mgr)
 	mgr.set_process(false)
 	var key = MODEL_GFX.to_lower()
@@ -1238,7 +1240,8 @@ func _check_s3k() -> void:
 			if m.is_shown(k):
 				shown += 1
 				var hs = m.model_nodes(k)
-				ready += 1 if hs.is_empty() or (hs[0].visible and hs[0].driver._model != null) else 0
+				ready += 1 if hs.is_empty() or (hs[0] == null and not m.model_state(k, 0).is_empty()) or (hs[0] != null and hs[0].visible
+					and hs[0].driver._model != null) else 0
 		if m.dummy_kids(h, 0).is_empty(): # nur Decals, Gitter, Ringe: ganz im Shader (G5, copies.rs)
 			shown = m.copy_stats()[0]
 			ready = shown
@@ -1472,6 +1475,7 @@ func _check_s3f_models() -> void:
 	var built: Dictionary = ClassDB.class_call_static(CLASS, "build_pack", {path.to_lower(): "\n".join(Parser._decoder().read_lines(file))})
 	var mgr: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
 	mgr.add_pack(FwGfx.open_pack(built["data"]))
+	mgr.gpu_models = false # Vergleichsweg mit Haltern
 	root.add_child(mgr)
 	mgr.set_process(false)
 	var prepared = FwGfx.prepare(mgr, path.to_lower())
@@ -1520,6 +1524,162 @@ func _check_s3f_models() -> void:
 	node.queue_free()
 	mgr.release()
 	mgr.queue_free()
+
+# G5: Modelle 160 auf der Grafikkarte (fw_gfx_mesh.gd, gfxmodel.rs). Lage, Farbe, Element- und Aktionszeit gegen die Halter
+# zu drei Zeiten; kein Modell-Knoten unter dem Manager; die gebackene Aktion gegen Skeleton3D + AnimationPlayer an den
+# Knochen; alle Modelle der Fertigkeits-GFX ohne Halter und ohne Shader außerhalb der vorgewärmten Menge
+const GPU_MODEL_GFX = ["怪物/技能/女战神跳跃起武器.gfx", "人物/技能/狼人/暗伤模型4.gfx", "人物/时装/矮人装备三级子效果.gfx"]
+func _check_models_gpu() -> void:
+	var MM = FwGfx.ModelMesh
+	var texts = _texts_with_subs(GPU_MODEL_GFX)
+	var pack = FwGfx.open_pack(ClassDB.class_call_static(CLASS, "build_pack", texts)["data"])
+	var ms = []
+	for gpu in [false, true]:
+		var m: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
+		m.add_pack(pack)
+		m.gpu_models = gpu
+		root.add_child(m)
+		m.set_process(false)
+		ms.append(m)
+	var ok = true
+	var worst = 0.0
+	var worst_t = 0.0
+	var compared = 0
+	var moving = 0
+	for p in GPU_MODEL_GFX:
+		var hs = []
+		for m in ms:
+			ok = FwGfx.prepare(m, p) and ok
+			hs.append(m.play(p, Transform3D(Basis(Vector3.UP, 0.7).scaled(Vector3.ONE * 1.3), Vector3(5, 1, -2))))
+		for t in [150.0, 900.0, 2100.0]:
+			for k in 2:
+				ms[k].set_time(hs[k], t)
+				ms[k].advance(0.0)
+			var old: Array = ms[0].model_nodes(hs[0])
+			for j in old.size():
+				var st: Dictionary = ms[1].model_state(hs[1], j)
+				var on = old[j] != null and old[j].visible and old[j].driver.visible
+				if on == st.is_empty():
+					ok = false
+					continue
+				if not on:
+					continue
+				compared += 1
+				var d = old[j].driver
+				var a: Transform3D = d.global_transform
+				var b: Transform3D = st["lage"]
+				worst = maxf(worst, a.origin.distance_to(b.origin))
+				for e in 3:
+					worst = maxf(worst, (a.basis[e] - b.basis[e]).length())
+				if st["zeilen"] > 1: # eine Zeile = unbewegt, dort gibt es keine Zeit
+					moving += 1
+					worst_t = maxf(worst_t, absf(_row_time(ms[1], p, j, st) - d._player.current_animation_position))
+		for k in 2:
+			ms[k].stop(hs[k])
+	var nodes = ms[1].find_children("*", "VisualInstance3D", true, false).size() + ms[1].models_made()
+	_check("G5 Modelle: %d Zustände wie an den Haltern (Lage bis %.5f, %d bewegte Aktionen bis %.4f s), Modell-Knoten im Manager %d" % [compared, worst, moving, worst_t, nodes],
+		ok and compared >= 20 and moving >= 8 and worst < 0.001 and worst_t < 0.002 and nodes == 0)
+	for m in ms:
+		m.release()
+		m.free()
+	# gebackene Knochen: Zeilen dazwischen gemischt wie im Shader
+	var imp = load("res://addons/PWE-Manager/ECM/ecm_importer.gd").new(Sources.data_root())
+	imp.runtime = true
+	var err = 0.0
+	var rows = 0
+	var acts = 0
+	for e in [["章鱼怪\\章鱼怪.SMD", "技能攻击1"], ["男矮人翅膀03\\男矮人翅膀03.SMD", "动作1"], ["蝙蝠\\蝙蝠.SMD", "飞行"]]:
+		var r = _bake_error(imp.source_model(e[0]), e[1])
+		err = maxf(err, r[0])
+		rows += r[1]
+		acts += 1 if r[1] > 1 else 0
+	_check("G5 Modelle: %d gebackene Aktionen (%d Zeilen) gegen Skeleton3D, größter Fehler %.3f %% der Modellgröße" % [acts, rows, err * 100.0],
+		acts == 3 and err < 0.003)
+	# Bestand der Fertigkeits-GFX (Pakete der Leiste EXPORT)
+	var grp = FwGfx.open_group("fertigkeiten")
+	if grp == null:
+		print("NATIV-TEST: Hinweis  G5 Modelle: Bestand übersprungen, keine GFX-Pakete (Leiste EXPORT)")
+		return
+	var warm = MM.warm_models().size()
+	var known = MM._shaders.size()
+	var one = FwGfx.new_manager()
+	var n = 0
+	var left = []
+	for p in grp.paths():
+		for info in one.model_infos(p):
+			var sc = imp.source_model(info["path"]) if not info["ecm"] else null
+			if sc == null:
+				continue
+			n += 1
+			var data = {"RenderLayer": str(int(info["layer"])), "SrcBlend": "2" if info["src_one"] else "5"}
+			data.merge(FwGfx.dissolve_data(info.get("shader", {})))
+			if MM.build(info, sc, data, null) == null:
+				left.append(info["path"])
+	one.release()
+	one.free()
+	_check("G5 Modelle: %d Modell-Elemente der Fertigkeits-GFX, am Halter geblieben %s; %d vorgewärmte Shader, unterwegs neu %d" % [n, str(left),
+		warm, MM._shaders.size() - known], n >= 40 and left.is_empty() and MM._shaders.size() == known)
+
+# Zeit (s) in der Aktion zur Zeile der gebackenen Textur, die der Manager gerade zeichnet
+func _row_time(m: Node3D, path: String, j: int, st: Dictionary) -> float:
+	var info: Dictionary = m.model_infos(path)[j]
+	var imp = load("res://addons/PWE-Manager/ECM/ecm_importer.gd").new(Sources.data_root())
+	imp.runtime = true
+	var baked = FwGfx.ModelMesh._model(imp.source_model(info["path"]), str(info["act"]).strip_edges())
+	var times: PackedFloat32Array = baked.times
+	var y = int(st["zeile"])
+	return lerpf(times[y], times[mini(y + 1, times.size() - 1)], st["zeile"] - y)
+
+# -> [größte Abweichung einer Ecke der Hüllbox je Knochen im Verhältnis zur Modellgröße, Zeilen]
+func _bake_error(sc: PackedScene, act: String) -> Array:
+	if sc == null:
+		return [INF, 0]
+	var r = sc.instantiate()
+	var m = FwGfx.ModelMesh._bake(r, act, "")
+	if m == null:
+		r.free()
+		return [INF, 0]
+	var img: Image = m.tex.get_image()
+	img.convert(Image.FORMAT_RGBAF)
+	var data = img.get_data().to_float32_array()
+	var w = img.get_width() * 4
+	root.add_child(r)
+	var sk: Skeleton3D = r.find_children("*", "Skeleton3D", true, false)[0]
+	var ap: AnimationPlayer = r.find_children("*", "AnimationPlayer", true, false)[0]
+	ap.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
+	ap.play(FwGfx.ModelMesh._match(ap, act))
+	ap.pause()
+	var mi: MeshInstance3D = r.find_children("*", "MeshInstance3D", true, false)[0]
+	var size = maxf(mi.mesh.get_aabb().size.length() * 0.5, 0.01)
+	var arrays = mi.mesh.surface_get_arrays(0)
+	var err = 0.0
+	for k in 12:
+		var t = m.length * (k + 0.37) / 12.0
+		ap.seek(t, true)
+		var y1 = clampi(m.times.bsearch(t, false), 1, m.times.size() - 1)
+		var f = clampf((t - m.times[y1 - 1]) / maxf(m.times[y1] - m.times[y1 - 1], 0.000001), 0.0, 1.0)
+		var xf = []
+		for b in mi.skin.get_bind_count():
+			var bone = mi.skin.get_bind_bone(b)
+			if bone < 0:
+				bone = sk.find_bone(mi.skin.get_bind_name(b))
+			var v = []
+			for e in 12:
+				v.append(lerpf(data[(y1 - 1) * w + b * 12 + e], data[y1 * w + b * 12 + e], f))
+			xf.append([sk.get_bone_global_pose(bone) * mi.skin.get_bind_pose(b), Transform3D(Vector3(v[0], v[4], v[8]),
+				Vector3(v[1], v[5], v[9]), Vector3(v[2], v[6], v[10]), Vector3(v[3], v[7], v[11]))])
+		var vs: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		for q in range(0, vs.size(), maxi(1, vs.size() / 60)):
+			var a = Vector3.ZERO
+			var b = Vector3.ZERO
+			for e in 4:
+				var wt = arrays[Mesh.ARRAY_WEIGHTS][q * 4 + e]
+				if wt > 0.0:
+					a += xf[arrays[Mesh.ARRAY_BONES][q * 4 + e]][0] * vs[q] * wt
+					b += xf[arrays[Mesh.ARRAY_BONES][q * 4 + e]][1] * vs[q] * wt
+			err = maxf(err, a.distance_to(b) / size)
+	r.free()
+	return [err, m.times.size()]
 
 # S3g: Pfad 110 an Keypoints - Container auf einer Kurve (饱和轰击聚气单个.gfx): Lage und Sichtbarkeit der Unter-GFX (Kind-
 # Instanzen des Managers) wie die Knoten-Container (gfx_keypoint_eval.gd CurveMove) zu vier Zeiten
