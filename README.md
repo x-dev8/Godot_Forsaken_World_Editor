@@ -186,6 +186,10 @@ an editor plugin that reads the original game data, plus a playable client/serve
 - Fixed a Vulkan error message ("uninitialized RID") when an effect manager with 3D models was freed.
 - Fixed flickering effect animations: sprite sheets with 3 or 6 columns could show a wrong frame, because the graphics card
   divides floating point numbers inexactly. Affected 69 particle layers of the skill effects, with Vulkan and OpenGL.
+- The old node-based effects are gone, in the game and in the editor: 80 scripts of the `GFX` folder were reduced to 6. The menu
+  entry *GFX Ausführen* and the import of a single `.gfx` as a scene no longer exist; the button in *ECM-GFX-MAP* now opens an
+  effect in the **GFX-Player**, which can also put it into the open scene. Maps that were imported before 2026-12-23 have to be
+  converted again (**EXPORT** or *ECM-GFX-MAP*); the game says so instead of loading forever.
 - Needs a new **EXPORT** (the effect packs have a new version, and all models and maps are converted again).
 
 **Settings**
