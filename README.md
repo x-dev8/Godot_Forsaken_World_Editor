@@ -170,6 +170,15 @@ an editor plugin that reads the original game data, plus a playable client/serve
   script errors.
 - If the native effect runtime is missing or cannot be loaded, the game says so when you enter the world and runs without
   effects. The runtime is currently built for Linux only.
+- Editor: the **GFX-Player** dock on the right now opens a `.gfx` directly (double click in *ECM-GFX-MAP*, search over all
+  17,424 effects, recent and favourites) and plays it in its own preview with the same native runtime as the game, without
+  creating a scene. Play, pause, stop, single steps forwards and backwards (`,` and `.`), speed, loop, sounds, background
+  and a moving mode for trails. Below it the whole file folds out: header, every GFXELEMENTID with its values, CtrlTypes,
+  keypoints and pixel shaders, with readable (German) names next to the original keys; any element can be hidden or shown
+  alone, also inside sub-effects. An effect can be put into the open scene as a single node that follows the player, and
+  the dock can become its own window. Editing the values there comes next; until then the *Importieren* button still
+  builds the old scene for the inspector.
+- Fixed a Vulkan error message ("uninitialized RID") when an effect manager with 3D models was freed.
 - Needs a new **EXPORT** (the effect packs have a new version, and all models and maps are converted again).
 
 **Settings**
