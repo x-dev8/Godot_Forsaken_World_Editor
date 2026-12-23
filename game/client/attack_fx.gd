@@ -46,7 +46,7 @@ extends Node3D
 # (A3DCombActDynData::ExpireActFx / RemoveAllActiveFx), danach führt das Original die GFX in der Ausblend-Liste nicht mehr nach
 # (A3DGFXExMan::UpdateFadeOutGfxLst) - sonst drehte z.B. der Nachhall von Kehlenschnitt mit der Figur.
 # Karten-GFX und CoGfx (Modelle, Waffen) stecken als Platzhalter in den Szenen (Runtime/fw_gfx_slot.gd) und spielen über denselben
-# Manager; nativize_tree tauscht Knoten-GFX alter Importe dagegen. C3: fx zeichnet gebündelt je Material; warm_shaders() wärmt
+# Manager. C3: fx zeichnet gebündelt je Material; warm_shaders() wärmt
 # die feste Shader-Menge im Ladebildschirm vor.
 # ====================================================
 
@@ -105,7 +105,6 @@ var _native = {} # GfxPath -> true (vorbereitet) / false (nicht spielbar)
 var native_played = 0 # über fx abgespielte GFX (Test)
 var last_hit_native = -1 # Griff des letzten nativen Treffer-GFX (Test)
 var attached_bone = "" # Knochen, an den attach zuletzt gehängt hat ("" = an Modell / Figur; Test)
-var nativized = 0 # Knoten-GFX alter Importe, gegen Platzhalter getauscht (Test)
 var warmed = 0 # vorgewärmte Shader-Varianten der nativen GFX (warm_shaders, Test)
 
 
@@ -138,16 +137,6 @@ func warm_shaders(cam: Camera3D) -> int:
 	if fx.has_method("warm_models") and fx.gpu_models:
 		warmed += fx.warm_models(FwGfx.ModelMesh.warm_models(), at) # G5: Modelle auf der Grafikkarte
 	return warmed
-
-# Knoten-GFX alter Importe (vor K1) in einem Baum gegen Platzhalter tauschen -> Anzahl
-func nativize_tree(root: Node) -> int:
-	if fx == null or root == null:
-		return 0
-	_prewarming = true
-	var n = FwGfx.nativize_tree(root, native)
-	_prewarming = false
-	nativized += n
-	return n
 
 # GFX spielbar? (übersetzt und alle Texturen da; je Datei einmal geprüft, Materialien dabei angelegt)
 func native(gfx_path: String) -> bool:

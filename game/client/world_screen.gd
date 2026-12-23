@@ -23,8 +23,8 @@ extends Node3D
 # (ecm_importer.gd build_ecm samt angehängten Effekten; je Bild höchstens BUILD_BUDGET_US, jedes
 # Modell einmal). Der Ladebildschirm bleibt, bis die NPCs im Umkreis (world_ready: npcs) da sind.
 # Effekte: Modelle, Waffen und Karten tragen Platzhalter, alles spielt der Effekt-Manager von attack_fx.gd (native Laufzeit). Fehlt
-# sie, sagt es eine Meldung beim Betreten der Welt. Szenen alter Importe mit eingebackenen Knoten-GFX (vor K1, nur im Projekt)
-# stellt der Client beim Laden um: Modelle gfx_refresh.gd refresh_model, Kacheln attack_fx.gd nativize_tree.
+# sie, sagt es eine Meldung beim Betreten der Welt. Importe von vor dem 2026-12-23 (Effekte als Knoten) lassen sich seit K5 nicht
+# mehr laden: neu umwandeln (Leiste EXPORT bzw. ECM-GFX-MAP).
 # Oberfläche (Schritt 8): hud.gd mit den Dialogen von <Skin>gameui; Werte der eigenen Figur aus
 # char_enter, Ziel über "target" (Klick auf eine Figur: local_player.gd picked, Tab: nächstes Monster
 # nach der Regel aus SelectTargetRule.lua, F1: eigene Figur; Ring unter dem Ziel), Chat "Sagen" (in den
@@ -106,7 +106,7 @@ const Renderer = preload("renderer.gd")
 const FwGfx = preload("res://addons/PWE-Manager/Runtime/fw_gfx.gd")
 const NpcModels = preload("npc_models.gd") # Modelle neuer NPCs im Spiel nachreichen (Performance-Fahrplan 4 H5)
 const HitchLog = preload("hitch_log.gd") # Hänger-Protokoll (Performance-Fahrplan 4 S13)
-const GFX_REFRESH = "res://addons/PWE-Manager/ECM/gfx_refresh.gd" # alte Importe mit Knoten-GFX umstellen (K1)
+const GFX_REFRESH = "res://addons/PWE-Manager/ECM/gfx_refresh.gd" # CoGfx an Modelle ohne Import
 const GFX_PARSER = "res://addons/PWE-Manager/GFX/gfx_parser.gd" # gemeinsamer Shader-Vorrat (Performance-Fahrplan P1)
 # statische GFX-Vorräte, die beim Weltwechsel frei werden (P5-A)
 const Fog = preload("fog.gd")
@@ -231,7 +231,7 @@ const PLAYER_TARGET_COLOR = Color(1.0, 0.95, 0.7) # Name einer Figur als Ziel
 const RING_GFX = ["程序联入/目标被选中.gfx", "程序联入/目标被选中1.gfx", "程序联入/目标被选中2.gfx",
 	"程序联入/目标被选中3.gfx", "程序联入/目标被选中4.gfx", "程序联入/目标被选中5.gfx"]
 const RING_COUNT = 6
-const RING_UP = 0.08 # m über dem Boden: die Decals liegen in einer Ebene (MatchSurface, gfx_universal_decal.gd), gekippt zur
+const RING_UP = 0.08 # m über dem Boden: die Decals liegen in einer Ebene (MatchSurface), gekippt zur
 # Bodennormale unter dem Ziel (das Original legt sie auf die Dreiecke des Bodens)
 const SOUL_GFX = ["程序联入/绿魂.gfx", "程序联入/黄魂.gfx", "程序联入/魂吸收.gfx"]
 const TEXTS = {
@@ -307,7 +307,6 @@ var _service_data = {} # NPC-Objekt -> Antwort von npc_services (Teleport-Dienst
 var _transfer_shown = {} # Daten des offenen Teleportfensters (Ziele mit Map)
 var missing_models = {} # Szene -> true (nicht importiert)
 var built_models = 0 # zur Laufzeit gebaute Modelle
-var refreshed_models = 0 # Modelle alter Importe, deren Knoten-GFX beim Laden Platzhaltern wichen (_refreshed)
 var light_added = "" # "" = Licht aus dem Import, sonst "Spieldaten" bzw. "Standard"
 var factory # angelica_player.gd, baut alle Figuren (liest .smd / .ski einmal)
 var ready_in_world = false
@@ -479,9 +478,6 @@ func start(p_login, p_info: Dictionary, changing: bool = false) -> void:
 	if built_models > 0:
 		print("Welt: %d NPC-Modelle aus den Spieldaten gebaut (%s); für die importierten Modelle die Map %s im Editor neu importieren (Leiste ECM-GFX-MAP)" % [
 			built_models, ", ".join(missing_models.keys().slice(0, 10).map(func(p): return str(p).get_file())), map_name])
-	if refreshed_models > 0 or (attack_fx != null and attack_fx.nativized > 0):
-		print("Welt: alter Import mit Knoten-GFX beim Laden umgestellt: %d Modelle, %d Karten-Effekte (Leiste EXPORT bzw. ECM-GFX-MAP wandelt neu um)" % [
-			refreshed_models, attack_fx.nativized if attack_fx != null else 0])
 	if attack_fx != null and attack_fx.fx == null:
 		if hud != null:
 			hud.add_system(str(_texts()["gfx_missing"]).replace("\n", " "))
@@ -791,8 +787,6 @@ func _load() -> String:
 	_lt("Map laden")
 	_progress(0.55)
 	map_root = scene.instantiate()
-	if map_root.get_node_or_null(TILES_NODE) == null:
-		_nativize_old(map_root) # Map ohne Kacheln (sehr alter Import)
 	add_child(map_root)
 	_ensure_light()
 	_lt("Map einhängen")
@@ -807,7 +801,6 @@ func _load() -> String:
 	_sun_base = Vector3.ZERO
 	if tiles != null:
 		# Kacheln um den Startpunkt (Lade-Thread, je Bild eine eingehängt); mit ihnen kommt die Kollision
-		tiles.tile_hook = _nativize_old
 		tiles.tile_loaded.connect(_on_tile_loaded)
 		tiles.Stage_Budget_Us = 0 # hinter dem Ladebildschirm jede Kachel auf einmal
 		apply_sight(int(login.settings.value("sight")))
@@ -1735,13 +1728,6 @@ func _build_collision(root_dir: String) -> void:
 			warnings.append("keine Gebäude-Kollision für " + map_name)
 	_lt("Gebäude-Kollision")
 
-# Kachel bzw. Map eines alten Imports (vor K1, nur im Projekt) vor dem Einhängen: Knoten-GFX gegen Platzhalter (C1d). Neue Importe
-# tragen den Stempel an der Wurzel
-func _nativize_old(root: Node3D) -> void:
-	if attack_fx != null and _gfx_refresh != null and not OS.has_feature("template") \
-			and str(root.get_meta(_gfx_refresh.STAMP_META, "")) != _gfx_refresh.stamp():
-		attack_fx.nativize_tree(root)
-
 # Eine GFX vorbereiten, deren Platzhalter gleich mit einem Modell erscheint (npc_models.gd: jede für sich, nicht alle in einem Bild)
 func prepare_gfx(gfx_path: String) -> void:
 	if attack_fx != null and attack_fx.fx != null:
@@ -1798,7 +1784,7 @@ func _build_model(ecm: String) -> PackedScene:
 	if conv != "" and ResourceLoader.exists(conv):
 		var packed_conv = load(conv) as PackedScene
 		if packed_conv != null:
-			return _refreshed(packed_conv)
+			return packed_conv
 	var r: Dictionary = npc_data.importer().build_ecm(ecm)
 	if r.has("error"):
 		warnings.append(r["error"])
@@ -1842,15 +1828,6 @@ func scene_loaded(path: String, scene: PackedScene) -> void:
 	_scenes[path] = scene
 	if scene == null:
 		missing_models[path] = true
-		return
-	_scenes[path] = _refreshed(scene)
-
-# Modell-Szene eines alten Imports (Knoten-GFX, nur im Projekt) mit Platzhaltern; neue unverändert
-func _refreshed(scene: PackedScene) -> PackedScene:
-	if _gfx_refresh == null or attack_fx == null or attack_fx.importer == null or not _gfx_refresh.outdated(scene):
-		return scene
-	refreshed_models += 1
-	return _gfx_refresh.refresh_model(attack_fx.importer, scene)["scene"]
 
 
 # ====================================================

@@ -8,8 +8,8 @@ extends SceneTree
 # Vergleichsbilder (K4, 2026-12-23): je Renderer REF_DIR/<vulkan|opengl>.json (Kamera, Zeiten, Prüfsumme des Textes, Herkunft) und
 # je GFX ein Bogen mit den Bildern zu FRACTIONS der Laufzeit. Herkunft "knoten": das Bild der alten Knoten-GFX, die Vorlage für das
 # Aussehen (Grenzen MAX_MEAN / MAX_SHARE); "nativ": die Knoten zeigten dort etwas anderes als das Original (why), abgelegt ist das
-# native Bild vom Stand des Ablegens (Grenzen OWN_*). Die Knoten-Bilder schrieb nodes/node_images.gd (fällt mit K5 weg, die
-# Bilder bleiben). --ablegen: heutige native Bilder für GFX ohne Vergleichsbild; --ablegen=neu: auch über vorhandene (nur mit --only / --ab / --bis,
+# native Bild vom Stand des Ablegens (Grenzen OWN_*). Die Knoten gibt es seit K5 nicht mehr: ihre Bilder schrieb
+# nodes/node_images.gd (Git-Marke "letzter-mit-knotenweg"). --ablegen: heutige native Bilder für GFX ohne Vergleichsbild; --ablegen=neu: auch über vorhandene (nur mit --only / --ab / --bis,
 # nach einer gewollten Änderung). Andere Grafikkarten runden anders: die Bilder stammen von der im JSON genannten.
 # Eine GFX, deren Text sich geändert hat (Spieldaten, GFX_Edit), wird nicht mit dem alten Bild verglichen (Hinweis).
 # GFX_LIST (Decals 100 / 101 / 102, alle Controller-Arten 100 - 111 der Decals, Bildfolgen, Kacheln, Spiegeln, Bahnen, 2D): der Text
@@ -145,7 +145,7 @@ const CONTAINER_LIST = [
 	# DummyEle: Kopien der Unter-GFX an den Partikeln
 	"怪物/技能/绿毒总.gfx", # Giftwolke (Facing); nicht die Schmetterlinge npc牧琳风舞蝴蝶: deren Unter-GFX hat ungebundene
 	# Partikel - nativ bleiben sie hinter jeder Kopie in der Welt zurück (Lage-Geschichte wie im Original), die Knoten-Kopien
-	# führen keine (gfx_dummy_particles.gd), und mit springender Zeit wäre die Geschichte ohnehin lückenhaft
+	# führten keine, und mit springender Zeit wäre die Geschichte ohnehin lückenhaft
 	"怪物/怪物身上效果/npc精灵新手村祭祀师.gfx", # NPC in Port Kalaires
 	"怪物/通用/睡觉z.gfx", # Schlaf-Zs
 ]
@@ -314,7 +314,7 @@ const NODES_INFO = {
 	54: "Warp nur im gezeigten Stück wie das Original, die Knoten decken das ganze Netz"}
 # GFX mit Bändern 110 dürfen von den Knoten abweichen: seit G5 (2026-12-22) laufen sie wie das Original (alle Keypoints und Farb-
 # Stufen, Deckkraft = Rest der Lebensdauer), der Knoten-Shader kennt nur Keypoint 0 mit zwei Stufen und zeigt endlose Bänder nie.
-# Ob sie stimmen, prüft native_test.gd (_check_ribbon_pieces) gegen gfx_keypoint_eval.gd
+# Ob sie stimmen, prüft native_test.gd (_check_ribbon_pieces) gegen keypoint_eval.gd
 const RIBBON_WHY = "Bänder wie das Original, die Knoten mit Keypoint 0 und zwei Farb-Stufen"
 const RING_WHY = "Ringe mit negativer Höhe wie das Original, die Knoten zeichnen eine Kugel"
 const RIBBON_INFO = ["人物/飞行/投掷飞行效果.gfx"] # in Containern / neben Modellen
@@ -540,10 +540,6 @@ func _reference(ctx: Dictionary) -> Dictionary:
 		out["images"].append(sheet.get_region(Rect2i(k % REF_COLS * w, k / REF_COLS * h, w, h)))
 	return out
 
-# Vergleichsbilder herstellen, wenn es keine gibt (nodes/node_images.gd: aus den Knoten)
-func _make_reference(_ctx: Dictionary, _bg: Image) -> Dictionary:
-	return {}
-
 # Nach dem Vergleich: ref = womit verglichen wurde ({} = nichts), shown = die nativen Bilder -> abgelegt?
 func _keep_reference(ctx: Dictionary, ref: Dictionary, shown: Array, why: String) -> bool:
 	if keep == "" or not ref.is_empty():
@@ -666,8 +662,6 @@ func _compare(idx: int, path: String, own_why := "", at_ms := []) -> void:
 	native.visible = false
 	if board != null:
 		bg = await _shot()
-	if ref.is_empty():
-		ref = await _make_reference(ctx, bg)
 	# Effekt-Manager: dieselbe Übersetzung als Paket mit einem Eintrag
 	var mgr: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
 	mgr.add_pack(FwGfx.open_pack(c["data"]))
@@ -710,7 +704,7 @@ func _compare(idx: int, path: String, own_why := "", at_ms := []) -> void:
 				m_img.save_png(shots.path_join("%s_%02d_%d_manager.png" % [tag, idx, k]))
 			if direct:
 				b = m_img
-			if not direct or (a != null and not (own_why != "" and ref["from"] == "gerade")): # Knoten nicht die Vorlage: nichts zu messen
+			if not direct or a != null:
 				mgr_mean = maxf(mgr_mean, _diff(a if direct else b, m_img)[0])
 		shown.append(b)
 		native_pixels += int(_diff(b, b)[3])
@@ -726,9 +720,6 @@ func _compare(idx: int, path: String, own_why := "", at_ms := []) -> void:
 		pixels += int(d[3])
 		if (d[0] > limit[0] or d[1] > limit[1]) and own_why == "":
 			print("    t = %.0f ms: Mittel %.2f, große Abweichung %.1f %%, größte %d, Effekt-Pixel %d" % [t, d[0], d[1] * 100.0, int(d[2]), int(d[3])])
-	var ribbons = range(native.element_count()).any(func(e): return int(native.element_info(e).get("kind", 0)) == 110)
-	if own_why == "" and ref.get("from", "") == "gerade" and ribbons and (worst_mean > MAX_MEAN or worst_share > MAX_SHARE):
-		own_why = RIBBON_WHY
 	var head = "%d %s (%d Elemente, %.0f ms%s%s)" % [idx, path, native.element_count(), length, ", ohne Rauschen" if src[1] else "",
 		", gegen den Manager" if direct else ""]
 	_result(ctx, ref, outdated, shown, own_why, head, worst_mean, worst_share, pixels, native_pixels)
@@ -746,7 +737,7 @@ func _compare(idx: int, path: String, own_why := "", at_ms := []) -> void:
 		board.queue_free()
 	await _frames(1)
 
-# Ergebnis gegen das Vergleichsbild melden und (--ablegen, nodes/node_images.gd) ablegen
+# Ergebnis gegen das Vergleichsbild melden und (--ablegen) ablegen
 func _result(ctx: Dictionary, ref: Dictionary, outdated: bool, shown: Array, own_why: String, head: String, mean: float, share: float,
 		pixels: int, native_pixels: int) -> void:
 	var kept = _keep_reference(ctx, ref, shown, own_why)
@@ -754,8 +745,6 @@ func _result(ctx: Dictionary, ref: Dictionary, outdated: bool, shown: Array, own
 		_check("%s: %s, %d Effekt-Pixel" % [head, "Bild abgelegt" if kept else "kein Vergleichsbild (--ablegen)", native_pixels], kept and native_pixels > 0)
 	elif outdated:
 		_check("%s: sichtbar, %d Effekt-Pixel" % [head, native_pixels], native_pixels > 0)
-	elif ref["from"] == "gerade" and own_why != "": # Knoten nur zur Auskunft (beim Ablegen)
-		_check("%s, %s: nativ sichtbar (%d Effekt-Pixel), zu den Knoten Mittel %.2f" % [head, own_why, native_pixels, mean], native_pixels > 0)
 	else:
 		var own = ref["from"] == "nativ"
 		_check("%s: Abweichung vom %s Mittel bis %.2f, groß bis %.2f %%, Effekt-Pixel %d" % [head, "abgelegten nativen Bild" if own else "Knoten-Bild",
@@ -828,8 +817,6 @@ func _compare_container(idx: int, path: String, what := "Container", own_why := 
 	mgr.advance(0.0)
 	ref.set_alpha(hr, 0.0)
 	ref.advance(0.0)
-	if pic.is_empty():
-		pic = await _make_reference(ctx, null)
 	var limit = [MAX_MEAN, MAX_SHARE] if pic.get("from", "") != "nativ" else [OWN_MAX_MEAN, OWN_MAX_SHARE]
 	var worst_mean = 0.0
 	var worst_share = 0.0

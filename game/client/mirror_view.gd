@@ -11,7 +11,7 @@ extends RefCounted
 #     (setup_label, face_labels); Sprite3D-Billboards (Quest-Symbol): flip_h
 #   - Mausstrahl: X des Bildschirmpunkts gespiegelt (render_point)
 #   - 3D-Ton: Hörer gespiegelt an der Kamera (listener), sonst wären links und rechts vertauscht
-# Effekt-Billboards (gfx_universal_decal.gd u.a.) richten sich nach der Kameraposition, nicht ihrer Achse: unverändert.
+# Effekt-Billboards richten sich nach der Kameraposition, nicht ihrer Achse: unverändert.
 # ====================================================
 
 const ON = true # wie local_player.gd MIRROR_VIEW

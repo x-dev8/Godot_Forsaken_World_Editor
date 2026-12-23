@@ -272,7 +272,7 @@ func _gfx_placement() -> void:
 # Video-Fahrplan V5: eine grüne Seelen-Kugel (soul_fx.gd, CECPlayer::_TickEnergyGFX) vom Todesort 6 m neben der Figur, Monster
 # 1 m groß, soul_delay 2 s - nach knapp 1 s schwebt sie ~1 m über dem Todesort (höchstens size / 8 daneben), nach 2 s ist sie
 # an der Figur (1 m über den Füßen) und verschwindet; der Wirbel 魂吸收 kommt an die Figur. Ring-Decals der Zielringe mit
-# MatchSurface (liegen auf dem Boden, gfx_universal_decal.gd SURFACE)
+# MatchSurface (liegen auf dem Boden)
 func _soul_orbs() -> void:
 	var fx = load("res://game/client/attack_fx.gd").new()
 	get_root().add_child(fx)

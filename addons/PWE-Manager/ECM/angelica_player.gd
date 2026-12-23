@@ -562,11 +562,9 @@ func _attach_weapon(rel: String, hand_hook: String, rest_bone: String, node_name
 		_warn("Waffe fehlt: " + rel)
 		return null
 	if not _weapon_cache.has(p):
-		# umgewandelt (Leiste EXPORT): die importierte Szene samt Platzhaltern ihrer CoGfx; ältere Importe (Knoten-GFX) umstellen
+		# umgewandelt (Leiste EXPORT): die importierte Szene samt Platzhaltern ihrer CoGfx
 		var sp: String = importer.scene_of(p)
 		var conv = load(sp) as PackedScene if sp != "" and ResourceLoader.exists(sp) else null
-		if conv != null and GfxRefresh.outdated(conv):
-			conv = GfxRefresh.refresh_model(importer, conv, p)["scene"]
 		if conv != null:
 			_weapon_cache[p] = conv
 	if not _weapon_cache.has(p):

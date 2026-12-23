@@ -7,10 +7,9 @@ extends RefCounted
 # Szene wie beim ECM-Import), ECMPath relativ zum Spielordner, sfx\<Path> (.wav).
 #  - Während eines Imports (Leiste ECM-GFX-MAP; ecm_importer.gd ruft begin() / end()) über diesen
 #    Import: Hinweise landen dort.
-#  - Sonst ("GFX Ausführen" aus res://GFX_Load, Erstell-Knöpfe, "Unter-GFX neu laden") über einen
-#    eigenen Importer auf dem Spieldaten-Ordner der Leiste ECM-GFX-MAP (Projekt-Metadaten
-#    ecm_gfx_panel / root, Standard DEFAULT_ROOT); take_written() / take_warnings() holen seine
-#    geschriebenen Dateien und Hinweise ab, release() gibt ihn frei (Plugin beenden).
+#  - Sonst (GFX-Player, EXPORT) über einen eigenen Importer auf dem Spieldaten-Ordner der Leiste
+#    ECM-GFX-MAP (Projekt-Metadaten ecm_gfx_panel / root, Standard DEFAULT_ROOT); release() gibt ihn frei
+#    (Plugin beenden).
 # Was dabei entsteht (Texturen, Modell-Szenen ...), liegt wie beim Import unter res://ECM_Import/.
 # ====================================================
 
@@ -56,21 +55,6 @@ static func importer():
 
 static func active() -> bool:
 	return importer() != null
-
-# Vom eigenen Importer geschriebene Dateien (für EditorFileSystem.update_file) und Hinweise
-static func take_written() -> Array:
-	if _default == null:
-		return []
-	var out = _default.written.duplicate()
-	_default.written.clear()
-	return out
-
-static func take_warnings() -> Array:
-	if _default == null:
-		return []
-	var out = _default.warnings.duplicate()
-	_default.warnings.clear()
-	return out
 
 # TexFile der .gfx -> Textur, null = fehlt (Hinweis)
 static func texture(tex_path) -> Texture2D:

@@ -110,7 +110,6 @@ const CustomItems = preload("../common/custom_items.gd")
 var server_dir = "" # Ordner des laufenden Test-Servers (run_all.gd --server_dir): Tageszeit von Hand
 const MirrorView = preload("../client/mirror_view.gd")
 const ModelLight = preload("res://addons/PWE-Manager/ECM/angelica_model_light.gd")
-const OLD_GFX = preload("old_import/gfx_data_node.gd") # Stellvertreter für Knoten-GFX alter Importe
 const LensFlare = preload("res://game/client/lens_flare.gd")
 const SneakFade = preload("res://game/client/sneak_fade.gd")
 const VESTRY = 14429
@@ -204,7 +203,6 @@ func _run(game: Node) -> void:
 	await _until(func(): return not w.remotes.is_empty(), 5.0)
 	_check("zweiter Spieler erscheint mit Namen", w.remotes.size() == 1 and w.remotes.values()[0].label.text.begins_with("Gast"))
 	await _npcs(w)
-	_old_import(w)
 	_map_gfx_native(w)
 	await _fog_and_sight(w)
 	await _fps_limit(w)
@@ -2130,90 +2128,6 @@ func _message_box(h):
 			return c
 	return null
 
-# Alte Importe (vor K1, nur im Projekt) mit Knoten-GFX nachgestellt (Stellvertreter old_import/): ein Modell mit CoGfx und eine Kachel mit einem Karten-Effekt -
-# der Client stellt beide beim Laden auf Platzhalter um (gfx_refresh.gd refresh_model, attack_fx.gd nativize_tree); eine neue
-# Kachel (Stempel an der Wurzel) bleibt unberührt
-static func _old_gfx(path: String) -> Node3D:
-	var n = Node3D.new()
-	n.set_script(OLD_GFX)
-	n.set_meta(&"gfx_path", path)
-	return n
-
-func _old_import(w) -> void:
-	var R = w._gfx_refresh
-	if R == null:
-		_check("gfx_refresh.gd fehlt", false)
-		return
-	var Slot = load("res://addons/PWE-Manager/Runtime/fw_gfx_slot.gd")
-	var imp = w.attack_fx.importer
-	var have_orig = DirAccess.dir_exists_absolute(imp.data_root) # ohne Original-Daten (P2f6) gibt es keine .ecm / .gfx
-	if not have_orig:
-		_check("Alte Importe: ohne Original-Daten nicht prüfbar, veraltet geladen %d" % w.refreshed_models, w.refreshed_models == 0)
-		return
-	var model_ok = false
-	var info = "kein Modell mit CoGfx"
-	for path in w._scenes:
-		var sc: PackedScene = w._scenes[path]
-		if sc == null:
-			continue
-		var inst = sc.instantiate()
-		var slots = inst.find_children("*", "Node3D", true, false).filter(func(n): return n.get_script() == Slot)
-		if slots.is_empty() or slots.any(func(n): return not n.links.is_empty()):
-			inst.free()
-			continue
-		var want = {}
-		for sl in slots:
-			var at = str(inst.get_path_to(sl))
-			want[at] = [sl.gfx_path, sl.transform, sl.speed, sl.alpha]
-			var node = _old_gfx(sl.gfx_path)
-			node.name = "alt"
-			node.transform = sl.transform
-			node.Play_Speed = sl.speed
-			node.Alpha = sl.alpha
-			var nm = sl.name
-			var parent = sl.get_parent()
-			parent.remove_child(sl)
-			sl.free()
-			parent.add_child(node)
-			node.name = nm
-			node.owner = inst
-		inst.remove_meta(R.STAMP_META)
-		var stale = PackedScene.new()
-		stale.pack(inst)
-		inst.free()
-		var n0: int = w.refreshed_models
-		var neu: PackedScene = w._refreshed(stale)
-		var ni = neu.instantiate()
-		var same = 0
-		for at in want:
-			var sl = ni.get_node_or_null(NodePath(at))
-			if sl != null and sl.get_script() == Slot and sl.gfx_path == want[at][0] and sl.transform.is_equal_approx(want[at][1]) \
-					and is_equal_approx(sl.speed, want[at][2]) and is_equal_approx(sl.alpha, want[at][3]):
-				same += 1
-		ni.free()
-		info = "%s: veraltet %s -> %s, %d / %d Platzhalter wie im neuen Import" % [str(path).get_file(), R.outdated(stale), R.outdated(neu), same, want.size()]
-		model_ok = R.outdated(stale) and not R.outdated(neu) and same == want.size() and w.refreshed_models == n0 + 1 and w._refreshed(sc) == sc
-		w.refreshed_models = n0
-		break
-	var tile = Node3D.new()
-	var lamp = _old_gfx(w.TASK_MINE_GFX)
-	tile.add_child(lamp)
-	lamp.name = "Lampe"
-	lamp.set_meta("valid_time", 1)
-	lamp.position = Vector3(1, 2, 3)
-	tile.set_meta(R.STAMP_META, R.stamp())
-	w._nativize_old(tile)
-	var kept = tile.get_node("Lampe") == lamp
-	tile.remove_meta(R.STAMP_META)
-	var n1: int = w.attack_fx.nativized
-	w._nativize_old(tile)
-	var sl = tile.get_node_or_null("Lampe")
-	var tile_ok = kept and sl != null and sl.get_script() == Slot and sl.position == Vector3(1, 2, 3) and sl.get_meta("valid_time", -1) == 1
-	w.attack_fx.nativized = n1
-	tile.free()
-	_check("Alte Importe: %s; Kachel mit Stempel unberührt %s, ohne: Karten-Effekt getauscht %s; geladen waren %d alte Modelle" % [info, kept, tile_ok,
-		w.refreshed_models], model_ok and tile_ok)
-
 # K1: in der Karte und an den Modellen gibt es keine Knoten-GFX mehr, nur Platzhalter; unter GL zeichnet der Ladebildschirm die
 # vorbereiteten GFX einmal vor
 func _map_gfx_native(w) -> void:
@@ -4004,11 +3918,11 @@ func _native_fx(w) -> void:
 				running += 1
 				if mgr.placement(n.handle).is_equal_approx(n.global_transform):
 					placed += 1
-		elif n.scene_file_path.begins_with("res://ECM_Import/gfx/") and fx.native(FwGfxRef.gfx_path_of(n)):
+		elif n.scene_file_path.begins_with("res://ECM_Import/gfx/"):
 			left.append(n.name)
 	await _frames(2)
-	_check("Native Karten-GFX als Platzhalter: %d (aus altem Import getauscht %d), spielen %d, an ihrer Lage %d, sichtbar %d (Tageszeit, Abstand) in %d Zeichenaufrufen, native Knoten-GFX übrig %s" % [
-		slots, fx.nativized, running, placed, seen, mgr.last_draw_count(), str(left.slice(0, 3))], slots > 0
+	_check("Native Karten-GFX als Platzhalter: %d, spielen %d, an ihrer Lage %d, sichtbar %d (Tageszeit, Abstand) in %d Zeichenaufrufen, native Knoten-GFX übrig %s" % [
+		slots, running, placed, seen, mgr.last_draw_count(), str(left.slice(0, 3))], slots > 0
 		and running == slots and placed == running and left.is_empty() and (seen == 0 or mgr.last_draw_count() > 0))
 
 func _fade_unbind(w) -> void:

@@ -17,8 +17,7 @@ extends SceneTree
 # danach Weltwechsel nach s31 und zurück (P5-A: die alte Welt muss frei werden).
 # Jede Ausgabe (auch die der Server) wird nach "SCRIPT ERROR", "SHADER ERROR" und "ERROR:"
 # durchsucht; ein Fund zählt als Fehler, auch wenn der Test selbst OK meldet (außer "ERROR:" aus dem Dummy-Renderer ohne
-# Fenster, Ort servers/rendering/dummy/, und der Meldung über Skripte, die sich gegenseitig laden, beim Beenden). Welt- und
-# Wiederverbinden-Test brauchen die importierte s9 (sonst übersprungen).
+# Fenster, Ort servers/rendering/dummy/). Welt- und Wiederverbinden-Test brauchen die importierte s9 (sonst übersprungen).
 # Ausgaben: user://test_server/alle/<Test>.log, Fortschritt in lauf.log (liest die Leiste SERVER),
 # Tabelle am Ende in bericht.txt. user://settings.cfg (Login-Test merkt sich Konten) wird danach
 # wiederhergestellt.
@@ -256,8 +255,6 @@ func _errors(text: String) -> Array:
 	var lines = text.split("\n")
 	for i in lines.size():
 		var line = lines[i]
-		if line.contains("resources still in use at exit"): # create_id_*.gd laden sich gegenseitig: Godot gibt sie beim Beenden nicht frei
-			continue
 		for mark in ERROR_MARKS:
 			if line.contains(mark):
 				# Meldungen des Dummy-Renderers ohne Fenster (Ort servers/rendering/dummy/...: er verfolgt z.B. nicht, dass das

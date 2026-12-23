@@ -141,7 +141,7 @@ Aufbau
                           Speicher, jede GFX wie aus dem ganzen Paket); Effekt-Manager FwGfxManager (Vorrat, Griffe, einmal, Bindung an Knoten /
                           Knochen, Ausblenden, Lebensdauer, Durchlauf-Länge, unsichtbarer Knoten); Platzhalter der
                           Modelle und Karten (fw_gfx_slot.gd, K1: warten auf den Manager, spielen im Manager der eigenen
-                          3D-Welt, Dateiliste der Szenen) und alte Importe (nativize_tree); Blitze an
+                          3D-Welt, Dateiliste der Szenen); Blitze an
                           Knochen: am Drachen als GPU-Figur beide Enden auf ihren Haken; G8a: Warp,
                           Kamerawackeln ohne Dauer, Licht 130 wie das Knoten-Licht (200 Zeiten) und im Manager; G7: ungebundene
                           Partikel an einer bewegten GFX bleiben zurück (Lage-Geschichte des Managers); G3: GPU-Partikel
@@ -152,7 +152,7 @@ Aufbau
                           Spur an einem bewegten Knoten bleibt zurück, Warp-Band nativ (S3j); S3a: FaceToViewer /
                           NoChangeDir / FadeByDist wie der Knoten-Kopf, Kamerawackeln nur in seiner Zeit und genau zurück,
                           Klang 170 wie der Knoten-Treiber (Wiederholung, Ort, Ende, Spieler-Vorrat), Loop-Kopie; S3b:
-                          Kurve der Kurven-Partikel 125 wie gfx_curve_path.gd für alle Fertigkeits-GFX, Beispiele im
+                          Kurve der Kurven-Partikel 125 wie tests/curve_path.gd für alle Fertigkeits-GFX, Beispiele im
                           Manager; S3d: Modell 160 im Manager (Halter, Lage und Aktion wie der Knoten-Treiber, Vorrat),
                           alte Modell-Dateien (.smd 5 / .bon 5 / .ski 8: Eiszapfen 冰刺, Aktionen von 狮子吼),
                           Eispfeil-Frost ohne Spieldaten wie im exportierten Client (umgewandelte Texturen + Modell);
@@ -177,7 +177,7 @@ Aufbau
                           und Ende der GFX aus dem Video-Vergleich (Stich der Qual, Ermorden, Feuerball, Kehlenschnitt; bis K4
                           im Welt-Test); Vergleiche "wie die Knoten" gegen reference/values.bin; ohne Server
   tests/native_compare.gd Bildvergleich der nativen Laufzeit mit abgelegten Bildern, mit Fenster (165 GFX in gut 2 min je Renderer).
-                          Seit K4 (2026-12-23) baut er keine Knoten-GFX mehr: tests/reference/ hält je Renderer ein Bild zu 6 Zeiten
+                          Seit K5 (2026-12-23) gibt es keine Knoten-GFX mehr: tests/reference/ hält je Renderer ein Bild zu 6 Zeiten
                           (vulkan.json / opengl.json: Kamera, Zeiten, Prüfsumme des GFX-Textes, Herkunft). Herkunft "knoten" = Bild der
                           alten Knoten-Technik (Vorlage für das Aussehen), "nativ" = die Knoten zeigten dort etwas anderes als das
                           Original, abgelegt ist das native Bild. Nummern 0 - 123 alle Element-Arten (Decals, Partikel, Warp vor
@@ -190,9 +190,6 @@ Aufbau
                           Manager), Bildzeit und Anlegen; in run_all als "nativbild" (nur mit Fenster: --full oder --variant=)
   tests/reference/        Vergleichsbilder (je Renderer 130, zusammen 8 MB; .gdignore) und values.bin (Zahlen der Knoten-Technik für
                           native_test.gd: Lichter, Container, Kopf, Modelle, Pfade)
-  tests/nodes/            node_images.gd und node_values.gd: bauen die Knoten-GFX noch, vergleichen sie mit der nativen Laufzeit und
-                          schreiben mit --ablegen die Dateien in reference/ - fallen mit K5 zusammen mit der Knoten-Technik weg
-  tests/old_import/       Stellvertreter für Knoten-GFX in Szenen alter Importe (native_test, world_test)
   tests/fx_bench.gd       Effekt-Prüfstand (Performance-Fahrplan-2 P8, kein Teil von run_all): Magier Stufe 80 bei den Wildschweinen
                           in s9 zaubert Feuerball, Eispfeil, Arktische Wut, Finsterer Schutz je 3 Mal, eine Kriegerin daneben Hieb,
                           Blitzschläger, Böser Wächter; je Zauber längstes Bild, Bilder > 33 ms, Pipeline-Übersetzungen, Nachladen,

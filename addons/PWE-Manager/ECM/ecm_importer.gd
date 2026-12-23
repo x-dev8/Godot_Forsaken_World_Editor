@@ -10,8 +10,8 @@ extends RefCounted
 #         Skins: die der .smd und AddiSkinPath ("Models\" + Pfad, wie CECModel::Load)
 #         CoGfx: die GFX, die dauerhaft an Hooks des Modells hängen, samt Blitz-Endpunkten an Hooks, als Platzhalter
 #                (ecm_cogfx.gd, gfx_slot(); Runtime/fw_gfx_slot.gd spielt sie nativ, im Spiel und im Editor)
-#   .gfx  nur von Hand (Leiste, zum Bearbeiten): Datei-Node samt Elementen (gfx_parser.gd, create_id_200.gd) als Wurzel der
-#         Szene. Modelle und Maps brauchen diese Szenen seit K1 (2026-12-23) nicht mehr, der EXPORT packt sie nicht ein
+#   .gfx  wird nicht zur Szene (bis K5 "Importieren" als Knoten): spielen und ändern in der Leiste GFX-Player, der EXPORT
+#         übersetzt sie in Pakete (Export/client_gfx.gd)
 #   .smd  Modelle der GFX (Element 160) wie das Modell einer .ecm, als <SMD>_model.scn
 #   .trn2 Map (maps\<map>\): Terrain, Gebäude (litmodels\<map>\), Wasser und Objekte (Effekte,
 #         ECModelle, Sounds aus <map>.ecwld), als <map>.scn; Effekte als Platzhalter wie die CoGfx
@@ -22,7 +22,7 @@ extends RefCounted
 # Spielordner = Ordner mit "models" / "gfx" / "textures" / "building" / "litmodels" / "maps" / "sfx" darin. Die Daten können mehrere haben (z.B.
 # res://.resources mit gfx und res://.resources/resources mit models und gfx): ein Pfad gilt
 # zuerst im Spielordner der Datei, die ihn nennt, dann in den anderen.
-# Gespeichert werden <ECM>.scn / <GFX>.scn (binär, ältere Importe .tscn), <SMD>_actions.res (Animationen, von allen ECMs der
+# Gespeichert werden <ECM>.scn (binär, ältere Importe .tscn), <SMD>_actions.res (Animationen, von allen ECMs der
 # .smd geteilt), <SKI>_mesh.res und die Texturen (.dds unverändert kopiert).
 # Aktions-Ereignisse liest read_ecm (actions[].events: GFX 100, Sound 101, Angriffspunkt 104), der
 # Import setzt sie noch nicht um; Kind-Modelle der .ecm fehlen noch.
@@ -37,7 +37,7 @@ const SHADER_DIR = OUT_ROOT + "/shaders" # gemeinsame GFX-Shader als Dateien (Pe
 const AFTER_COGFX = ["CombineActName", "ECMHookCount", "AddiSkinCount", "ChildCount", "ScriptCount", "PhysFileName"]
 const ACTION_EVENTS = [100, 101, 104] # GFX, Sound, Angriffspunkt (EVENT_TYPE_*)
 const ROOT_MARKERS = ["models", "gfx", "textures", "building", "litmodels", "maps", "sfx"]
-# Modelle und GFX binär (Performance-Fahrplan P2c: Modelle laden ~2x schneller als Text, s31 34 Modelle Vulkan 2,3 -> 1,7 s);
+# Modelle binär (Performance-Fahrplan P2c: Modelle laden ~2x schneller als Text, s31 34 Modelle Vulkan 2,3 -> 1,7 s);
 # die Map-Szene bleibt Text (klein, kein Gewinn, Client und Tests suchen <map>.tscn); lesbar bleiben die Shader-Dateien
 const SCENE_EXT = ".scn"
 const SMD_SCENE_SUFFIX = "_model" + SCENE_EXT
@@ -435,7 +435,7 @@ func _import_ecm(ecm_path: String) -> Dictionary:
 	var root: Node3D = built["root"]
 	root.set_meta("ecm_path", ecm_path)
 	root.set_meta("smd_path", smd_path)
-	root.set_meta(GfxRefresh.STAMP_META, GfxRefresh.stamp()) # CoGfx als Platzhalter (der Client stellt ältere Importe um)
+	root.set_meta(GfxRefresh.STAMP_META, GfxRefresh.stamp()) # CoGfx als Platzhalter
 	var cogfx = preload("ecm_cogfx.gd").new(self)
 	cogfx.build(root, root.get_node("Skeleton3D"), builder.hook_bones, model["ecm"]["cogfx"])
 	# Angriffspunkte und GFX- / Klang-Ereignisse (P2f2): der Client liest dafür die .ecm nicht mehr (attack_fx.gd points_of);
@@ -491,29 +491,6 @@ func _import_smd(smd_path: String) -> Dictionary:
 		return built
 	built["root"].set_meta("smd_path", smd_path)
 	return _save_model(built["root"], built, smd_path, scene_path)
-
-# .gfx -> Szene <GFX>.scn: der Datei-Node (gfx_data_node.gd) ist die Wurzel, darunter die Elemente
-func import_gfx(gfx_path: String) -> Dictionary:
-	var scene_path = out_path(gfx_path, SCENE_EXT)
-	if scene_path == "":
-		return {"error": gfx_path + " liegt nicht in den Spieldaten " + data_root}
-	if not files.file_exists(gfx_path):
-		return {"error": gfx_path + " nicht gefunden"}
-	_enter(gfx_path)
-	var node = build_gfx(gfx_path, _node_name(gfx_path.get_file().get_basename()))
-	for child in node.get_children():
-		_set_owner(child, node)
-	var packed = PackedScene.new()
-	var err = packed.pack(node)
-	if err == OK:
-		err = _save(packed, scene_path)
-	node.free()
-	_leave()
-	if err != OK:
-		return {"error": "Speichern fehlgeschlagen (%s)" % error_string(err)}
-	if runtime:
-		return {"packed": packed, "warnings": warnings}
-	return {"scene": scene_path, "warnings": warnings, "written": written}
 
 # GfxPath (relativ zu gfx\) -> Quelldatei: die geänderte Fassung in GFX_Edit (Performance-Fahrplan 3, E2; gfx_sources.gd
 # edited_gfx), sonst die Spieldaten; "" = fehlt
@@ -619,17 +596,6 @@ func import_map(trn2_path: String) -> Dictionary:
 	res["warnings"] = warnings # dazu die Anzahlen (Bereiche, Gebäude, Effekte ...)
 	res["written"] = written
 	return res
-
-# Datei-Node einer .gfx samt Elementen und deren Godot-Nodes (nicht in der Szene)
-func build_gfx(gfx_path: String, node_name: String) -> Node3D:
-	var skipped = []
-	var node = Parser.new().build_file_node(gfx_path, node_name, skipped)
-	for raw_id in skipped:
-		warn(gfx_path.get_file() + ": unbekannte Element-ID " + str(raw_id) + " übersprungen")
-	var creator = load(get_script().resource_path.get_base_dir().path_join("../GFX/create_id_200.gd")).new()
-	creator.build_elements(node)
-	creator.free()
-	return node
 
 func new_builder():
 	return _new_builder()

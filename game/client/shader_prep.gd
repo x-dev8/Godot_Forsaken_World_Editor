@@ -59,8 +59,7 @@ const FIGURE_SHADERS = ["angelica_skin", "angelica_skin_2s", "angelica_skin_alph
 	"angelica_skin_scissor", "angelica_skin_scissor_2s", "angelica_reflect", "angelica_reflect_2s", "angelica_reflect_alpha",
 	"angelica_reflect_alpha_2s", "angelica_body", "angelica_body_2s"]
 const MODEL_SHADERS = ["angelica_litmodel", "angelica_litmodel_2s"] # Gebäude, Karten-Modelle
-const OTHER_SHADERS = ["res://addons/PWE-Manager/MAP/angelica_terrain.gdshader", "res://addons/PWE-Manager/MAP/angelica_water.gdshader",
-	"res://addons/PWE-Manager/GFX/ctrl_type.gdshader"]
+const OTHER_SHADERS = ["res://addons/PWE-Manager/MAP/angelica_terrain.gdshader", "res://addons/PWE-Manager/MAP/angelica_water.gdshader"]
 const STAND_FILE = "grafik_vorbereitung_stand.json" # im Ordner --vorbereiten_ordner (Vorgabe user://, wie patcher.gd)
 const STAMP_FILE = "grafik_vorbereitung.json"
 const HALT_FILE = "grafik_vorbereitung_halt"
@@ -229,7 +228,7 @@ func _build_stage(data_root: String) -> void:
 	omni.name = "Punktlicht"
 	omni.omni_range = 30.0
 	omni.position = STAGE + Vector3(1.0, 1.0, 1.0)
-	omni.shadow_enabled = false # wie die Lichter der Karten und GFX (create_id_130.gd)
+	omni.shadow_enabled = false # wie die Lichter der Karten und GFX
 	omni.visible = false
 	add_child(omni)
 	spot = SpotLight3D.new()
@@ -331,8 +330,7 @@ func _collect_shaders() -> void:
 		if sh == null or sh.get_mode() != Shader.MODE_SPATIAL:
 			continue
 		var n = path.get_file().get_basename()
-		var gfx = path.begins_with(POOL_DIR) or n == "ctrl_type"
-		_add_shader(sh, not gfx, n) # Welt und Figuren werfen Schatten, GFX nicht
+		_add_shader(sh, not path.begins_with(POOL_DIR), n) # Welt und Figuren werfen Schatten, GFX nicht
 		if n in FIGURE_SHADERS:
 			var g = GpuAnim.variant(sh) # NPCs und Karten-Modelle (W5; Gebäude haben ein eigenes vertex())
 			if g != null and g != sh:

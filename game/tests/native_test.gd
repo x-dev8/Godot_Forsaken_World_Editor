@@ -42,7 +42,7 @@ extends SceneTree
 # der Rechnung des Knoten-Treibers (gfx_dummy_particles.gd, Partikel aus gfx_particle_eval.gd) überein.
 # Bänder 110: eine Klingen-Spur (Bind 0) an einem bewegten Knoten bleibt über SegLife in der Welt zurück, an einem stehenden
 # nicht; Warp-Bänder nativ (S3j). S3g: Bänder auf Pfaden wie das Original - der neueste Querschnitt
-# liegt dort und zeigt dorthin, wo die Keypoint-Rechnung der Knoten (gfx_keypoint_eval.gd) ihn hinsetzt.
+# liegt dort und zeigt dorthin, wo die Keypoint-Rechnung der Knoten (keypoint_eval.gd) ihn hinsetzt.
 # G3 (Partikel im Shader): das Lagerfeuer 20 Mal über den Manager - ein GPU-Bündel je Partikel-Material, Plätze = Summe der
 # Pools der aktiven Emitter, jedes Programm einmal in der Programm-Textur; mit gpu_particles aus wieder auf dem Prozessor.
 # S3a (Performance-Fahrplan 4): Kopf-Schalter und Klänge nativ - FaceToViewer und NoChangeDir an einem gedrehten Knoten
@@ -50,7 +50,7 @@ extends SceneTree
 # Abstand; ShakeCam wackelt die Kamera nur in seiner Zeit und gibt sie danach genau zurück; der Klang 170 startet wie der
 # Knoten-Treiber (gfx_sound_170.gd, Wiederholung je Zeit), mit der Datei am Ort der GFX, endet mit dem Element und gibt
 # seinen Spieler in den Vorrat zurück; Loop-Kopie einer Datei.
-# S3b: Kurven-Partikel 125 - die Kurve des Übersetzers (FwGfxRuntime.curve_path) gleicht gfx_curve_path.gd gen_path für jedes
+# S3b: Kurven-Partikel 125 - die Kurve des Übersetzers (FwGfxRuntime.curve_path) gleicht curve_path.gd gen_path für jedes
 # 125-Element aller Fertigkeits-GFX; Beispiele mit Radius, gleichmäßigen Schritten und ungebundenen Partikeln übersetzt und im
 # Manager mit lebenden Partikeln (Bildvergleich mit den Knoten: native_compare.gd).
 # Warp wie das Original (gfx_parser.gd warp_fragment): Treibwind-Partikel (2D) mit Bildschirm-Warp, Meditation (3D-Partikel)
@@ -68,8 +68,8 @@ extends SceneTree
 # Blitze an Knochen (GfxParam einer CoGfx, 18 Modelle): am Drachen 黑龙王boss als GPU-Figur (ihr Skelett steht still) liegen beide
 # Enden jedes Blitzes auf ihren Haken der laufenden Aktion wie bei Godots AnimationPlayer, als Platzhalter und als Knoten-GFX.
 # Vergleichswerte der Knoten-GFX (K4, 2026-12-23): was die Knoten zu denselben Zeiten rechneten (Licht, Container, Kopien, Kopf-
-# Schalter, Klang, Modelle, Keypoints, Länge) liegt in REF_FILE und wird mit _want geholt; geschrieben hat es nodes/node_values.gd
-# (seit K5 gibt es die Knoten nicht mehr). Hat sich der Text einer GFX geändert, entfällt ihr Vergleich mit einem Hinweis.
+# Schalter, Klang, Modelle, Keypoints, Länge) liegt in REF_FILE und wird mit _want geholt; geschrieben haben es die Knoten vor
+# K5 (nodes/node_values.gd in der Git-Marke "letzter-mit-knotenweg"). Hat sich der Text einer GFX geändert, entfällt ihr Vergleich mit einem Hinweis.
 # Aufrufe über ClassDB: fehlt die Erweiterung, meldet der Test das, statt am Klassennamen zu scheitern.
 # Ende: "NATIV-TEST OK" (Exit 0) oder "NATIV-TEST FEHLER" (Exit 1).
 # ====================================================
@@ -79,7 +79,6 @@ const FwGfx = preload("res://addons/PWE-Manager/Runtime/fw_gfx.gd")
 const Sources = preload("res://addons/PWE-Manager/GFX/gfx_sources.gd")
 const Parser = preload("res://addons/PWE-Manager/GFX/gfx_parser.gd")
 const COMPARE = preload("native_compare.gd")
-const OLD_GFX = preload("old_import/gfx_data_node.gd")
 const GfxDoc = preload("res://addons/PWE-Manager/GFX-Player/gfx_doc.gd")
 const REF_FILE = "res://game/tests/reference/values.bin" # {Schlüssel: {text, values}}, var_to_bytes mit Zstd
 const GfxPacks = preload("res://addons/PWE-Manager/Export/client_gfx.gd")
@@ -201,12 +200,10 @@ func _run() -> void:
 		_check_no_texture()
 		_check_bone_lightning()
 		_check_world_amplitude()
-		_check_old_imports()
 		_check_once()
 		_check_hide()
 		_check_looks()
 		await _check_cast()
-		_check_nodes()
 		_drop_not_native()
 	Sources.release()
 	Parser.release_decoder()
@@ -228,7 +225,7 @@ static func read_values() -> Dictionary:
 	return v if v is Dictionary else {}
 
 # Abgelegte Werte zu "<Art>|<GfxPath>" - null: keine (der Vergleich fehlt dann, Fehler) oder die GFX hat inzwischen einen anderen
-# Text (Hinweis, _outdated). args braucht nur nodes/node_values.gd, das sie aus den Knoten rechnet.
+# Text (Hinweis, _outdated). args: Eingaben, zu denen die Werte gehören (rechneten bis K5 die Knoten).
 func _want(key: String, _args: Array = []) -> Variant:
 	if not _values_read:
 		_values_read = true
@@ -257,10 +254,6 @@ func _no_values(key: String, v: Variant) -> bool:
 		return false
 	_check("%s: %s" % [key, "ausgelassen (geändert)" if _values.has(key) else "keine Vergleichswerte in " + REF_FILE], _values.has(key))
 	return true
-
-# Eigene Prüfungen der Knoten: nodes/node_values.gd
-func _check_nodes() -> void:
-	pass
 
 var _made = [] # für NOT_NATIVE angelegt: Datei, dann Ordner von innen nach außen
 
@@ -1059,9 +1052,9 @@ func _check_s3a() -> void:
 	parent.free()
 	cam.free()
 
-# S3b: Kurve der 125-Elemente gegen gfx_curve_path.gd, Beispiele übersetzt und im Manager mit Partikeln
+# S3b: Kurve der 125-Elemente gegen curve_path.gd, Beispiele übersetzt und im Manager mit Partikeln
 func _check_s3b() -> void:
-	var CurvePath = load("res://addons/PWE-Manager/GFX/gfx_curve_path.gd")
+	var CurvePath = preload("curve_path.gd")
 	var paths: Array = JSON.parse_string(FileAccess.get_file_as_string(SKILL_GFX))["gfx"]
 	var n = 0
 	var short = 0
@@ -1091,7 +1084,7 @@ func _check_s3b() -> void:
 				worst[0] = maxf(worst[0], (want["points"][i] - got["points"][i]).length())
 				worst[1] = maxf(worst[1], absf(want["ratios"][i] - got["ratios"][i]))
 				worst[2] = maxf(worst[2], (want["dirs"][i] - got["dirs"][i]).length())
-	_check("S3b: Kurve von %d 125-Elementen (%d mit < 3 Punkten) wie gfx_curve_path.gd: Ort bis %.7f, Anteil bis %.7f, Richtung bis %.7f (%d ms)" % [
+	_check("S3b: Kurve von %d 125-Elementen (%d mit < 3 Punkten) wie curve_path.gd: Ort bis %.7f, Anteil bis %.7f, Richtung bis %.7f (%d ms)" % [
 		n, short, worst[0], worst[1], worst[2], Time.get_ticks_msec() - t0], n > 100 and worst[0] <= 1e-5 and worst[1] <= 1e-6
 		and worst[2] <= 1e-5)
 	var texts = _texts_with_subs(CURVE_GFX)
@@ -1701,7 +1694,7 @@ func _bake_error(sc: PackedScene, act: String) -> Array:
 	return [err, m.times.size()]
 
 # S3g: Pfad 110 an Keypoints - Container auf einer Kurve (饱和轰击聚气单个.gfx): Lage und Sichtbarkeit der Unter-GFX (Kind-
-# Instanzen des Managers) wie die Knoten-Container (gfx_keypoint_eval.gd CurveMove) zu vier Zeiten
+# Instanzen des Managers) wie die Knoten-Container (keypoint_eval.gd CurveMove) zu vier Zeiten
 const PATH_MS = [100.0, 300.0, 600.0, 1000.0]
 
 static func _place(m: Node3D, key: String) -> Transform3D: # Größe der GFX-Datei (DedaultScale), Ursprung
@@ -1749,11 +1742,11 @@ func _check_s3g() -> void:
 	mgr.queue_free()
 
 # S3g Teil 2: Decals auf Pfaden (CurveMove 110) wie das Original - Ankerpunkt der Fläche (OrgPt, bilinear aus den Ecken) und
-# ihre Ausrichtung (100 / 102: Normale, mit RotFromView die senkrechte Kante = Z des Keypoints) gegen gfx_keypoint_eval.gd über
+# ihre Ausrichtung (100 / 102: Normale, mit RotFromView die senkrechte Kante = Z des Keypoints) gegen keypoint_eval.gd über
 # die Keypoints der Knoten (create_id_130.gd _build_keypoints, dieselbe Rechnung wie bei den Containern, Modellen und Lichtern
 # der Knoten); die Knoten-Decals selbst verschieben auf dem Pfad nur gerade zwischen den Punkten
 func _check_s3g2() -> void:
-	var KP = preload("res://addons/PWE-Manager/GFX/gfx_keypoint_eval.gd")
+	var KP = preload("keypoint_eval.gd")
 	var compared = 0
 	var dirs = 0
 	var decals = 0
@@ -1772,7 +1765,7 @@ func _check_s3g2() -> void:
 		native.playing = false
 		root.add_child(native)
 		var wkey = "keypoints|" + path
-		var want = _want(wkey) # je Element [Art, Name, Werte der Datei, Keypoints für gfx_keypoint_eval.gd]
+		var want = _want(wkey) # je Element [Art, Name, Werte der Datei, Keypoints für keypoint_eval.gd]
 		if _no_values(wkey, want):
 			ok = ok and _values.has(wkey)
 			native.queue_free()
@@ -1830,11 +1823,11 @@ func _check_s3g2() -> void:
 		decals, compared, moved, worst, dirs, worst_dir], ok and decals >= 8 and compared >= 35 and moved > 0.5 and worst < 0.0005 and dirs >= 30 and worst_dir > 0.9999)
 
 # Bänder 110 wie das Original (A3DTrail hängt je Tick ein Stück an der Lage des Keypoint-Zustands an): Mitte und Kante des neuesten
-# Stücks gegen gfx_keypoint_eval.gd über die Keypoints der Knoten - Pfade 110 (S3g), Bahnen, Farb- / Breiten-Stufen, mehrere und
+# Stücks gegen keypoint_eval.gd über die Keypoints der Knoten - Pfade 110 (S3g), Bahnen, Farb- / Breiten-Stufen, mehrere und
 # endlose Keypoints; Kante = Richtung * Rad_2D um Z * (OrgPos1 - OrgPos2) * Scale. Die Stücke kommen aus der Tabelle
 # (ribbon.rs build_table: höchstens 0,1 % der Größe daneben)
 func _check_ribbon_pieces() -> void:
-	var KP = preload("res://addons/PWE-Manager/GFX/gfx_keypoint_eval.gd")
+	var KP = preload("keypoint_eval.gd")
 	var v3 = func(v) -> Vector3:
 		if typeof(v) == TYPE_VECTOR3:
 			return v
@@ -1862,7 +1855,7 @@ func _check_ribbon_pieces() -> void:
 		var counts: PackedInt32Array = native.kind_counts()
 		var off = counts[0] + counts[1] + counts[2]
 		var wkey = "keypoints|" + path
-		var want = _want(wkey) # je Element [Art, Name, Werte der Datei, Keypoints für gfx_keypoint_eval.gd]
+		var want = _want(wkey) # je Element [Art, Name, Werte der Datei, Keypoints für keypoint_eval.gd]
 		if _no_values(wkey, want):
 			ok = ok and _values.has(wkey)
 			native.queue_free()
@@ -2317,7 +2310,7 @@ func _check_manager() -> void:
 		pooled > 0 and m.template_count() == 0 and m.batch_count() == 0)
 	m.free()
 
-# C1d: Platzhalter (fw_gfx_slot.gd) in einem Baum, in eigener 3D-Welt und in Szenen (K1); Tausch alter Importe: _check_old_imports
+# C1d: Platzhalter (fw_gfx_slot.gd) in einem Baum, in eigener 3D-Welt und in Szenen (K1)
 func _check_slots(m: Node3D, path: String) -> void:
 	var Slot = load("res://addons/PWE-Manager/Runtime/fw_gfx_slot.gd")
 	var top = Node3D.new()
@@ -2462,63 +2455,6 @@ func _check_bone_lightning() -> void:
 	m.free()
 
 # Zeilen eines Modells in der Reihenfolge der Datei
-# Kopf einer Knoten-GFX alter Importe mit einem Element und einer Unter-GFX darin (Stellvertreter)
-func _old_gfx(path: String) -> Node3D:
-	var g = Node3D.new()
-	g.set_script(OLD_GFX)
-	g.set_meta(&"gfx_path", path)
-	var el = Node3D.new()
-	el.name = "Element_1"
-	g.add_child(el)
-	var sub = Node3D.new()
-	sub.set_script(OLD_GFX)
-	sub.set_meta(&"gfx_path", path) # Teil der äußeren GFX: nicht für sich getauscht
-	el.add_child(sub)
-	return g
-
-# Alte Importe (Szenen mit Knoten-GFX, vor K1): Tausch gegen Platzhalter
-func _check_old_imports() -> void:
-	var path: String = COMPARE.GFX_LIST[COMPARE.BENCH_GFX]
-	var Slot = load("res://addons/PWE-Manager/Runtime/fw_gfx_slot.gd")
-	var m: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
-	m.add_pack(FwGfx.open_pack(FwGfx.compile_path(path)["data"]))
-	root.add_child(m)
-	m.set_process(false)
-	var native = func(p): return FwGfx.prepare(m, p)
-	var gfx = _old_gfx(path)
-	var other = _old_gfx(NOT_NATIVE)
-	var param = _old_gfx(path)
-	var top = Node3D.new()
-	var group = Node3D.new()
-	group.name = "Objects"
-	top.add_child(group)
-	gfx.name = "Lampe"
-	gfx.set_meta("valid_time", 1)
-	gfx.transform = Transform3D(Basis.from_euler(Vector3(0, 0.4, 0)).scaled(Vector3.ONE * 1.5), Vector3(2, 3, 4))
-	gfx.Play_Speed = 0.5
-	gfx.Alpha = 0.8
-	group.add_child(gfx)
-	group.add_child(other)
-	var pn = Node.new()
-	pn.name = "CoGfx_Param"
-	param.add_child(pn)
-	group.add_child(param)
-	for c in group.get_children():
-		c.owner = top
-	var xf = gfx.transform
-	var nodes0 = top.find_children("*", "", true, false).size()
-	var swapped = FwGfx.nativize_tree(top, native)
-	var slot = group.get_node_or_null("Lampe")
-	var is_slot = slot != null and slot.get_script() == Slot
-	_check("Platzhalter: %d getauscht (nicht nativ und mit leerem GfxParam bleiben), Name / Lage / Tageszeit / Tempo / Alpha übernommen %s, Knoten %d -> %d" % [
-		swapped, is_slot and slot.transform.is_equal_approx(xf) and int(slot.get_meta("valid_time", -1)) == 1 and is_equal_approx(slot.speed, 0.5)
-		and is_equal_approx(slot.alpha, 0.8), nodes0, top.find_children("*", "", true, false).size()], swapped == 1 and is_slot
-		and slot.transform.is_equal_approx(xf) and int(slot.get_meta("valid_time", -1)) == 1 and is_equal_approx(slot.speed, 0.5)
-		and is_equal_approx(slot.alpha, 0.8) and group.get_child_count() == 3 and slot.get_index() == 0)
-	top.free()
-	m.release()
-	m.free()
-
 # ====================================================
 # ZEICHNEN WIE DAS ORIGINAL (Video-Fahrplan V7; bis K4 im Welt-Test an den Knoten geprüft)
 # ====================================================

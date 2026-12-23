@@ -686,7 +686,7 @@ func _tile_key(t: Dictionary, key: String) -> Dictionary:
 		var cr = key.split("_")
 		var tr = Node3D.new()
 		tr.name = "Kachel_" + key
-		tr.set_meta(GfxRefresh.STAMP_META, GfxRefresh.stamp()) # Effekte als Platzhalter (K1): der Client sucht keine Knoten-GFX darin
+		tr.set_meta(GfxRefresh.STAMP_META, GfxRefresh.stamp()) # Effekte als Platzhalter (K1)
 		t["tiles"][key] = {"root": tr, "rect": Rect2(t["lo"].x + int(cr[0]) * t["size"], t["lo"].y + int(cr[1]) * t["size"], t["size"], t["size"])}
 	return t["tiles"][key]
 

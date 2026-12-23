@@ -13,8 +13,7 @@ extends Node3D
 # Einstellungen für alle geladenen und neuen Kacheln: Night und Object_Radius (Objekte, angelica_world_objects.gd),
 # Building_Range (visibility_range der Gebäude-Netze, 0 = ohne).
 # Signal tile_loaded(Kachel) nach dem Einhängen (z.B. für die Sichtweite), tile_freed(Schlüssel).
-# tile_hook (Callable, Kachel): nach dem Instanzieren, vor dem Einhängen auf dem Hauptthread (world_screen.gd: Knoten-GFX
-# alter Importe gegen Platzhalter; neue Kacheln tragen sie schon, K1). Die Texturen und Modelle ihrer Effekte holt der Lade-Auftrag mit.
+# Effekte sind Platzhalter (K1, Runtime/fw_gfx_slot.gd); die Texturen und Modelle dafür holt der Lade-Auftrag mit.
 # Verdecker der Kachel (angelica_occluders.gd, Occlusion Culling): beim Einhängen auf dem Hauptthread angelegt.
 # ====================================================
 
@@ -75,7 +74,6 @@ var _frame_us = 16000.0 # übliche Bildzeit (gleitend, einzelne lange Bilder ged
 
 var focus: Node3D = null # Spiel: die eigene Figur (sonst focus_point, sonst die Kamera)
 var focus_point = null # Vector3 solange es keine Figur gibt (Ladebildschirm: der Startpunkt)
-var tile_hook: Callable = Callable() # Kachel -> nach dem Instanzieren (siehe oben)
 var loaded = {} # Schlüssel -> Kachel-Knoten
 var _jobs = {} # Schlüssel -> Job von angelica_tile_loader.gd (lädt in dessen Threads)
 var _next = 0.0
@@ -316,7 +314,7 @@ static func _slice_shape(p: Node, c: CollisionShape3D, units: Array) -> bool:
 	c.free()
 	return true
 
-# Eine Kachel in Schritten öffnen, je Bild einer (schneller Rechner): instanzieren, tile_hook, Teile abnehmen und einhängen - zusammen 4 - 40 ms, sonst ein einziges langes Bild
+# Eine Kachel in Schritten öffnen, je Bild einer (schneller Rechner): instanzieren, Teile abnehmen und einhängen - zusammen 4 - 40 ms, sonst ein einziges langes Bild
 func _open() -> void:
 	var o = _opening
 	var t0 = Time.get_ticks_usec()
@@ -325,11 +323,6 @@ func _open() -> void:
 			o["tile"] = o["scene"].instantiate()
 			o["us"] = Time.get_ticks_usec() - t0
 		1:
-			Guard.flush() # wie _attach
-			if tile_hook.is_valid():
-				tile_hook.call(o["tile"])
-			o["us"] += Time.get_ticks_usec() - t0
-		2:
 			var units = _take_units(o["tile"])
 			_opening = {}
 			var t2 = Time.get_ticks_usec()
@@ -340,9 +333,6 @@ func _open() -> void:
 func _attach(key: String, scene: PackedScene, staged: bool, job = null) -> void:
 	var t0 = Time.get_ticks_usec()
 	var tile = scene.instantiate()
-	Guard.flush() # tile_hook löscht Knoten mit eben erst angelegten Materialien (GFX gegen native)
-	if tile_hook.is_valid():
-		tile_hook.call(tile)
 	var units = _take_units(tile) if staged else []
 	_insert(key, tile, units, t0, Time.get_ticks_usec(), job)
 

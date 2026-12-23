@@ -9,10 +9,9 @@ extends SceneTree
 #         [--add-mode=screen|alpha] [--alpha-add=1.3]
 # --name: Vorsilbe der Fotos statt des Renderers; --alpha-mix, --add-mode, --alpha-add: sRGB-Mischen unter Vulkan
 # (gfx_parser.gd srgb_blend, B29) für diesen Lauf, zum Einstellen.
-# Szene: Map s31 (Licht, Umgebung, Gelände und Karten-Effekte; Knoten-GFX eines alten Imports werden getauscht wie in
-# world_screen.gd), dort, wo wolfini zuletzt stand:
-#   - Rindenbeißer (Vorlage 43379, 农场奴隶.ecm) wie im Client: world_npc.gd mit der umgewandelten Szene, alte CoGfx gegen
-#     Platzhalter getauscht (gfx_refresh.gd refresh_model), sonst zur Laufzeit gebaut (build_ecm + add_cogfx)
+# Szene: Map s31 (Licht, Umgebung, Gelände und Karten-Effekte), dort, wo wolfini zuletzt stand:
+#   - Rindenbeißer (Vorlage 43379, 农场奴隶.ecm) wie im Client: world_npc.gd mit der umgewandelten Szene, sonst zur Laufzeit
+#     gebaut (build_ecm + add_cogfx)
 #   - Figur wie wolfini: Rasse 6, weiblich, Priester, Haarfarbe 0xEAF8FD (angelica_player.gd, ohne Ausrüstung)
 #   - Magier (Rasse 1, Klasse 5), der den Feuerball (火球术, Fertigkeit 154) auf den Rindenbeißer wirft: Aktion, ihre
 #     GFX-Ereignisse und Flug- / Treffer-GFX wie im Client (attack_fx.gd play_events / play)
@@ -99,8 +98,7 @@ func _run() -> void:
 	if herr != "":
 		terrain = null
 	var spot = _ground(SPOT.x, SPOT.y)
-	var n_gfx = attack_fx.nativize_tree(map_root)
-	_check("Map %s, Höhen %s, Platz %s, Karten-GFX eines alten Imports getauscht: %d" % [MAP, herr if herr != "" else "ok", str(spot), n_gfx], true)
+	_check("Map %s, Höhen %s, Platz %s" % [MAP, herr if herr != "" else "ok", str(spot)], true)
 	# Rindenbeißer
 	var npc_data = NpcData.new()
 	var nerr = npc_data.open(data_root, "Deu", map_root)
@@ -159,16 +157,11 @@ func _run() -> void:
 	_check("Feuerball eingeschlagen: %d" % hits, hits > 0)
 	_end()
 
-# Szene des Rindenbeißers wie world_screen.gd (_scene / _refreshed / _build_model)
+# Szene des Rindenbeißers wie world_screen.gd (_scene / _build_model)
 func _monster_scene(npc_data, info: Dictionary) -> PackedScene:
 	var path = str(info.get("scene", ""))
 	if path != "" and ResourceLoader.exists(path):
-		var p = load(path) as PackedScene
-		if refresh != null and refresh.outdated(p):
-			var r: Dictionary = refresh.refresh_model(attack_fx.importer, p)
-			print("BILDVERGLEICH: Modell mit veralteten GFX neu gebaut (gfx_refresh)")
-			return r["scene"]
-		return p
+		return load(path) as PackedScene
 	var ecm = npc_data.ecm_of(MONSTER)
 	if ecm == "":
 		return null

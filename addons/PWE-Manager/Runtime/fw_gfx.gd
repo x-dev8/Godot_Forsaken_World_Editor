@@ -30,10 +30,8 @@ extends RefCounted
 #   release()                   Shader und Materialien freigeben (Weltwechsel, Ende)
 #   provide(Manager, GfxPath[, Importer])  GFX, die in keinem Paket steht (kein EXPORT, neue GFX), samt Unter-GFX übersetzen
 #                               und als kleines Paket dazugeben -> steht sie jetzt drin?
-#   gfx_paths_of(Szene)         GfxPath aller GFX einer Szene (Platzhalter fw_gfx_slot.gd; alte Importe: Knoten-GFX)
+#   gfx_paths_of(Szene)         GfxPath aller GFX einer Szene (Platzhalter fw_gfx_slot.gd)
 #   world_manager(Knoten, Importer)  Effekt-Manager einer eigenen 3D-Welt (Figurenvorschau, Kopfbild) samt ihren Platzhaltern
-#   nativize_tree(Wurzel, native)  alte Importe (vor K1): Knoten-GFX eines Baums gegen Platzhalter tauschen (C1d): jede GFX-
-#                               Wurzel mit Pfad (gfx_path_of), für die native.call(Pfad) true sagt -> Anzahl getauschter
 #   late_scene(Szene, native)   Modell-Szene eines ECModels in einer GFX (S3k): ihre Platzhalter startet der Halter (late)
 # Materialien: ein fester Shader je Mischmodus (additiv / Alpha / Warp) und Tiefentest, durch dieselben Nachbearbeitungen wie die
 # Knoten-GFX (gfx_parser.gd add_gfx_alpha: GFX_Alpha, SrcBlend ONE, Pixel-Shader-Platz, sRGB-Mischen unter Vulkan, Nebel
@@ -59,10 +57,6 @@ const GfxFiles = preload("fw_gfx_files.gd")
 const ModelHolder = preload("fw_gfx_model.gd")
 const EcmHolder = preload("fw_gfx_ecm.gd")
 const ModelMesh = preload("fw_gfx_mesh.gd")
-const IMPORT_GFX_DIR = "res://ECM_Import/gfx/" # importierte GFX-Szenen (Karten-Effekte alter Importe)
-const GFX_PATH_META = &"gfx_path" # CoGfx alter Importe (vor K1): GfxPath der GFX
-const PARAM_NODE = "CoGfx_Param" # dort die Blitz-Endpunkte an Haken (ecm_cogfx_param.gd): setzt danach der Platzhalter (links)
-const LTN_WHICH = {"StartPos": 0, "EndPos": 1} # Uniform des Knoten-Blitzes -> which von set_lightning_end
 
 static var _shaders = {} # "add|z" -> Shader
 static var _materials = {} # Hash des Kompilats -> [ShaderMaterial je Element]
@@ -1725,7 +1719,7 @@ static func _set_sounds(manager: Node3D, gfx_path: String, sounds: Callable) -> 
 		out.append(list)
 	manager.set_sounds(gfx_path, out)
 
-# Play(IsLoop) gilt unabhängig von den Import-Einstellungen der Datei (wie gfx_sound_170.gd _stream_for): Kopie mit dem
+# Play(IsLoop) gilt unabhängig von den Import-Einstellungen der Datei: Kopie mit dem
 # passenden Loop-Schalter, je Datei und Schalter einmal
 static func loop_stream(stream: AudioStream, loop: bool) -> AudioStream:
 	var key = "%d|%s" % [stream.get_instance_id(), loop]
@@ -1752,41 +1746,12 @@ static func loop_stream(stream: AudioStream, loop: bool) -> AudioStream:
 	_loop_streams[key] = result
 	return result
 
-# GfxPath einer Knoten-GFX alter Importe: Meta gfx_path (CoGfx) bzw. Instanz einer importierten GFX-Szene
-# (ECM_Import/gfx/<Pfad>.scn); "" = keine
-static func gfx_path_of(n: Node) -> String:
-	var p = str(n.get_meta(GFX_PATH_META, ""))
-	if p == "" and n.scene_file_path.begins_with(IMPORT_GFX_DIR):
-		p = n.scene_file_path.substr(IMPORT_GFX_DIR.length()).get_basename() + ".gfx"
-	return p
-
-# Knoten-GFX alter Importe (vor K1) unter root gegen Platzhalter tauschen (Performance-Fahrplan 3, C1d): jede GFX-Wurzel mit
-# Pfad, für die native.call(Pfad) true sagt (der Aufrufer bereitet sie dabei vor, attack_fx.gd native) und nicht selbst Teil
-# einer anderen GFX (Unter-GFX eines Containers), wird ein fw_gfx_slot.gd mit Name, Lage, Sichtbarkeit, Metas, Besitzer, Tempo
-# (Play_Speed), Alpha und Blitz-Endpunkten (GfxParam) der alten; die alte ist danach frei. -> Anzahl getauschter
-static func nativize_tree(root: Node, native: Callable) -> int:
-	if root == null or not native.is_valid():
-		return 0
-	var n = 0
-	for c in root.find_children("*", "Node3D", true, false):
-		if not is_instance_valid(c) or c.get_script() == Slot:
-			continue # Teil einer schon getauschten GFX bzw. ein Platzhalter
-		var p = gfx_path_of(c)
-		var param = c.get_node_or_null(PARAM_NODE)
-		var ends = _ends_of(param) if param != null else {}
-		if p == "" or (param != null and ends.is_empty()) or _inside_gfx(c, root) or not native.call(p):
-			continue
-		_swap(c, p, ends)
-		n += 1
-	return n
-
 # Szene eines ECModels in einer GFX (S3k): ihre Platzhalter startet und beendet der Halter (fw_gfx_ecm.gd, late); die GFX, für die
 # native.call(Pfad) false sagt (ECModels in GFX eines ECModels legt das Original nicht an), fallen weg. Ohne GFX dieselbe Szene
 static func late_scene(packed: PackedScene, native: Callable) -> PackedScene:
 	if gfx_paths_of(packed).is_empty():
 		return packed
 	var root = packed.instantiate()
-	nativize_tree(root, native) # alter Import
 	for c in root.find_children("*", "Node3D", true, false):
 		if c.get_script() == Slot:
 			if native.call(c.gfx_path):
@@ -1799,60 +1764,6 @@ static func late_scene(packed: PackedScene, native: Callable) -> PackedScene:
 	root.free()
 	return out if ok else packed
 
-# GfxPath aller GFX einer Szene, jeder einmal (aus ihrem Zustand, ohne zu instanzieren): Platzhalter (Eigenschaft gfx_path),
-# in alten Importen die Meta bzw. die Instanzen von GFX-Szenen
+# GfxPath aller GFX einer Szene, jeder einmal (aus ihrem Zustand, ohne zu instanzieren): Platzhalter (Eigenschaft gfx_path)
 static func gfx_paths_of(packed: PackedScene) -> Array:
 	return GfxFiles.paths_of(packed).keys()
-
-# Liegt n in einer anderen GFX (Datei-Knoten gfx_data_node.gd bzw. GFX mit Pfad zwischen n und root)?
-static func _inside_gfx(n: Node, root: Node) -> bool:
-	var p = n.get_parent()
-	while p != null and p != root:
-		if gfx_path_of(p) != "" or "Play_Speed" in p:
-			return true
-		p = p.get_parent()
-	return false
-
-# Blitz-Endpunkte eines GfxParam-Knotens (ecm_cogfx_param.gd) für den Platzhalter: {"skeleton": Pfad von der GFX aus, "links":
-# fw_gfx_slot.gd links}; {} = nicht übertragbar (die GFX bleibt dann Knoten-GFX)
-static func _ends_of(param: Node) -> Dictionary:
-	if not ("links" in param and "skeleton" in param) or param.links.is_empty():
-		return {}
-	var sk = param.get_node_or_null(param.skeleton) as Skeleton3D
-	if sk == null:
-		return {}
-	var out = []
-	for l in param.links:
-		var mesh = param.get_node_or_null(l.get("mesh", NodePath()))
-		var data = mesh.get_parent().get("parsed_data") if mesh != null else null
-		if typeof(data) != TYPE_DICTIONARY or not LTN_WHICH.has(l.get("uniform", "")):
-			return {}
-		out.append([str(data.get("Name", "")).strip_edges().hash(), LTN_WHICH[l["uniform"]], str(l.get("bone", ""))])
-	return {"skeleton": param.get_parent().get_path_to(sk), "links": out}
-
-static func _swap(old: Node3D, path: String, ends: Dictionary = {}) -> Node3D:
-	var s: Node3D = Slot.new()
-	s.gfx_path = path
-	if not ends.is_empty():
-		s.skeleton = ends["skeleton"]
-		s.links = ends["links"]
-	var sp = old.get("Play_Speed")
-	var al = old.get("Alpha")
-	s.speed = float(sp) if sp != null else 1.0
-	s.alpha = float(al) if al != null else 1.0
-	s.transform = old.transform
-	s.visible = old.visible
-	for m in old.get_meta_list():
-		if m != GFX_PATH_META:
-			s.set_meta(m, old.get_meta(m))
-	var parent = old.get_parent()
-	var idx = old.get_index()
-	var own = old.owner
-	s.name = old.name
-	parent.remove_child(old)
-	old.free()
-	parent.add_child(s)
-	parent.move_child(s, idx)
-	if own != null:
-		s.owner = own
-	return s

@@ -3,7 +3,7 @@ extends EditorDock
 
 # ====================================================
 # Leiste "GFX-Player" rechts im Editor (Docs/GFX-Player-Skizze.txt, K2: abspielen und ansehen, K3: bearbeiten).
-# Eine .gfx öffnen (spielt sofort): Doppelklick in ECM-GFX-MAP, Suche oben, "Zuletzt", "Favoriten" oder der Knopf an einer Unter-GFX.
+# Eine .gfx öffnen (spielt sofort): Doppelklick / "Öffnen" in ECM-GFX-MAP, Suche oben, "Zuletzt", "Favoriten" oder der Knopf an einer Unter-GFX.
 #   Vorschau   gfx_preview.gd: gespielt vom Effekt-Manager des Clients. Play / Pause / Stop, Schritt vor und zurück (Tasten
 #              , und . im Bild, Leertaste = Play / Pause), Zeit-Regler, Schleife, Tempo, Hintergrund, Boden, Bewegung, Klang
 #   Klappen    gfx_tree.gd: alle Werte der Datei mit deutschem Namen und Original-Schlüssel, Elemente ein- und ausblenden
@@ -14,13 +14,11 @@ extends EditorDock
 #   Szene      "In Szene": die GFX als EIN Knoten (Platzhalter fw_gfx_slot.gd, spielt nativ) unter den gewählten Knoten. Mit
 #              "Szene folgt" zeigen alle Platzhalter dieser GFX in der offenen Szene dieselbe Stelle und dieselben Elemente
 #   als Fenster  der Inhalt in einem eigenen Fenster (breit: Spalte mit den Original-Namen); Schließen holt ihn zurück
-#   Knoten-GFX   gfx_node_control.gd: Play / Stop für die alten Knoten-GFX der offenen Szene (Knopf "Importieren", bis K5)
 # Zuletzt / Favoriten / Einstellungen: Projekt-Metadaten des Editors, nichts davon steht in den Dateien.
 # ====================================================
 
 const Preview = preload("gfx_preview.gd")
 const Folds = preload("gfx_tree.gd")
-const NodeControl = preload("gfx_node_control.gd")
 const FwGfx = preload("../Runtime/fw_gfx.gd")
 const SceneFx = preload("../Runtime/fw_gfx_editor.gd")
 const Slot = preload("../Runtime/fw_gfx_slot.gd")
@@ -55,7 +53,6 @@ var gfx_list = Callable() # -> PackedStringArray aller GFX (Leiste ECM-GFX-MAP)
 
 var preview: Preview
 var folds: Folds
-var nodes: NodeControl
 var path = ""
 var doc: Doc = null # die offene GFX
 var _docs = {} # GfxPath (klein) -> Dokument: das offene und alle mit nicht gespeicherten Änderungen
@@ -233,8 +230,6 @@ func _init() -> void:
 	folds.span_ms = _span_ms
 	folds.told.connect(tell)
 	_split.add_child(folds)
-	nodes = NodeControl.new()
-	_content.add_child(nodes)
 	_sound_player = AudioStreamPlayer.new()
 	add_child(_sound_player)
 	_content.resized.connect(_on_resized)

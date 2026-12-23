@@ -11,7 +11,7 @@ extends Node3D
 #             die nach soul_delay s (Vorlage des Monsters) genau an der Figur endet
 #   Ankunft   die Kugel verschwindet, an der Figur spielt 魂吸收.gfx am Haken HH_spine (grüner Wirbel)
 # Das Original dreht die Kugel mit der Figur (SetParentTM); die Kugeln sind rund, hier bleibt die Drehung fest. Ungebundene
-# Partikel der Kugel (der grüne Schweif) bleiben in der Welt zurück (gfx_world_trail.gd, wie bei Fertigkeiten an Figuren).
+# Partikel der Kugel (der grüne Schweif) bleiben in der Welt zurück (Lage-Geschichte, wie bei Fertigkeiten an Figuren).
 # Native Laufzeit (C1c): Kugeln und Wirbel über den Effekt-Manager, sobald ihre GFX nativ sind (attack_fx.gd spawn /
 # attach_for) - dann Griffe statt Knoten.
 # Video 9 (3:53): Kugel erscheint mit dem Rückstoß der Leiche, schwebt ~1 s, fliegt mit grünem Schweif in einer Kurve zur

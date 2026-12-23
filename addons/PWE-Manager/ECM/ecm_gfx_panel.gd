@@ -12,8 +12,8 @@ extends EditorDock
 # res://.godot/editor/ecm_gfx_index3.txt zwischengespeichert, "Neu einlesen" erneuert sie.
 # Suche: Teil von Name oder Ordnerpfad, Auswahl ECM / GFX / Maps. Ordner werden erst beim Aufklappen
 # gefüllt. Doppelklick oder "Importieren" baut die Datei als Szene unter res://ECM_Import/ und
-# öffnet sie. Eine GFX öffnet der Doppelklick in der Leiste GFX-Player (K2, spielt nativ, legt nichts an); "Importieren"
-# baut sie weiter als Knoten-Szene, solange nur der Inspektor ihre Werte ändern kann (bis K3).
+# öffnet sie. Eine GFX öffnen Doppelklick und Knopf (heißt dann "Öffnen") in der Leiste GFX-Player (K2, spielt nativ, legt
+# nichts an).
 # Maps (Performance-Fahrplan P4) wandelt ein eigener Godot-Prozess um wie die Leiste EXPORT (export_job.gd --job=map): im
 # Editor-Prozess legte die Umwandlung von s1 mit Fenster 12,5 GB an, die nicht mehr frei wurden (eigener Prozess 1,6 GB, danach
 # ganz frei). Speicher wie die Leiste EXPORT (P4-C): startet, wenn die Schätzung aus dem letzten Lauf dieser Map über der
@@ -23,7 +23,7 @@ extends EditorDock
 # neue Szene (s1: 465 Szenen, +5,9 GB, blieben belegt), der Scan 0,9 s ohne Mehrbedarf.
 # ====================================================
 
-signal gfx_opened(path: String) # Doppelklick auf eine .gfx (Leiste GFX-Player, verbindet pwe_manager.gd)
+signal gfx_opened(path: String) # Doppelklick / "Öffnen" auf einer .gfx (Leiste GFX-Player, verbindet pwe_manager.gd)
 
 const DEFAULT_ROOT = "res://Stock-PWE-Client"
 const Files = preload("../Data/angelica_files.gd")
@@ -109,7 +109,7 @@ func _init() -> void:
 
 	_import_btn = Button.new()
 	_import_btn.text = "Importieren"
-	_import_btn.tooltip_text = "Gewählte ECM / GFX / Map als Szene unter res://ECM_Import/ bauen und öffnen"
+	_import_btn.tooltip_text = "Gewählte ECM / Map als Szene unter res://ECM_Import/ bauen und öffnen, eine GFX im GFX-Player öffnen"
 	_import_btn.disabled = true
 	_import_btn.pressed.connect(import_selected)
 	bar.add_child(_import_btn)
@@ -129,7 +129,7 @@ func _init() -> void:
 	_tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_tree.item_activated.connect(_on_item_activated)
 	_tree.item_collapsed.connect(_on_item_collapsed)
-	_tree.item_selected.connect(func(): _import_btn.disabled = selected_file() == "")
+	_tree.item_selected.connect(_update_button)
 	box.add_child(_tree)
 
 	_search_timer = Timer.new()
@@ -265,7 +265,7 @@ func _save_cache() -> void:
 # ====================================================
 func _rebuild_tree() -> void:
 	_tree.clear()
-	_import_btn.disabled = true
+	_update_button()
 	var root_item = _tree.create_item()
 	if not DirAccess.dir_exists_absolute(_root):
 		_set_status(_root + " fehlt")
@@ -394,10 +394,20 @@ func import_selected() -> void:
 		_job_cancel = true
 		return
 	var path = selected_file()
-	if path != "":
+	if path.get_extension().to_lower() == "gfx":
+		gfx_opened.emit.call_deferred(path)
+	elif path != "":
 		import_file(path)
 
-# Baut die ECM / GFX als Szene, öffnet sie (bzw. lädt sie neu) und meldet Hinweise in der Ausgabe.
+# Knopf nach der gewählten Datei: eine .gfx öffnet er im GFX-Player. Während einer Map-Umwandlung bleibt er "Abbrechen"
+func _update_button() -> void:
+	if _job_pid >= 0:
+		return
+	var path = selected_file()
+	_import_btn.text = "Öffnen" if path.get_extension().to_lower() == "gfx" else "Importieren"
+	_import_btn.disabled = path == ""
+
+# Baut die ECM / Map als Szene, öffnet sie (bzw. lädt sie neu) und meldet Hinweise in der Ausgabe.
 # Nicht während eines Datei-Scans des Editors: der liest dieselben Dateien, die der Import schreibt.
 func import_file(path: String) -> Dictionary:
 	var fs = EditorInterface.get_resource_filesystem()
@@ -407,11 +417,10 @@ func import_file(path: String) -> Dictionary:
 			await get_tree().process_frame
 	var importer = preload("ecm_importer.gd").new(_root)
 	var ext = path.get_extension().to_lower()
-	var kind = {"gfx": "GFX", "trn2": "Map"}.get(ext, "ECM")
+	var kind = "Map" if ext == "trn2" else "ECM"
 	_set_status(kind + " wird importiert ...")
 	var res: Dictionary
 	match ext:
-		"gfx": res = importer.import_gfx(path)
 		"trn2": res = await _import_map_process(path)
 		_: res = importer.import_ecm(path)
 	if res.has("error"):
@@ -458,8 +467,7 @@ func _import_map_process(path: String) -> Dictionary:
 	var res = await _run_map_job(path, map_name, est, floor_bytes)
 	_job_pid = -1
 	_job_cancel = false
-	_import_btn.text = "Importieren"
-	_import_btn.disabled = selected_file() == ""
+	_update_button()
 	return res
 
 func _run_map_job(path: String, map_name: String, est: int, floor_bytes: int) -> Dictionary:

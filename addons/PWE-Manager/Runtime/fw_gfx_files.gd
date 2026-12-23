@@ -14,7 +14,6 @@ extends RefCounted
 # ====================================================
 
 const FILE = "res://ECM_Import/GFX_Pakete/dateien.bin"
-const IMPORT_GFX_DIR = "res://ECM_Import/gfx/"
 
 static var _data = null # null = noch nicht gelesen, {} = keine Liste
 static var _lock = Mutex.new()
@@ -56,12 +55,9 @@ static func paths_of(packed: PackedScene, out: Dictionary = {}) -> Dictionary:
 	if st == null:
 		return out
 	for i in st.get_node_count():
-		var inst = st.get_node_instance(i)
-		if inst != null and inst.resource_path.begins_with(IMPORT_GFX_DIR):
-			out[inst.resource_path.substr(IMPORT_GFX_DIR.length()).get_basename() + ".gfx"] = true
 		for k in st.get_node_property_count(i):
 			var n = st.get_node_property_name(i, k)
-			if n == &"gfx_path" or n == &"metadata/gfx_path":
+			if n == &"gfx_path":
 				out[str(st.get_node_property_value(i, k))] = true
 			elif n == &"Model_Scene":
 				paths_of(st.get_node_property_value(i, k) as PackedScene, out)

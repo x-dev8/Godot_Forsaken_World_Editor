@@ -7,7 +7,7 @@ extends Node3D
 # 人物游动水波.gfx (RES_GFX_WATER_WAVE_MOVE, läuft / schwimmt) - 1 cm über dem Spiegel, ist die Kamera unter Wasser 1 cm
 # darunter; die andere blendet aus (_fade_out_gfx), außerhalb des Wassers beide. Die Wasser-Blasen (RES_GFX_AIR_BUBBLE /
 # SWIM_BUBBLE) lädt das Original nicht (auskommentiert).
-# Die Ringe (Partikel, IsBind 0) bleiben, wo sie entstanden sind (Lage-Geschichte gfx_world_trail.gd). Abweichend vom Original
+# Die Ringe (Partikel, IsBind 0) bleiben, wo sie entstanden sind (Lage-Geschichte). Abweichend vom Original
 # (SetParentTM mit der Blickrichtung) behalten beide Wellen die Richtung, mit der sie begannen, und folgen der Figur nur im
 # Ort: die Ring-Textur ist unregelmäßig, neue Ringe in der jeweils neuen Blickrichtung sahen aus, als drehten sich die Wellen
 # mit der Figur (Vermerk des Spielers 06.12.).
