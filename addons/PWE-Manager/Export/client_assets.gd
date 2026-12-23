@@ -2,21 +2,19 @@
 extends RefCounted
 
 # ====================================================
-# Spielfiguren, Ausrüstung und Effekte für den Client-Export umwandeln (Leiste EXPORT, Performance-Fahrplan P2f2), aufgerufen
+# Spielfiguren und Ausrüstung für den Client-Export umwandeln (Leiste EXPORT, Performance-Fahrplan P2f2), aufgerufen
 # von export_job.gd. Dateien so, wie angelica_player.gd / ecm_importer.gd sie zur Laufzeit suchen:
 #   figures(importer)   je Rasse / Geschlecht (angelica_player_data.json "ecm") <ecm>_player.scn (Skelett, leerer
 #                       AnimationPlayer), <ecm>_player.bin (eingelesene .ecm, Grundaktionen, Pfade) und jede Grundaktion der
 #                       .smd als <smd>_player_actions/<Name>.res; als Skins (<ski>_ski.scn) alle Köpfe und Frisuren (die .ski
-#                       ihrer Ordner), die Standardkleidung aller Klassen und die Standard-Mode. Schreibt die Listen der
-#                       nächsten Schritte: LIST_EQUIP (Rüstungs-Skins mit dem Skelett ihrer Rasse / ihres Geschlechts und Waffen
+#                       ihrer Ordner), die Standardkleidung aller Klassen und die Standard-Mode. Schreibt die Liste des
+#                       nächsten Schritts, LIST_EQUIP (Rüstungs-Skins mit dem Skelett ihrer Rasse / ihres Geschlechts und Waffen
 #                       aus allen EQUIPMENT_ESSENCE models[], dazu die Modelle aller NPC- / Monster-Vorlagen und die Hinweis-
 #                       Modelle der Quest-Würfel - P2f6: auch was auf keiner Map steht, baut der Client sonst aus den
-#                       Original-Daten) und LIST_GFX (GFX der Aktions-Ereignisse und der .att aller
-#                       Figuren - die .att selbst werden dabei als <att>_att.bin gespeichert -, der Statuseffekte und die festen
-#                       GFX-Pfade der Client-Skripte).
+#                       Original-Daten), und speichert die .att aller Figuren (<att>_att.bin). Ihre GFX stehen wie alle in
+#                       den GFX-Paketen (client_gfx.gd).
 #   equipment(importer, part, parts)  Teil part (ab 0) von parts der Ausrüstungs-Liste: Skins gegen das umgewandelte Skelett,
-#                       Waffen als importierte Szene (ecm_importer.gd import_ecm, mit CoGfx und ihren Aktions-GFX)
-#   effects(importer, part, parts)    Teil der GFX-Liste (ecm_importer.gd ensure_gfx)
+#                       Waffen als importierte Szene (ecm_importer.gd import_ecm, mit Platzhaltern ihrer CoGfx)
 # Ergebnis {"text": ...} bzw. {"error": ...}; Hinweise und geschriebene Dateien stehen danach in warnings / written (jeder Import
 # des Importers setzt seine eigenen Listen zurück, darum hier gesammelt).
 # ====================================================
@@ -25,12 +23,9 @@ const Player = preload("../ECM/angelica_player.gd")
 const Builder = preload("../ECM/angelica_model_builder.gd")
 const Importer = preload("../ECM/ecm_importer.gd")
 const Elements = preload("../Data/angelica_elements.gd")
-const Buffs = preload("../Data/angelica_buffs.gd")
 const GfxRefresh = preload("../ECM/gfx_refresh.gd")
 const LIST_DIR = "res://Export/lists"
 const LIST_EQUIP = LIST_DIR + "/ausruestung.txt"
-const LIST_GFX = LIST_DIR + "/effekte.txt"
-const CLIENT_SCRIPTS = "res://game/client" # feste GFX-Pfade ("....gfx") in den Client-Skripten
 const BUILDER_EVERY = 100 # Skins je Textur-Bauer (danach ist sein Zwischenspeicher frei)
 var warnings: Array = []
 var written: Array = []
@@ -126,8 +121,8 @@ func figures(importer) -> Dictionary:
 	_free_figs(figs)
 	if lists.has("error"):
 		return lists
-	return {"text": "%d Figuren, %d Aktionen, %d Skins (%d nicht lesbar); Listen: %d Ausrüstung, %d GFX" % [figs.size(), actions,
-		n_skins, failed, lists["equip"], lists["gfx"]]}
+	return {"text": "%d Figuren, %d Aktionen, %d Skins (%d nicht lesbar); Liste: %d Ausrüstung; %d .att" % [figs.size(), actions,
+		n_skins, failed, lists["equip"], lists["atts"]]}
 
 static func _add_skin(skins: Dictionary, path: String, skeleton_rel: String) -> void:
 	if path != "" and skeleton_rel != "" and not skins.has(path):
@@ -289,49 +284,16 @@ func _write_lists(importer, data: Dictionary, figs: Dictionary) -> Dictionary:
 	lines.sort()
 	if not _write(LIST_EQUIP, lines):
 		return {"error": LIST_EQUIP + " nicht schreibbar"}
-	# GFX: Aktions-Ereignisse und .att der Figuren, Statuseffekte, feste GFX des Clients
-	var gfx = {}
+	# Angriffspunkte: die .att der Figuren
+	var atts = {}
 	for f in figs.values():
-		var events = Importer.action_events(f["ecm"])
-		for a in events:
-			for e in events[a]:
-				if int(e["type"]) == 100:
-					for file in e["files"]:
-						gfx[str(file)] = true
 		var points = Importer.attack_points(f["ecm"])
-		var atts = {}
 		for a in points:
 			for pt in points[a]:
 				atts[str(pt[1])] = true
-		for att in atts:
-			for g in Importer.att_gfx(importer.save_att(att)):
-				gfx[g] = true
-	var buffs = Buffs.new(files, "Deu")
-	if buffs.open() == "":
-		for key in buffs._gfx:
-			for light in buffs._gfx[key]:
-				var e = buffs._gfx[key][light]
-				if e is Array and not e.is_empty() and str(e[0]) != "":
-					gfx[str(e[0])] = true
-	var re = RegEx.create_from_string("\"([^\"]+\\.gfx)\"")
-	for f in DirAccess.get_files_at(CLIENT_SCRIPTS):
-		if f.get_extension() == "gd":
-			for m in re.search_all(FileAccess.get_file_as_string(CLIENT_SCRIPTS.path_join(f))):
-				if m.get_string(1).contains("%"): # Muster wie "...%s.gfx" fänden keine Datei: im Skript ausschreiben
-					push_warning("Export: GFX-Muster in %s nicht umwandelbar: %s" % [f, m.get_string(1)])
-					continue
-				gfx[m.get_string(1)] = true
-	var glines: Array = []
-	var seen = {}
-	for g in gfx:
-		var k = str(g).to_lower().replace("\\", "/")
-		if k.ends_with(".gfx") and not seen.has(k):
-			seen[k] = true
-			glines.append(str(g))
-	glines.sort()
-	if not _write(LIST_GFX, glines):
-		return {"error": LIST_GFX + " nicht schreibbar"}
-	return {"equip": lines.size(), "gfx": glines.size()}
+	for att in atts:
+		importer.save_att(att)
+	return {"equip": lines.size(), "atts": atts.size()}
 
 static func _write(path: String, lines: Array) -> bool:
 	var f = FileAccess.open(path, FileAccess.WRITE)
@@ -434,17 +396,3 @@ static func _skeleton(importer, cache: Dictionary, rel: String) -> Dictionary:
 		importer.warn("Skelett %s nicht umgewandelt (erst der Schritt Figuren)" % rel.get_file())
 	cache[rel] = out
 	return out
-
-func effects(importer, part: int, parts: int) -> Dictionary:
-	var lines = read_list(LIST_GFX)
-	if lines.is_empty():
-		return {"error": LIST_GFX + " fehlt (erst der Schritt Figuren)"}
-	var picked = part_indices(lines.size(), part, parts)
-	var failed = 0
-	for i in picked:
-		var err: String = importer.ensure_gfx(lines[i])
-		if err != "":
-			importer.warn(err)
-			failed += 1
-		collect(importer)
-	return {"text": "Teil %d / %d: %d GFX, %d nicht umgewandelt" % [part + 1, parts, picked.size() - failed, failed]}

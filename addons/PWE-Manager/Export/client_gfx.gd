@@ -10,8 +10,8 @@ extends RefCounted
 #                 GFX_Edit gibt
 # nach OUT_DIR/<Gruppe>.fwgx (Runtime/fw_gfx.gd PACK_DIR). OUT_DIR liegt unter res://ECM_Import und kommt so ins
 # Daten-Paket; der Client öffnet die Pakete mit fw_gfx.gd open_group. Im Paket stehen nur GFX, die ganz nativ laufen - seit S3k
-# (2026-12-22) alle der Spieldaten; eine Element-Art, die der Übersetzer nicht kennt (z.B. in GFX_Edit), spielt der Client
-# weiter als Knoten-Szene. Container (200) zählen nur, wenn ihre Unter-GFX (über alle Ebenen,
+# (2026-12-22) alle der Spieldaten; eine GFX mit einer Element-Art, die der Übersetzer nicht kennt (z.B. in GFX_Edit), zeigt
+# der Client seit K1 (2026-12-23) nicht - sie steht mit ihrem Grund im Bericht. Container (200) zählen nur, wenn ihre Unter-GFX (über alle Ebenen,
 # in irgendeiner Gruppe) auch im Paket steht (FwGfxPackBuilder.close nach dem Übersetzen aller Gruppen).
 # Bericht REPORT: je Gruppe Anzahlen, die Gründe (je GFX einmal gezählt; "allein" = der einzige Grund dieser GFX, also
 # was C2 als Nächstes freischalten würde) und jede nicht native GFX mit ihren Gründen.
@@ -19,16 +19,22 @@ extends RefCounted
 #   with_data(text, file, importer)  Text einer GFX samt Werten aus anderen Dateien (RefModel 122, .gphy 220) als Zeilen
 #                                    RefPoint / PhysParams, die nur der Übersetzer kennt
 #   build(groups, importer, out_dir) {Gruppe: [GfxPath]} -> {Gruppe: Ergebnis} (auch für Tests mit kleinen Listen)
-#   convert_assets(importer, packs)  Texturen und Modelle (160) der Pakete, die noch keine Datei unter res://ECM_Import haben,
-#                                    umwandeln: der exportierte Client hat keine Spieldaten und lädt beides umgewandelt
-#                                    (ecm_importer.gd converted_texture / converted_model); sonst liefe die GFX als Knoten-Szene
+#   convert_assets(importer, packs)  Texturen, Modelle (160 / 230) und Klänge (170) der Pakete, die noch keine Datei unter
+#                                    res://ECM_Import haben, umwandeln: der exportierte Client hat keine Spieldaten und lädt
+#                                    alles umgewandelt (ecm_importer.gd converted_texture / converted_model / source_sound);
+#                                    ohne Textur zeigte er die GFX nicht
+#   write_files(importer, packs, out) welche dieser Dateien jede GFX braucht -> OUT_DIR/dateien.bin (Runtime/fw_gfx_files.gd):
+#                                    die Lade-Threads holen sie mit der Kachel bzw. dem Modell
+#   pack_one(GfxPath, importer)      kleines Paket mit einer einzelnen GFX (Runtime/fw_gfx.gd provide: Projekt ohne EXPORT, Editor)
 # ====================================================
 
 const Importer = preload("../ECM/ecm_importer.gd")
 const Sources = preload("../GFX/gfx_sources.gd")
 const Parser = preload("../GFX/gfx_parser.gd")
 const SafeWrite = preload("../ECM/safe_write.gd")
+const GfxRefresh = preload("../ECM/gfx_refresh.gd")
 const Native = preload("../Runtime/fw_gfx.gd")
+const Files = preload("../Runtime/fw_gfx_files.gd")
 const BUILDER = "FwGfxPackBuilder"
 const RUNTIME = "FwGfxRuntime"
 const SKILL_LIST = "res://addons/PWE-Manager/Data/skill_gfx.json"
@@ -120,39 +126,48 @@ func convert(root: String) -> Dictionary:
 	for group in groups:
 		packs.append(Native.open_pack(FileAccess.get_file_as_bytes(res[group]["path"])))
 	var assets = convert_assets(importer, packs)
+	var files_err = write_files(importer, packs, Files.FILE)
+	if files_err != "":
+		return {"error": files_err}
 	var lines = PackedStringArray()
 	var summary = []
 	for group in groups:
 		var r: Dictionary = res[group]
 		summary.append("%s %d von %d nativ (%.0f KB)" % [group, r["count"], r["total"], r["bytes"] / 1024.0])
 		lines.append_array(_report_group(group, r))
-	summary.append("Texturen %d / %d umgewandelt, Modelle %d / %d" % [assets["textures_new"], assets["textures"],
-		assets["models_new"], assets["models"]])
-	lines.append("=== Texturen und Modelle der Pakete: %d Texturen (%d neu umgewandelt, %d fehlen), %d Modelle (%d neu, %d fehlen)" % [
+	summary.append("Texturen %d / %d umgewandelt, Modelle %d / %d, Klänge %d / %d" % [assets["textures_new"], assets["textures"],
+		assets["models_new"], assets["models"], assets["sounds_new"], assets["sounds"]])
+	lines.append("=== Dateien der Pakete: %d Texturen (%d neu umgewandelt, %d fehlen), %d Modelle (%d neu, %d fehlen), %d Klänge (%d neu, %d fehlen)" % [
 		assets["textures"], assets["textures_new"], assets["textures_missing"].size(), assets["models"], assets["models_new"],
-		assets["models_missing"].size()])
+		assets["models_missing"].size(), assets["sounds"], assets["sounds_new"], assets["sounds_missing"].size()])
 	for t in assets["textures_missing"]:
 		lines.append("TEXTUR FEHLT  " + str(t))
 	for m in assets["models_missing"]:
 		lines.append("MODELL FEHLT  " + str(m))
+	for m in assets["sounds_missing"]:
+		lines.append("KLANG FEHLT  " + str(m))
 	var report_err = _write_report(lines)
 	if report_err != "":
 		warnings.append(report_err)
 	return {"text": "%s, %d ms" % [", ".join(summary), Time.get_ticks_msec() - t0]}
 
-# Texturen und Modelle der Pakete ohne umgewandelte Datei mit dem Importer (nicht runtime: schreibt unter res://ECM_Import)
-# umwandeln -> {textures, textures_new, textures_missing: [Pfad], models, models_new, models_missing: [Pfad]}
+# Texturen, Modelle und Klänge der Pakete ohne umgewandelte Datei mit dem Importer (nicht runtime: schreibt unter
+# res://ECM_Import) umwandeln -> {textures, textures_new, textures_missing: [Pfad], ebenso models und sounds}
 func convert_assets(importer, packs: Array) -> Dictionary:
-	var out = {"textures": 0, "textures_new": 0, "textures_missing": [], "models": 0, "models_new": 0, "models_missing": []}
+	var out = {"textures": 0, "textures_new": 0, "textures_missing": [], "models": 0, "models_new": 0, "models_missing": [],
+		"sounds": 0, "sounds_new": 0, "sounds_missing": []}
 	var fx: Node = ClassDB.instantiate(Native.MANAGER) if ClassDB.class_exists(Native.MANAGER) else null
 	var tex = {}
 	var models = {}
 	var ecms = {}
+	var sounds = {}
 	for pack in packs:
 		if pack == null:
 			continue
 		for t in pack.textures():
 			tex[str(t)] = true
+		for w in pack.sounds():
+			sounds[str(w)] = true
 		if fx != null:
 			fx.add_pack(pack)
 			for p in pack.paths():
@@ -200,15 +215,148 @@ func convert_assets(importer, packs: Array) -> Dictionary:
 			out["models_missing"].append(m)
 			continue
 		var conv: String = importer.converted_ecm(src)
-		if conv != "" and Native._root_meta(load(conv) as PackedScene, "action_seq", null) != null:
-			continue # Szenen vor S3k haben die Folge der Grundaktionen noch nicht
+		var old = load(conv) as PackedScene if conv != "" else null
+		if old != null and Native._root_meta(old, "action_seq", null) != null and not GfxRefresh.outdated(old):
+			continue # Szenen vor S3k haben die Folge der Grundaktionen noch nicht, die vor K1 Knoten-GFX statt Platzhalter
 		var scene = importer.source_ecm(m)["scene"]
 		_collect(importer)
 		if scene != null:
 			out["models_new"] += 1
 		else:
 			out["models_missing"].append(m)
+	# Klänge 170: bis K1 entstanden sie mit den Knoten-Szenen
+	for w in sounds:
+		out["sounds"] += 1
+		if _sound_file(importer, w) != "":
+			continue
+		importer.source_sound(w)
+		_collect(importer)
+		if _sound_file(importer, w) != "":
+			out["sounds_new"] += 1
+		else:
+			out["sounds_missing"].append(w)
 	return out
+
+# Umgewandelte Datei eines Klangs (ecm_importer.gd source_sound), "" = keine
+static func _sound_file(importer, sound_path: String) -> String:
+	var src: String = importer.find_game_file("sfx/" + sound_path.strip_edges())
+	var conv: String = importer.out_path(src, "_sfx.res") if src != "" else ""
+	return conv if conv != "" and ResourceLoader.exists(conv) else ""
+
+# Kleines Paket mit einer GFX samt den Kopien-Programmen ihrer DummyEle (leer = fehlt oder nicht übersetzbar, dann ein Hinweis);
+# Unter-GFX (Container) holt fw_gfx.gd prepare einzeln nach
+func pack_one(gfx_path: String, importer) -> PackedByteArray:
+	if not available() or importer == null:
+		return PackedByteArray()
+	var file: String = importer.gfx_source(gfx_path)
+	if file == "":
+		push_warning("GFX %s nicht in den Spieldaten" % gfx_path)
+		return PackedByteArray()
+	var builder: RefCounted = ClassDB.instantiate(BUILDER)
+	var problems: PackedStringArray = builder.add(gfx_path, with_data("\n".join(Parser._decoder().read_lines(file)), file, importer))
+	for w in warnings:
+		push_warning(w)
+	if not problems.is_empty():
+		push_warning("GFX %s nicht spielbar: %s" % [gfx_path, " | ".join(problems)])
+		return PackedByteArray()
+	return builder.finish()
+
+# Umgewandelte Dateien jeder GFX der Pakete (Texturen, Modelle, Klänge, samt denen ihrer Unter-GFX) nach path (Aufbau:
+# Runtime/fw_gfx_files.gd) -> "" / Fehler
+func write_files(importer, packs: Array, path: String) -> String:
+	var fx: Node = ClassDB.instantiate(Native.MANAGER) if ClassDB.class_exists(Native.MANAGER) else null
+	if fx == null:
+		return "native Laufzeit nicht geladen"
+	for pack in packs:
+		if pack != null:
+			fx.add_pack(pack)
+	var ctx = {"fx": fx, "importer": importer, "files": {}, "own": {}, "conv": {}}
+	var first = {}
+	var list = PackedInt32Array()
+	for pack in packs:
+		for p in pack.paths() if pack != null else []:
+			var ids = {}
+			_files_of(ctx, str(p), ids, {})
+			if ids.is_empty():
+				continue
+			first[Files.key(str(p))] = list.size()
+			list.append(ids.size())
+			list.append_array(PackedInt32Array(ids.keys()))
+	fx.free()
+	var data = var_to_bytes({"files": PackedStringArray(ctx["files"].keys()), "first": first, "list": list})
+	var size = PackedByteArray()
+	size.resize(4)
+	size.encode_u32(0, data.size())
+	var err = SafeWrite.store_bytes(path, size + data) # wie FileAccess.store_var: Länge, dann der Wert
+	Files.forget()
+	if err != OK:
+		return "%s nicht geschrieben (%s)" % [path, error_string(err)]
+	written.append(path)
+	return ""
+
+# Nummern der Dateien von p und seinen Unter-GFX (auch der GFX an seinen ECModels) -> ids
+func _files_of(ctx: Dictionary, p: String, ids: Dictionary, seen: Dictionary) -> void:
+	var k = Files.key(p)
+	if seen.has(k):
+		return
+	seen[k] = true
+	if not ctx["own"].has(k):
+		ctx["own"][k] = _own_files(ctx, p)
+	var own: Array = ctx["own"][k]
+	for i in own[0]:
+		ids[i] = true
+	for sub in own[1]:
+		_files_of(ctx, sub, ids, seen)
+
+# Eine GFX allein -> [[Nummern ihrer Dateien], [Unter-GFX]]
+func _own_files(ctx: Dictionary, p: String) -> Array:
+	var fx = ctx["fx"]
+	var importer = ctx["importer"]
+	var files = {}
+	var subs = Array(fx.sub_paths(p))
+	var infos: Array = fx.element_infos(p)
+	for s in fx.copy_subs(p):
+		infos = infos + fx.copy_infos(s)
+	for info in infos:
+		files[_tex_file(ctx, str(info.get("texture", "")))] = true
+		files[_tex_file(ctx, str(info.get("shader", {}).get("tex", "")))] = true
+	for info in fx.model_infos(p):
+		files[_tex_file(ctx, str(info.get("shader", {}).get("tex", "")))] = true
+		var m = str(info.get("path", ""))
+		if m == "":
+			continue
+		if not bool(info.get("ecm", false)):
+			var src: String = importer._model_source(m)
+			files[importer.converted_model(src) if src != "" else ""] = true
+			continue
+		var esrc: String = importer.find_game_file(m)
+		var conv: String = importer.converted_ecm(esrc) if esrc != "" else ""
+		files[conv] = true
+		if conv != "":
+			var packed = load(conv) as PackedScene
+			subs.append_array(Files.paths_of(packed).keys())
+			for e in Native._root_meta(packed, "action_events", {}).get(str(info.get("act", "")), []):
+				if int(e["type"]) == 100 and not e["files"].is_empty():
+					subs.append(str(e["files"][0]))
+	for per in fx.sound_paths(p):
+		for w in per:
+			files[_sound_file(importer, str(w))] = true
+	files.erase("")
+	var ids = []
+	for f in files:
+		if not ctx["files"].has(f):
+			ctx["files"][f] = ctx["files"].size()
+		ids.append(ctx["files"][f])
+	return [ids, subs]
+
+func _tex_file(ctx: Dictionary, tex: String) -> String:
+	if tex == "":
+		return ""
+	var k = norm(tex)
+	if not ctx["conv"].has(k):
+		var src: String = ctx["importer"].find_game_file("gfx/textures/" + tex)
+		ctx["conv"][k] = ctx["importer"].converted_texture(src) if src != "" else ""
+	return ctx["conv"][k]
 
 func _collect(importer) -> void:
 	for w in importer.warnings:

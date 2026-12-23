@@ -6,9 +6,9 @@ extends Node
 # (der Speicher einer Umwandlung ist danach wieder frei), mehrere gleichzeitig (P4-C):
 #   1. Maps: jede Map der Spieldaten (maps/<Name>/<Name>.trn2) mit export_job.gd --job=map umwandeln. Übersprungen wird,
 #      was schon mit dem jetzigen Code umgewandelt ist (Stempel in STATE_FILE; "alles neu" wandelt alles um).
-#   1b. Figuren (P2f2): export_job.gd --job=figuren (Skelette, Aktionen, Köpfe / Frisuren / Standardkleidung, Listen), danach
-#      die Listen in Teilen: --job=ausruestung (je PART_EQUIP Rüstungs-Skins / Waffen) und --job=effekte (je PART_GFX GFX);
-#      jeder Teil hat seinen Stempel (Code + Liste), fertige Teile überspringt der nächste Lauf
+#   1b. Figuren (P2f2): export_job.gd --job=figuren (Skelette, Aktionen, Köpfe / Frisuren / Standardkleidung, Liste), danach
+#      die Liste in Teilen: --job=ausruestung (je PART_EQUIP Rüstungs-Skins / Waffen); jeder Teil hat seinen
+#      Stempel (Code + Liste), fertige Teile überspringt der nächste Lauf
 #   1c. Tabellen (P2f3): export_job.gd --job=tabellen - Lua, Quests samt Index, elements.data (je Liste), path.data,
 #      Konfigurationen, Wegekarten in den umgewandelten Speicher (Data/angelica_store.gd); unveränderte Dateien bleiben
 #   1d. Oberfläche (P2f4): export_job.gd --job=oberflaeche in 4 Teilen (gemeinsam, Deu, Eng, Franz) - Bilder, Dialoge
@@ -16,7 +16,8 @@ extends Node
 #   1e. Klänge (P2f5): export_job.gd --job=klaenge - Klänge der Figuren, des Clients und der Oberfläche, Musik
 #   1f. GFX-Pakete (Performance-Fahrplan 3 X2): export_job.gd --job=gfx_pakete - alle GFX mit der nativen Laufzeit übersetzt,
 #      je Gruppe ein Paket (Fertigkeiten / übrige) nach res://ECM_Import/GFX_Pakete (client_gfx.gd); Stempel = Code +
-#      Übersetzer + Fertigkeits-Liste + geänderte GFX in GFX_Edit (client_gfx.gd input_stamp)
+#      Übersetzer + Fertigkeits-Liste + geänderte GFX in GFX_Edit (client_gfx.gd input_stamp). Seit K1 (2026-12-23) die
+#      einzige Quelle der Effekte im Client: Modelle, Waffen und Maps tragen nur Platzhalter (Runtime/fw_gfx_slot.gd)
 #   2. Aufräumen: export_job.gd --job=cleanup (alte .tscn neben .scn -> Papierkorb; verwaiste Shader-Dateien und
 #      Zwischendateien abgebrochener Prozesse löschen)
 #   3. Export: Vorgabe PRESET in export_presets.cfg anlegen, falls sie fehlt, dann
@@ -27,7 +28,7 @@ extends Node
 #      Das exportierte Spiel lädt die Zusatz-Pakete beim Start (game/main.gd load_data_packs).
 #   3c. Patcher (Performance-Fahrplan 4, 2026-12-20): export_job.gd --job=patcher nach dem Export - PWE-Patcher.pck (eigene
 #      Projekt-Einstellungen, Skin des Original-Patchers) und PWE-Patcher.x86_64 neben dem Spiel (client_patcher.gd).
-# Gleichzeitig (P4-C): Phasen - 1. alle Umwandlungen nebeneinander (die Teile von Ausrüstung / Effekten erst nach den
+# Gleichzeitig (P4-C): Phasen - 1. alle Umwandlungen nebeneinander (die Teile der Ausrüstung erst nach den
 # Figuren), 2. Aufräumen allein, 3. Export und Daten-Paket nebeneinander. Wie viele zugleich:
 #   - Kerne: options.processes, 0 = automatisch Kerne - 1 (cpu_info: /proc/cpuinfo, sonst Godots Prozessorzahl)
 #   - Speicher: ein Schritt startet nur, wenn der freie Speicher (MemAvailable) abzüglich des Puffers für andere Programme
@@ -77,7 +78,6 @@ const WEIGHT_UI = 1.5
 const WEIGHT_TABLES = 2.0
 const Assets = preload("client_assets.gd")
 const PART_EQUIP = 400 # Einträge der Ausrüstungs-Liste je Prozess
-const PART_GFX = 300 # GFX je Prozess
 const WEIGHT_FIGURES = 2.0
 const WEIGHT_PART = 1.0
 const STAMP_SKIP = ["_panel.gd", "_dock.gd", "gfx_buttons.gd"]
@@ -91,10 +91,10 @@ const POLL = 0.25 # s zwischen zwei Blicken auf die Prozesse
 const GB = 1073741824.0
 const MB = 1048576
 # Speicher-Schätzung ohne Messung aus einem früheren Lauf (MB, je Art; gemessen 2026-11: Maps 0,3 - 1,9 GB, Teile < 1 GB)
-const DEFAULT_PEAK_MB = {"map": 2048, "figuren": 2048, "ausruestung": 1536, "effekte": 1536, "tabellen": 2048, "oberflaeche": 1536,
+const DEFAULT_PEAK_MB = {"map": 2048, "figuren": 2048, "ausruestung": 1536, "tabellen": 2048, "oberflaeche": 1536,
 	"klaenge": 1024, "gfx_pakete": 768, "cleanup": 512, "export": 2048, "paket": 1024, "patcher": 256}
 # Dauer ohne Messung (ms, für Reihenfolge und Restzeit)
-const DEFAULT_MS = {"map": 60000, "figuren": 120000, "ausruestung": 40000, "effekte": 40000, "tabellen": 120000, "oberflaeche": 60000,
+const DEFAULT_MS = {"map": 60000, "figuren": 120000, "ausruestung": 40000, "tabellen": 120000, "oberflaeche": 60000,
 	"klaenge": 60000, "gfx_pakete": 15000, "cleanup": 10000, "export": 120000, "paket": 60000, "patcher": 3000}
 const PEAK_MARGIN = 1.25
 const PEAK_EXTRA_MB = 256
@@ -107,7 +107,7 @@ var options = {
 	"force": false, # alles neu umwandeln
 	"processes": 0, # gleichzeitige Prozesse, 0 = automatisch (auto_processes)
 	"reserve_gb": -1.0, # Speicher-Puffer für andere Programme (GB), < 0 = automatisch (auto_reserve)
-	"assets": true, # Figuren, Ausrüstung, Effekte (P2f2)
+	"assets": true, # Figuren, Ausrüstung (P2f2)
 	"tables": true, # Tabellen, Texte, Lua (P2f3)
 	"ui": true, # Oberfläche (P2f4)
 	"sounds": true, # Klänge und Musik (P2f5)
@@ -165,10 +165,9 @@ func start(opts: Dictionary = {}) -> String:
 			"label": "Map " + m["name"], "args": ["--job=map", "--src=" + m["src"], "--root=" + str(options["root"]),
 			"--written=" + ProjectSettings.globalize_path(LOG_DIR.path_join("map_%s_dateien.txt" % m["name"]))]})
 	if bool(options["assets"]):
-		if not bool(options["force"]) and str(_state.get("figuren", "")) == _stamp and FileAccess.file_exists(Assets.LIST_EQUIP) \
-				and FileAccess.file_exists(Assets.LIST_GFX):
+		if not bool(options["force"]) and str(_state.get("figuren", "")) == _stamp and FileAccess.file_exists(Assets.LIST_EQUIP):
 			_skipped_assets = ["Figuren"]
-			parts_now = true # Listen liegen schon da: Teile gleich einplanen
+			parts_now = true # Liste liegt schon da: Teile gleich einplanen
 		else:
 			_add({"kind": "figuren", "name": "figuren", "weight": WEIGHT_FIGURES, "label": "Figuren",
 				"args": ["--job=figuren", "--root=" + str(options["root"]),
@@ -418,7 +417,7 @@ func _forget(job: Dictionary) -> void:
 			if _state.has(job["name"]):
 				_state.erase(job["name"])
 				changed = true
-		"ausruestung", "effekte":
+		"ausruestung":
 			if _state.get("parts", {}).has(job["name"]):
 				_state["parts"].erase(job["name"])
 				changed = true
@@ -448,7 +447,7 @@ func _job_finished(job: Dictionary, ok: bool, text: String, ms: int, peak: int, 
 				_state[job["name"]] = _stamp
 			"oberflaeche", "gfx_pakete":
 				_state[job["name"]] = job["stamp"]
-			"ausruestung", "effekte":
+			"ausruestung":
 				var parts: Dictionary = _state.get("parts", {})
 				parts[job["name"]] = job["stamp"]
 				_state["parts"] = parts
@@ -719,11 +718,11 @@ static func _rss(pid: int) -> int:
 	return 0
 
 
-# Teile von Ausrüstung und Effekten an Stelle at einplanen (Listen aus dem Schritt Figuren); aktuelle überspringen
+# Teile der Ausrüstung an Stelle at einplanen (Liste aus dem Schritt Figuren); aktuelle überspringen
 func _insert_parts(at: int) -> void:
 	var added = []
 	var skipped = 0
-	for spec in [[Assets.LIST_EQUIP, "ausruestung", PART_EQUIP, "Ausrüstung"], [Assets.LIST_GFX, "effekte", PART_GFX, "Effekte"]]:
+	for spec in [[Assets.LIST_EQUIP, "ausruestung", PART_EQUIP, "Ausrüstung"]]:
 		var n = Assets.read_list(spec[0]).size()
 		if n == 0:
 			continue
@@ -742,7 +741,7 @@ func _insert_parts(at: int) -> void:
 	for i in added.size():
 		_jobs.insert(at + i, added[i])
 		_total_weight += float(added[i]["weight"])
-	line.emit("Ausrüstung / Effekte: %d Teile einzeln umwandeln, %d schon aktuell" % [added.size(), skipped])
+	line.emit("Ausrüstung: %d Teile einzeln umwandeln, %d schon aktuell" % [added.size(), skipped])
 
 
 # ====================================================

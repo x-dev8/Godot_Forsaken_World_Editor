@@ -8,7 +8,7 @@ extends RefCounted
 #   ordner), die Umgebungsklänge der Gebiete (precinct.clt aller Maps, Tag / Nacht; Bug-Fahrplan B28)
 #   -> <wav>_sfx.res (AudioStreamWAV, ecm_importer.gd source_sound)
 #   Musik (music/*.ogg) -> res://ECM_Import/music/<Datei>.res (AudioStreamOggVorbis, ecm_importer.gd source_music)
-# Die Klänge der GFX entstehen schon mit den GFX (Map-Import, Schritt Effekte), die Klangpunkte mit den Maps.
+# Die Klänge der GFX wandelt der Schritt GFX-Pakete um (client_gfx.gd convert_assets), die Klangpunkte entstehen mit den Maps.
 # Ergebnis {"text"} bzw. {"error"}; warnings / written wie client_assets.gd.
 # ====================================================
 

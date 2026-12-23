@@ -7,10 +7,9 @@ extends SceneTree
 #   --job=map --src=maps/s9/s9.trn2 --root=res://Stock-PWE-Client --written=<Datei>
 #       Map samt Gebäuden, Objekten, Effekten, Spawn-Modellen und Kollision umwandeln (ecm_importer.gd import_map);
 #       die geschriebenen Dateien kommen zeilenweise nach --written.
-#   --job=figuren --root=...    Spielfiguren je Rasse / Geschlecht, ihre Skins, Listen für Ausrüstung und Effekte (client_assets.gd)
+#   --job=figuren --root=...    Spielfiguren je Rasse / Geschlecht, ihre Skins, Liste der Ausrüstung (client_assets.gd)
 #   --job=ausruestung --part=<k> --parts=<n> --root=...   Teil k (ab 0) von n der Ausrüstungs-Liste (Skins, Waffen)
-#   --job=effekte --part=<k> --parts=<n> --root=...       Teil k von n der GFX-Liste
-#       (P2f2; alle drei schreiben ihre Dateien wie --job=map nach --written)
+#       (P2f2; beide schreiben ihre Dateien wie --job=map nach --written)
 #   --job=tabellen --root=...   Tabellen, Texte, Lua, Wegekarten in den umgewandelten Speicher (P2f3, client_tables.gd)
 #   --job=oberflaeche --part=<gemeinsam|Deu|Eng|Franz> --root=...   Oberfläche: Bilder, Dialoge (fertig gelesen),
 #       Texttabellen, Schriften (P2f4, client_ui.gd)
@@ -23,6 +22,8 @@ extends SceneTree
 #       .import wie Godots Export: die .import und die importierten Dateien ("keep": die Datei selbst, "skip": nichts). Erst in
 #       <Datei>.tmp, dann umbenennen. Godots Export brauchte für dieselben Dateien ~10 ms CPU je Datei (131.000: 22 min),
 #       PCKPacker 20 s. Das exportierte Spiel lädt das Paket beim Start (game/main.gd load_data_packs).
+#       Knoten-Szenen einzelner GFX (K1: von früheren Importen oder von Hand importiert) und ihre Shader bleiben draußen, wenn
+#       keine Szene sie mehr braucht (_node_gfx): der Client spielt alle GFX aus den GFX-Paketen.
 #   --job=patcher --out=<Ordner> --root=...
 #       Patcher wie das Original (client_patcher.gd): PWE-Patcher.pck mit eigenen Projekt-Einstellungen, Skin des Original-
 #       Patchers aus den Spieldaten, Patch Notes; PWE-Patcher.x86_64 = PWE-Client.x86_64 (Verweis bzw. Kopie). Nach dem Export.
@@ -48,6 +49,8 @@ const Patcher = preload("client_patcher.gd")
 const ECM_CACHE_DIR = "user://cache/ecm" # angelica_player.gd
 const IMPORT_ROOT = "res://ECM_Import"
 const SHADER_DIR = Importer.SHADER_DIR
+const GFX_DIR = IMPORT_ROOT + "/gfx/"
+const GFX_ROOT_SCRIPT = "res://addons/PWE-Manager/GFX/gfx_data_node.gd" # Wurzel einer Knoten-GFX
 const RESOURCE_EXT = ["tscn", "scn", "res", "tres"]
 
 
@@ -59,7 +62,7 @@ func _initialize() -> void:
 	var out: Dictionary
 	match str(args.get("job", "")):
 		"map": out = _map(args)
-		"figuren", "ausruestung", "effekte": out = _assets(args)
+		"figuren", "ausruestung": out = _assets(args)
 		"tabellen", "oberflaeche": out = _tables(args)
 		"klaenge": out = _sounds(args)
 		"gfx_pakete": out = _gfx_packs(args)
@@ -106,8 +109,7 @@ func _assets(args: Dictionary) -> Dictionary:
 	var res: Dictionary
 	match str(args["job"]):
 		"figuren": res = assets.figures(importer)
-		"ausruestung": res = assets.equipment(importer, part, parts)
-		_: res = assets.effects(importer, part, parts)
+		_: res = assets.equipment(importer, part, parts)
 	assets.collect(importer)
 	for w in assets.warnings:
 		print("Hinweis: ", w)
@@ -188,14 +190,8 @@ func _cleanup() -> Dictionary:
 	for f in files:
 		if candidates.has(f) or not f.get_extension() in RESOURCE_EXT:
 			continue
-		for d in ResourceLoader.get_dependencies(f):
-			var p = d.get_slice("::", 2)
-			if p == "":
-				var uid = ResourceUID.text_to_id(d.get_slice("::", 0))
-				if uid != ResourceUID.INVALID_ID and ResourceUID.has_id(uid):
-					p = ResourceUID.get_id_path(uid)
-			if p != "":
-				used[p] = true
+		for p in _needs(f):
+			used[p] = true
 	var gone = []
 	var kept = 0
 	for f in candidates:
@@ -228,6 +224,42 @@ func _cleanup() -> Dictionary:
 	return {"text": text}
 
 
+# Pfade, auf die eine Szene / Ressource verweist
+static func _needs(file: String) -> Array:
+	var out = []
+	for d in ResourceLoader.get_dependencies(file):
+		var p = d.get_slice("::", 2)
+		if p == "":
+			var uid = ResourceUID.text_to_id(d.get_slice("::", 0))
+			if uid != ResourceUID.INVALID_ID and ResourceUID.has_id(uid):
+				p = ResourceUID.get_id_path(uid)
+		if p != "":
+			out.append(p)
+	return out
+
+# Was der Client seit K1 nicht mehr braucht: Knoten-Szenen einzelner GFX (ECM_Import/gfx, Wurzel gfx_data_node.gd) und Shader-
+# Dateien, auf die nur sie verweisen. Hängt noch ein alter Import daran (eine Map, die nicht neu umgewandelt wurde), bleiben sie
+func _node_gfx(files: Array) -> Dictionary:
+	var needs = {} # Kandidat -> seine Verweise
+	var open = []
+	for f in files:
+		var ext = f.get_extension()
+		if ext == "gdshader" and f.begins_with(SHADER_DIR + "/"):
+			needs[f] = []
+		elif ext in RESOURCE_EXT:
+			var n = _needs(f)
+			if f.begins_with(GFX_DIR) and ext in ["scn", "tscn"] and n.has(GFX_ROOT_SCRIPT):
+				needs[f] = n
+			else:
+				open.append_array(n)
+	while not open.is_empty(): # was die übrigen Dateien brauchen, samt dem, was das braucht
+		var p = open.pop_back()
+		if needs.has(p):
+			open.append_array(needs[p])
+			needs.erase(p)
+	return needs
+
+
 func _pack(args: Dictionary) -> Dictionary:
 	var out = str(args.get("out", ""))
 	if out == "":
@@ -235,6 +267,8 @@ func _pack(args: Dictionary) -> Dictionary:
 	var t0 = Time.get_ticks_msec()
 	var files = []
 	_collect_pack(IMPORT_ROOT, files)
+	var unused = _node_gfx(files)
+	files = files.filter(func(f): return not unused.has(f))
 	files.sort()
 	DirAccess.make_dir_recursive_absolute(out.get_base_dir())
 	var tmp = out + ".tmp"
@@ -254,7 +288,8 @@ func _pack(args: Dictionary) -> Dictionary:
 		DirAccess.remove_absolute(tmp)
 		return {"error": "%s nicht geschrieben (%s)" % [out, error_string(err)]}
 	var size = FileAccess.open(out, FileAccess.READ).get_length()
-	return {"text": "%s: %d Dateien, %.2f GB, %d ms" % [out.get_file(), files.size(), size / 1073741824.0, Time.get_ticks_msec() - t0]}
+	return {"text": "%s: %d Dateien, %.2f GB, ohne %d Knoten-GFX und Shader früherer Importe, %d ms" % [out.get_file(), files.size(),
+		size / 1073741824.0, unused.size(), Time.get_ticks_msec() - t0]}
 
 # Dateien für das Daten-Paket (wie Godots Export: Ordner mit .gdignore nicht, importierte über ihre .import)
 func _collect_pack(dir: String, out: Array) -> void:
