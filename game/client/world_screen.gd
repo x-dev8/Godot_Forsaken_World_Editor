@@ -82,6 +82,7 @@ const NpcData = preload("npc_data.gd")
 const WorldNpc = preload("world_npc.gd")
 const Hud = preload("hud.gd")
 const QuestData = preload("quest_data.gd")
+const WorldTables = preload("world_tables.gd") # Tabellen, die beim Weltwechsel bleiben (Performance-Fahrplan 4 S4)
 const RouteEscape = preload("route_escape.gd") # Ausweichschritt der Autoroute an Gebäudewänden (B2)
 const ItemData = preload("item_data.gd")
 const AttackFx = preload("attack_fx.gd")
@@ -98,9 +99,6 @@ const ModelLight = preload("res://addons/PWE-Manager/ECM/angelica_model_light.gd
 const GpuAnim = preload("res://addons/PWE-Manager/ECM/angelica_gpu_anim.gd") # Figuren-Animation auf der GPU (W5)
 const FILES = "res://addons/PWE-Manager/Data/angelica_files.gd"
 const MOVEMAP = "res://addons/PWE-Manager/MAP/angelica_movemap.gd"
-const SKILL_DATA = "res://addons/PWE-Manager/Data/angelica_skills.gd"
-const BUFF_DATA = "res://addons/PWE-Manager/Data/angelica_buffs.gd"
-const ITEM_DESC = "res://addons/PWE-Manager/Data/angelica_itemdesc.gd" # Tooltips wie das Original (LuaItemDesc)
 const PRECINCT = "res://addons/PWE-Manager/Data/angelica_precinct.gd"
 const Renderer = preload("renderer.gd")
 const FwGfx = preload("res://addons/PWE-Manager/Runtime/fw_gfx.gd")
@@ -155,6 +153,8 @@ const Water = preload("water.gd") # Wasserspiegel der Map (Schwimmen, Nebel unte
 const WaterWaves = preload("water_waves.gd") # Wellen an der Oberfläche um Figuren im Wasser
 const SEND_IDLE = 1.0 # Sekunden: ohne Änderung trotzdem senden
 const BUILD_BUDGET_US = 12000 # Mikrosekunden je Bild für Modelle, die zur Laufzeit gebaut werden
+const ENTER_TILES = 96.0 # m: Kacheln in diesem Umkreis sind beim Zeigen der Welt da, die übrigen kommen danach (S6)
+const ENTER_STEP_US = 25000 # µs je Bild für NPC-Modelle hinter dem Ladebildschirm (npc_models.gd)
 const NPC_WAIT_MS = 30000 # Ladebildschirm wartet höchstens so lange auf die NPCs
 # Die Zahl npcs aus world_ready ist ein Schnappschuss, die NPCs selbst kommen in den nächsten Sicht-Takten des Servers
 # (gestaffelt je Spieler). Wandert ein Monster dazwischen aus dem Umkreis, kommt es nie - dann wartete der Ladebildschirm die
@@ -350,6 +350,8 @@ var _target_life = [0, 1] # Leben des Ziels [hp, max_hp] (Kopfbalken)
 var _target_seq = 0 # nur die Antwort der letzten Auswahl zählt
 var _tab_seen: Array = [] # mit Tab schon gewählte (CECHostPlayer::m_vecTabSelTarget)
 var _radar_t = 0.0
+var tables: WorldTables = null # mitgebrachte Tabellen (Figurenauswahl, vorige Welt), null = hier lesen
+var _elements_thread: Thread
 var _quest_thread: Thread
 var _skill_thread: Thread
 var _buff_thread: Thread
@@ -412,6 +414,7 @@ func start(p_login, p_info: Dictionary, changing: bool = false) -> void:
 		await login.message(err)
 		left_world.emit()
 		return
+	npc_models.enter()
 	session.net.pushed.connect(_on_pushed)
 	session.net.state_received.connect(_on_state)
 	player.input_enabled = false
@@ -459,6 +462,7 @@ func start(p_login, p_info: Dictionary, changing: bool = false) -> void:
 	_lt("Effekte vorladen")
 	await _wait_fx_store()
 	await _wait_npcs(int(r["data"].get("npcs", 0)))
+	npc_models.release_far() # die Lade-Threads beginnen schon, gebaut wird nach dem Zeigen
 	_lt("Modelle")
 	await _prewarm_shaders()
 	_lt("Vorwärmen")
@@ -734,14 +738,15 @@ func _wait_npcs(expected: int) -> void:
 	var t0 = Time.get_ticks_msec()
 	var end = t0 + NPC_WAIT_MS
 	var got = false
-	while Time.get_ticks_msec() < end and (npcs.size() < expected or not _build_queue.is_empty()):
+	while Time.get_ticks_msec() < end and (npcs.size() < expected or not _build_queue.is_empty() or not npc_models.near_ready()):
+		npc_models.tick(ENTER_STEP_US)
 		if npcs.size() < expected and _build_queue.is_empty() \
 				and Time.get_ticks_msec() - maxi(t0, _npc_seen_ms) > NPC_QUIET_MS:
 			_lt("NPC-Daten (%d von %d gemeldeten, Rest nicht mehr in Sicht)" % [npcs.size(), expected])
 			break
 		if not got and npcs.size() >= expected:
 			got = true
-			_lt("NPC-Daten (%d, %d Modelle zu bauen)" % [npcs.size(), _build_queue.size()])
+			_lt("NPC-Daten (%d, davon %d nah; %d Modelle zu bauen)" % [npcs.size(), npc_models.near_count, _build_queue.size()])
 		var todo = _build_queue.size()
 		_progress(1.0 if todo == 0 else 0.9 + 0.1 * float(built_models) / float(built_models + todo))
 		await get_tree().process_frame
@@ -771,25 +776,27 @@ func _load() -> String:
 	_lt("Ladebildschirm")
 	# Daten im Hintergrund schon vor der Map (Performance-Fahrplan P2e: seit die eigene Figur schnell ist, wartete das Laden
 	# sonst bis zu 0,5 s auf die Quests); Quests indizieren (tasks.data, gut 1 s)
-	quest_data = QuestData.new()
-	_quest_thread = Thread.new()
-	_quest_thread.start(quest_data.open.bind(str(login.settings.value("data_root")), login.language))
-	# Fertigkeiten: Beschreibungs-Skripte der Spieldaten (Lua, gut 1 s) ebenso
-	if ResourceLoader.exists(SKILL_DATA):
-		skill_data = load(SKILL_DATA).new(load(FILES).new(str(login.settings.value("data_root"))), login.language)
+	# (world_tables.gd). Aus der Figurenauswahl oder der vorigen Welt mitgebracht (tables), sonst hier begonnen
+	var data_root = str(login.settings.value("data_root"))
+	if tables != null and tables.key != WorldTables.key_of(data_root, login.language):
+		tables.close()
+		tables = null
+	if tables == null:
+		tables = WorldTables.new()
+		tables.start(data_root, login.language)
+	quest_data = tables.quests
+	_quest_thread = tables.take_thread("quests")
+	skill_data = tables.skills
+	_skill_thread = tables.take_thread("skills")
+	if skill_data != null:
 		skill_data.host_level = int(info["char"].get("level", 1))
-		_skill_thread = Thread.new()
-		_skill_thread.start(skill_data.open)
-	# Statuseffekte: Art, Symbol, Text (configs), GFX (buff_gfx.lua) ebenso (~0,1 s)
-	if ResourceLoader.exists(BUFF_DATA):
-		buff_data = load(BUFF_DATA).new(load(FILES).new(str(login.settings.value("data_root"))), login.language)
-		_buff_thread = Thread.new()
-		_buff_thread.start(buff_data.open)
-	# Gegenstands-Beschreibungen: Lua-Skripte itemdesc + global_string, item_ext_desc.txt (~0,2 s) ebenso
-	if ResourceLoader.exists(ITEM_DESC):
-		_item_desc = load(ITEM_DESC).new(load(FILES).new(str(login.settings.value("data_root"))), login.language)
-		_desc_thread = Thread.new()
-		_desc_thread.start(_item_desc.open)
+		skill_data.host_town = ""
+		skill_data.skill_class = {}
+	buff_data = tables.buffs
+	_buff_thread = tables.take_thread("buffs")
+	_item_desc = tables.texts
+	_desc_thread = tables.take_thread("texts")
+	_elements_thread = tables.take_thread("elements")
 	# Wegekarte der Autoroute ebenso (~0,2 s)
 	movemap = load(MOVEMAP).new()
 	_movemap_thread = Thread.new()
@@ -831,7 +838,8 @@ func _load() -> String:
 		var at = Vector3(float(info["pos"][0]), float(info["pos"][1]), float(info["pos"][2]))
 		tiles.focus_point = at
 		tiles.update_at(at)
-		while not tiles.ready_at(at):
+		var near = minf(ENTER_TILES, tiles.Load_Radius) if NpcModels.Tiles.threads_ok() else -1.0
+		while not tiles.ready_at(at, near):
 			if not tiles.failed.is_empty(): # sonst endete der Ladebildschirm nie
 				return _texts()["map_old"] % [map_name, str(tiles.failed.values()[0]).get_file()]
 			await get_tree().process_frame
@@ -851,14 +859,23 @@ func _load() -> String:
 	await get_tree().process_frame
 	npc_data = NpcData.new()
 	npc_data.my_level = int(info["char"].get("level", 1))
-	var npc_err = npc_data.open(str(login.settings.value("data_root")), login.language, map_root)
+	var opened = [tables.elements, ""]
+	if _elements_thread != null:
+		while _elements_thread.is_alive():
+			await get_tree().process_frame
+		opened = _elements_thread.wait_to_finish()
+		_elements_thread = null
+	var npc_err = npc_data.open(str(login.settings.value("data_root")), login.language, map_root, opened)
 	if npc_err != "":
 		warnings.append("NPCs ohne Namen: " + npc_err)
 	WorldNpc.loops_of = _loops_of_ecm
-	item_data = ItemData.new()
-	item_data.elements = npc_data.elements
-	item_data.files = load(FILES).new(str(login.settings.value("data_root")))
-	item_data.language = login.language
+	item_data = tables.items
+	if item_data == null:
+		item_data = ItemData.new()
+		item_data.elements = npc_data.elements
+		item_data.files = load(FILES).new(str(login.settings.value("data_root")))
+		item_data.language = login.language
+	tables = null
 	_lt("Spieldaten")
 	_progress(0.85)
 	await get_tree().process_frame
@@ -935,13 +952,14 @@ func _load() -> String:
 	if merr != "":
 		warnings.append("Autoroute ohne Wegekarte: " + merr)
 		movemap = null
-	while _quest_thread.is_alive():
-		await get_tree().process_frame
-	_lt("warten Quests")
-	var qerr = _quest_thread.wait_to_finish()
-	_quest_thread = null
-	if qerr != "":
-		warnings.append("Quests: " + qerr)
+	if _quest_thread != null:
+		while _quest_thread.is_alive():
+			await get_tree().process_frame
+		_lt("warten Quests")
+		var qerr = _quest_thread.wait_to_finish()
+		_quest_thread = null
+		if qerr != "":
+			warnings.append("Quests: " + qerr)
 	if _skill_thread != null:
 		while _skill_thread.is_alive():
 			await get_tree().process_frame
@@ -980,6 +998,12 @@ func _load() -> String:
 	quest_data.player = {"name": c["name"], "level": int(c.get("level", 1)), "race": int(c["race"]),
 		"class": int(c["class"]), "gender": int(c["gender"])}
 	_make_hud()
+	# die Spawn-Marken der Map (Port Kalaires 3.467 Knoten) braucht nach der Monster-Liste der Gebietskarte (_map_monsters) nur
+	# noch der Editor
+	var spawns = map_root.get_node_or_null("Spawns")
+	if spawns != null:
+		for n in spawns.get_children():
+			n.queue_free()
 	if hud != null and player != null:
 		hud.warm_midmap(player.global_position)
 	_lt("HUD")
@@ -1611,7 +1635,8 @@ func _add_npc(e) -> void:
 		return
 	var id = int(e[0])
 	var i: Dictionary = npc_data.info(int(e[1]))
-	var later = NpcModels.enabled and ready_in_world and i["scene"] != "" and not missing_models.has(i["scene"]) # im Spiel: Modell nachreichen (H5)
+	var in_steps = NpcModels.enabled and (ready_in_world or npc_models.threaded) # im Spiel und beim Betreten: Modell nachreichen (H5, S4)
+	var later = in_steps and i["scene"] != "" and not missing_models.has(i["scene"])
 	var scene = _scene(i["scene"]) if not later else null
 	var pending = later
 	if later:
@@ -1630,7 +1655,7 @@ func _add_npc(e) -> void:
 	if later:
 		npc_models.want(i["scene"], id)
 	if quest_data != null and quest_data.tasks != null and i["npc"]:
-		if ready_in_world and NpcModels.enabled:
+		if in_steps:
 			npc_models.want_icon(id)
 		else:
 			update_quest_icon(n)
@@ -4165,6 +4190,28 @@ func stop_sounds() -> void:
 	for n in map_root.find_children("*", "AudioStreamPlayer3D", true, false) + map_root.find_children("*", "AudioStreamPlayer", true, false):
 		n.stop()
 
+# Weltwechsel, Verlassen: die gelesenen Tabellen (world_tables.gd) gehen an die nächste Welt - sie jedes Mal neu zu lesen kostete
+# ~0,3 s auf dem Hauptthread und gut 2 s in den Threads. Diese Welt steht ab hier still. null = sie war noch nicht fertig
+# geladen, dann liest die nächste selbst
+func take_tables() -> WorldTables:
+	if [_elements_thread, _quest_thread, _skill_thread, _buff_thread, _desc_thread].any(func(t): return t != null) \
+			or quest_data == null or quest_data.tasks == null or npc_data == null or npc_data.elements == null:
+		return null
+	process_mode = Node.PROCESS_MODE_DISABLED
+	var out = WorldTables.new()
+	out.key = WorldTables.key_of(str(login.settings.value("data_root")), login.language)
+	out.elements = npc_data.elements
+	out.items = item_data
+	out.quests = quest_data
+	out.skills = skill_data
+	out.buffs = buff_data
+	out.texts = _item_desc
+	quest_data = null
+	skill_data = null
+	buff_data = null
+	_item_desc = null
+	return out
+
 func _exit_tree() -> void:
 	stop_sounds()
 	npc_models.close()
@@ -4177,8 +4224,12 @@ func _exit_tree() -> void:
 	get_viewport().use_occlusion_culling = false # Figurenauswahl / Login ohne Verdecker
 	if _gfx_parser != null:
 		_gfx_parser.set_fog(0.0, 0.0, false) # kein Weltnebel mehr für die additiven GFX (Figurenauswahl, Login)
+	if _elements_thread != null and _elements_thread.is_started():
+		_elements_thread.wait_to_finish()
 	if _quest_thread != null and _quest_thread.is_started():
 		_quest_thread.wait_to_finish()
+	if tables != null and quest_data == null: # mitgebracht, aber nicht mehr übernommen
+		tables.close()
 	if _skill_thread != null and _skill_thread.is_started():
 		_skill_thread.wait_to_finish()
 	if _buff_thread != null and _buff_thread.is_started():

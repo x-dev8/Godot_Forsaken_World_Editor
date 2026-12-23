@@ -12,7 +12,7 @@ extends SceneTree
 # und GL (Fenster) sowie auf Englisch und Französisch, Licht und der Bildvergleich der nativen Laufzeit mit
 # abgelegten Bildern (nativbild) mit Fenster - die ganze Test-Routine, gut 1 h.
 # --only: nur diese Tests (npc, fertigkeiten, statuseffekte, quests, gegenstaende, kollision, licht, animation, grafik, nativ, nativbild, bot, login, figuren, welt, lauf, neustart,
-# wiederverbinden, last, klassen: Startfertigkeiten aller Klassen und Stadtportal mit eigenem Server). lauf: Lauf-Test über s9 (B12,
+# wiederverbinden, last, fenster: Muster der Dialoge gegen frisch gebaute (S7), tabellen: Weltwechsel, Verlassen und andere Figur mit denselben Tabellen (S4), klassen: Startfertigkeiten aller Klassen und Stadtportal mit eigenem Server). lauf: Lauf-Test über s9 (B12,
 # ohne Fenster) mit WALK_FRAME_LIMIT als Grenze für das längste Bild - fängt Hänger des Hauptthreads (z.B. Wegsuchen am Stück);
 # danach Weltwechsel nach s31 und zurück (P5-A: die alte Welt muss frei werden).
 # Jede Ausgabe (auch die der Server) wird nach "SCRIPT ERROR", "SHADER ERROR" und "ERROR:"
@@ -51,6 +51,8 @@ const TESTS = {
 	"neustart": ["res://game/tests/restart_test.gd", "NEUSTART-TEST OK", 400, false, false],
 	"wiederverbinden": ["res://game/tests/reconnect_test.gd", "WIEDERVERBINDEN-TEST OK", 400, false, true],
 	"last": ["res://game/tests/load_test.gd", "LAST-TEST OK", 500, false, false],
+	"fenster": ["res://game/tests/ui_pack_test.gd", "UI-MUSTER-TEST OK", 200, false, false],
+	"tabellen": ["res://game/tests/tables_test.gd", "TABELLEN-TEST OK", 260, false, true],
 	"klassen": ["res://game/tests/class_test.gd", "KLASSEN-TEST OK", 400, false, false],
 	"licht": ["res://game/tests/light_test.gd", "LICHT-TEST OK", 200, false, false],
 	"animation": ["res://game/tests/anim_test.gd", "ANIMATIONS-TEST OK", 180, false, false],
@@ -178,6 +180,8 @@ func _run() -> void:
 		_skip("wiederverbinden", "s9 nicht importiert")
 	await _test("last", "ohne Fenster", [])
 	await _test("klassen", "ohne Fenster", [])
+	await _test("fenster", "ohne Fenster", [])
+	await _test("tabellen", "ohne Fenster", [])
 
 	if _settings_backup != null:
 		var f = FileAccess.open(SETTINGS_FILE, FileAccess.WRITE)

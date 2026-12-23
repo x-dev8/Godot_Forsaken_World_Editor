@@ -34,21 +34,33 @@ var _importer = null
 var _data_root = ""
 
 
-# -> "" oder Fehlertext; map_root = importierte Map (für die Modelle)
-func open(data_root: String, language: String, map_root: Node) -> String:
+# elements.data öffnen und das Langsame gleich mit lesen (Pfadtabelle path.data ~0,25 s, IDs); läuft in einem Thread
+# -> [angelica_elements.gd oder null, Fehlertext]
+static func open_elements(data_root: String, language: String) -> Array:
+	var elements_script = load(ELEMENTS)
+	var files = load(FILES).new(data_root)
+	var path: String = elements_script.locate(files, language)
+	if path == "":
+		return [null, "elements.data fehlt (%s/%s/data)" % [data_root, language]]
+	var e = elements_script.new()
+	var err: String = e.open(path, files)
+	if err == "":
+		e.path_of(0)
+		e.find(0)
+	return [e, err]
+
+# -> "" oder Fehlertext; map_root = importierte Map (für die Modelle), opened = Ergebnis von open_elements (sonst hier gelesen)
+func open(data_root: String, language: String, map_root: Node, opened: Array = []) -> String:
 	_data_root = data_root
 	var spawns = map_root.get_node_or_null("Spawns") if map_root != null else null
 	if spawns != null and spawns.has_meta("models"):
 		var m: Dictionary = spawns.get_meta("models")
 		for k in m:
 			models[int(k)] = m[k]
-	var elements_script = load(ELEMENTS)
-	var files = load(FILES).new(data_root)
-	var path: String = elements_script.locate(files, language)
-	if path == "":
-		return "elements.data fehlt (%s/%s/data)" % [data_root, language]
-	elements = elements_script.new()
-	return elements.open(path, files)
+	if opened.is_empty():
+		opened = open_elements(data_root, language)
+	elements = opened[0]
+	return opened[1]
 
 # Vorlage -> {npc, mine, name, title, levels, level_names, name_color, scale, scene, tab (Tab-Auswahl),
 # minimap (show_on_minimap), circle / circle_scale (Zielring), Monster: size / soul_delay (Seelen-Kugeln), show_damage /

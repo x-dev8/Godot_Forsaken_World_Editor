@@ -11,14 +11,18 @@ extends RefCounted
 #   tick()             je Bild: Schritte, bis STEP_BUDGET_US verbraucht ist (mindestens einer) - die GFX eines Typs einzeln
 #                      vorbereiten (ihre Texturen haben die Lade-Threads schon geholt), je Figur das Modell instanzieren,
 #                      einhängen, an die GPU-Animation geben; dann Symbole
-# Hinter dem Ladebildschirm baut world_screen.gd weiter alles sofort. Die Animation backt der Arbeits-Thread
-# (angelica_gpu_anim.gd); bis zum Stehen bleibt das neue Modell unsichtbar - ein paar Bilder.
+# Beim Betreten (S4, Entscheidung des Spielers 2026-12-23: die Welt erscheint, sobald alles in der Nähe fertig ist): bis NEAR um
+# die Figur baut tick() hinter dem Ladebildschirm mit großem Budget (near_ready), die entfernten Figuren warten in _far und
+# kommen nach dem Zeigen wie beim Laufen, die nächsten zuerst (release_far). Ohne Lade-Threads (ohne Fenster) baut
+# world_screen.gd beim Betreten weiter alles sofort. Die Animation backt der Arbeits-Thread (angelica_gpu_anim.gd); bis zum
+# Stehen bleibt das neue Modell unsichtbar - ein paar Bilder.
 # ====================================================
 
 const Tiles = preload("res://addons/PWE-Manager/MAP/angelica_tiles.gd")
 const Loader = preload("res://addons/PWE-Manager/MAP/angelica_tile_loader.gd")
 const FwGfx = preload("res://addons/PWE-Manager/Runtime/fw_gfx.gd")
 const STEP_BUDGET_US = 1000
+const NEAR = 45.0 # m: diese Figuren sind beim Zeigen der Welt fertig
 
 static var enabled = true # aus: wie früher alles im selben Bild (Vergleich, Prüfstand --figuren=sofort)
 
@@ -29,12 +33,23 @@ var _wait = {} # Szene -> [NPC-IDs]: wartet auf den Typ
 var _types = {} # Szene -> fertige PackedScene (ihre GFX sind vorbereitet)
 var _steps: Array = [] # [Art, Szene, NPC-ID oder Zugabe]
 var _icons = {} # NPC-ID -> true: Quest-Symbol fehlt noch
+var threaded = false # Lade-Threads da: auch beim Betreten in Schritten bauen
+var entering = false # hinter dem Ladebildschirm: entfernte Figuren zurückstellen
+var _far: Array = [] # [Szene, NPC-ID]: entfernte Figuren bis zum Zeigen der Welt
+var near_count = 0 # beim Betreten sofort gebaute / zurückgestellte Figuren (Ausgabe, Test)
+var far_count = 0
 
 
 func _init(p_world) -> void:
 	world = p_world
 
 func want(path: String, id: int) -> void:
+	if entering:
+		if _distance(id) > NEAR:
+			_far.append([path, id])
+			far_count += 1
+			return
+		near_count += 1
 	if _types.has(path):
 		_steps.append(["figur", path, id])
 		return
@@ -53,7 +68,30 @@ func want_icon(id: int) -> void:
 	_icons[id] = true
 
 func busy() -> bool:
-	return not (_jobs.is_empty() and _steps.is_empty() and _icons.is_empty())
+	return not (_jobs.is_empty() and _steps.is_empty() and _icons.is_empty() and _far.is_empty())
+
+# Beginn des Betretens (vor den ersten Figuren des Servers)
+func enter() -> void:
+	threaded = enabled and Tiles.threads_ok()
+	entering = threaded
+
+# Beim Betreten: ist alles in der Nähe gebaut und steht (Animation gebacken)?
+func near_ready() -> bool:
+	if not (_jobs.is_empty() and _steps.is_empty() and _wait.is_empty()):
+		return false
+	for n in world.npcs.values():
+		if is_instance_valid(n) and n.fig != null and n.fig.waiting() and _distance(n.id) <= NEAR:
+			return false
+	return true
+
+# Die entfernten Figuren zum Laden geben, die nächsten zuerst
+func release_far() -> void:
+	entering = false
+	var far = _far.filter(func(f): return world.npcs.has(f[1]))
+	_far = []
+	far.sort_custom(func(a, b): return _distance(a[1]) < _distance(b[1]))
+	for f in far:
+		want(f[0], f[1])
 
 # Warteschlangen in Worten (Prüfstand --verlauf)
 func state() -> String:
@@ -64,7 +102,7 @@ func state() -> String:
 	return "lädt %d, Schritte %d %s, wartende Typen %d, Quest-Symbole %d (fehlende Quests %s)" % [
 		_jobs.size(), _steps.size(), str(_steps.slice(0, 2)), _wait.size(), _icons.size(), "; ".join(q)]
 
-func tick() -> void:
+func tick(budget_us: int = STEP_BUDGET_US) -> void:
 	for path in _jobs.keys():
 		var job = _jobs[path]
 		if job.is_done():
@@ -73,7 +111,7 @@ func tick() -> void:
 	var t0 = Time.get_ticks_usec()
 	while not _steps.is_empty():
 		_step(_steps.pop_front())
-		if Time.get_ticks_usec() - t0 > STEP_BUDGET_US:
+		if Time.get_ticks_usec() - t0 > budget_us:
 			return
 	for id in _icons.keys():
 		var n = world.npcs.get(id)
@@ -85,7 +123,7 @@ func tick() -> void:
 			if debug_events is Dictionary:
 				_event("symbol %d %.1f" % [n.tid, (Time.get_ticks_usec() - ti) / 1000.0])
 		_icons.erase(id)
-		if Time.get_ticks_usec() - t0 > STEP_BUDGET_US:
+		if Time.get_ticks_usec() - t0 > budget_us:
 			return
 
 func _step(s: Array) -> void:
@@ -160,4 +198,5 @@ func close() -> void:
 	_jobs.clear()
 	_steps.clear()
 	_icons.clear()
+	_far.clear()
 	_wait.clear()

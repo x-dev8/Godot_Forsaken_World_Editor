@@ -15,6 +15,7 @@ extends SceneTree
 #   --sight=6 --shadow=4    Einstellungen des Clients (jede Einstellung aus settings.gd geht so, gilt nur für diesen Lauf)
 #   --settings_from=<Datei> Einstellungen als Ausgangspunkt (Vorgabe user://settings.cfg); der Prüfstand arbeitet auf einer
 #                           Kopie (BENCH_SETTINGS, Settings.file_override) - die Datei des Spielers bleibt unberührt
+#   --auswahl=4             so lange in der Figurenauswahl stehen (s): dort bereitet sich die Welt schon vor (login_screen.gd)
 #   --settle=15 --frames=400 --blicke=4   Wartezeit nach dem Betreten (s), Bilder je Blick, Blickrichtungen (je 90°)
 #   --port=29170 --server=eigen | extern  eigen: startet einen Testserver (debug_commands, eigener Ordner); extern: nutzt
 #                           einen laufenden mit debug_commands
@@ -182,6 +183,8 @@ func _run(game: Node) -> void:
 		return
 	await ls.chars.refresh()
 	ls.chars.show_list()
+	if args.has("auswahl"):
+		await create_timer(float(args["auswahl"])).timeout
 	ls.chars._on_enter_command("Btn_EnterWorld")
 	if not await _until(func(): return ls.world != null and ls.world.ready_in_world, 240.0):
 		_end("Welt nicht geladen")

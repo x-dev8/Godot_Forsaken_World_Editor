@@ -28,6 +28,7 @@ const Session = preload("session.gd")
 const AuiManager = preload("ui/aui_manager.gd")
 const CharSelect = preload("char_select.gd")
 const WorldScreen = preload("world_screen.gd")
+const WorldTables = preload("world_tables.gd")
 const Music = preload("music.gd")
 const GameCursor = preload("cursor.gd")
 const FxStore = preload("fx_store.gd")
@@ -80,6 +81,7 @@ const TEXTS = {
 }
 
 enum State {LOGIN, WAITING, SELECT_CHAR, IN_WORLD}
+const WARM_WAIT = 0.5 # s nach dem Öffnen der Figurenauswahl
 
 var aui: AuiManager
 var session: Session
@@ -201,7 +203,11 @@ func set_state(s: int) -> void:
 	if was == State.SELECT_CHAR and s != State.SELECT_CHAR:
 		chars.close()
 		aui.set_background(BACKGROUND)
+	if s == State.LOGIN:
+		_close_tables()
 	if was == State.IN_WORLD and s != State.IN_WORLD and world != null:
+		if s == State.SELECT_CHAR:
+			_tables = world.take_tables() # gleich für die nächste Figur
 		world.queue_free()
 		world = null
 		aui.set_background(BACKGROUND)
@@ -214,6 +220,26 @@ func set_state(s: int) -> void:
 		_focus_login()
 	elif s == State.SELECT_CHAR:
 		chars.open()
+		_warm_world()
+
+func _exit_tree() -> void:
+	_close_tables()
+
+func _close_tables() -> void:
+	if _tables != null:
+		_tables.close()
+	_tables = null
+
+# Sobald die Auswahl steht, die Welt vorbereiten (S4, S7): ihre Tabellen lesen (world_tables.gd) und ihre Fenster bauen (hud.gd
+# warm_dialogs)
+func _warm_world() -> void:
+	await get_tree().create_timer(WARM_WAIT).timeout
+	if state == State.SELECT_CHAR:
+		if _tables == null:
+			_tables = WorldTables.new()
+			_tables.start(str(settings.value("data_root")), language)
+		await WorldScreen.Hud.warm_dialogs(get_tree(), str(settings.value("data_root")), language, int(settings.value("ui_skin")),
+			func(): return is_inside_tree() and state == State.SELECT_CHAR)
 
 
 # ====================================================
@@ -277,8 +303,11 @@ func enter_world(info: Dictionary) -> void:
 	world = WorldScreen.new()
 	add_child(world)
 	world.left_world.connect(_on_left_world)
+	world.tables = _tables
+	_tables = null
 	world.start(self, info)
 
+var _tables: WorldTables = null # Tabellen der nächsten Welt, solange keine Welt läuft
 var travel = {} # laufende Autoroute über Teleporter (B31d, world_screen.gd travel_to) - übersteht den Weltwechsel
 var transmit_graph = {} # Teleport-Netz des Servers (transmit_graph), einmal je Sitzung geholt
 
@@ -288,15 +317,18 @@ func change_world(info: Dictionary) -> void:
 	await tiles_idle()
 	if state != State.IN_WORLD:
 		return # inzwischen getrennt
+	var tables = null
 	if world != null:
 		if world.left_world.is_connected(_on_left_world):
 			world.left_world.disconnect(_on_left_world)
 		world.stop_sounds()
+		tables = world.take_tables()
 		world.queue_free()
 		world = null
 	world = WorldScreen.new()
 	add_child(world)
 	world.left_world.connect(_on_left_world)
+	world.tables = tables
 	world.start(self, info, true)
 
 # Die Lade-Threads der Kacheln müssen stillstehen, bevor eine Welt frei wird (Hänger in Godot, angelica_tile_loader.gd idle).

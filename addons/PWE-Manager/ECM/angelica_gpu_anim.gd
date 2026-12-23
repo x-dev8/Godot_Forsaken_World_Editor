@@ -855,6 +855,10 @@ class Figure extends RefCounted:
 	func valid() -> bool:
 		return is_instance_valid(model)
 
+	# noch unsichtbar, weil ihre erste Aktion gebacken wird?
+	func waiting() -> bool:
+		return not _hidden.is_empty()
+
 	func has(act: String) -> bool:
 		return bank.has(act)
 
