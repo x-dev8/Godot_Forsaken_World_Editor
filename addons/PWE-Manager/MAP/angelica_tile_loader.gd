@@ -19,6 +19,12 @@ extends Node
 # Animations-Bibliotheken (*_actions.res) melden beim Laden Verbindungen an, dafür wartet der Lade-Thread auf das nächste Bild
 # des Hauptthreads. Die Shader-Dateien des Plugins hält der Lader darum fest (_shaders): so wartet kaum noch ein Auftrag
 # darauf (die ersten vier Kacheln von s10 zusammen 2,4 -> 1,9 s).
+# OPENGL (S6, Performance-Fahrplan 4): jeder Aufruf eines Lade-Threads an den Renderer kommt in dessen Warteschlange, der
+# Hauptthread arbeitet sie ab. Dabei verklemmt sich Godot 4.7: der Lade-Thread hält beim Eintragen einer Textur in Godots
+# Verzeichnis der Ressourcen dessen Sperre und will in die Warteschlange (Pfad der Textur), der Hauptthread hält die Sperre der
+# Warteschlange und will ins Verzeichnis (er gibt das Bild frei, das mit dem Auftrag kam). Darum lädt der Thread dort jede
+# Datei für sich am Verzeichnis vorbei und trägt sie danach selbst ein (load_apart). Mit Vulkan legt der Lade-Thread Texturen
+# selbst an, da gibt es das nicht.
 # ====================================================
 
 const NODE_NAME = "Kachel_Lader"
@@ -27,6 +33,7 @@ const THREADS = 2
 const Guard = preload("angelica_material_guard.gd")
 const GfxFiles = preload("../Runtime/fw_gfx_files.gd")
 const SHADER_DIRS = ["res://addons/PWE-Manager/ECM", "res://addons/PWE-Manager/MAP"]
+const APART = ["res", "scn", "tres", "tscn", "dds", "gdshader"] # Endungen, die load_apart selbst einträgt
 const TRASH_BUDGET_US = 2000 # so lange gibt trash() je Bild frei
 const PATIENCE_MS = 3000 # so lange wartet trash() auf eine Pause der Threads, dann fangen sie keinen neuen Auftrag an
 const IDLE_LIMIT_MS = 5000 # idle() wartet höchstens so lange auf laufende Aufträge
@@ -207,11 +214,11 @@ static func _run(st: State) -> void:
 			continue
 		var path = job.path
 		var t0 = Time.get_ticks_msec()
-		var s = ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_REUSE) as PackedScene
+		var s = (load_apart(path, st) if st.gl else ResourceLoader.load(path, "PackedScene", ResourceLoader.CACHE_MODE_REUSE)) as PackedScene
 		var files = []
 		for f in GfxFiles.of_scene(s) if s != null else PackedStringArray():
 			if not job.is_cancelled():
-				files.append(ResourceLoader.load(f))
+				files.append(load_apart(f, st) if st.gl else ResourceLoader.load(f))
 		if not job.finish(s, files, Time.get_ticks_msec() - t0):
 			st.throw_away(s) # verworfen: nicht hier im Thread freigeben
 			for f in files:
@@ -224,14 +231,67 @@ static func _run(st: State) -> void:
 		st.lock.unlock()
 
 
+# Datei laden, ohne dass Godot sie unter der Sperre seines Verzeichnisses einträgt (OpenGL, siehe oben): erst alles, was sie
+# braucht (sonst lüde Godot es auf dem alten Weg), dann sie selbst mit CACHE_MODE_IGNORE, dann eintragen
+static func load_apart(path: String, st: State) -> Resource:
+	if not path.get_extension() in APART:
+		return ResourceLoader.load(path) # Skripte u.a.: fassen den Renderer nicht an
+	while true: # lädt der andere Thread sie gerade, auf ihn warten
+		var known = ResourceLoader.get_cached_ref(path) if ResourceLoader.has_cached(path) else null
+		if known != null:
+			return known
+		st.lock.lock()
+		var mine = not st.apart.has(path)
+		if mine:
+			st.apart[path] = true
+		st.lock.unlock()
+		if mine:
+			break
+		OS.delay_usec(200)
+	var keep: Array = []
+	for p in needs(path):
+		keep.append(load_apart(p, st))
+	var r = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	var other = ResourceLoader.get_cached_ref(path) if ResourceLoader.has_cached(path) else null
+	if other != null:
+		r = other # der Hauptthread war schneller
+	elif r != null:
+		r.set_path_cache("") # der Pfad steht schon daran, nur nicht im Verzeichnis: sonst täte take_over_path nichts
+		r.take_over_path(path)
+	st.lock.lock()
+	st.apart.erase(path)
+	st.lock.unlock()
+	return r
+
+
+# Dateien, die eine Datei direkt braucht. Godot nennt sie "Pfad::Typ" oder mit UID "uid::Typ::Pfad"; kennt es die UID, lädt es
+# deren Pfad, auch wenn der daneben veraltet ist
+static func needs(path: String) -> PackedStringArray:
+	var out = PackedStringArray()
+	for d in ResourceLoader.get_dependencies(path):
+		var parts = d.split("::")
+		if parts[0].begins_with("uid://"):
+			var id = ResourceUID.text_to_id(parts[0])
+			if id != ResourceUID.INVALID_ID and ResourceUID.has_id(id):
+				out.append(ResourceUID.get_id_path(id))
+				continue
+		for part in parts:
+			if part.begins_with("res://"):
+				out.append(part)
+				break
+	return out
+
+
 # Was sich Hauptthread und Lade-Threads teilen (alles nur unter lock)
 class State extends RefCounted:
 	var lock = Mutex.new()
 	var sem = Semaphore.new()
 	var queue: Array = [] # Jobs, nach order (Priorität: kleiner zuerst)
+	var apart = {} # Dateien, die gerade ein Thread mit load_apart lädt
 	var running: Array = [] # Pfade der Kacheln, die gerade geladen werden
 	var trash: Array = [] # geladene Szenen, die niemand mehr braucht
 	var trash_since = 0
+	var gl = RenderingServer.get_current_rendering_method() == "gl_compatibility"
 	var hold = false # kein Thread fängt einen Auftrag an (begin_free / pause)
 	var quit = false
 

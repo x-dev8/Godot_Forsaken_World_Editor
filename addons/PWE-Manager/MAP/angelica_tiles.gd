@@ -33,6 +33,8 @@ const TILE_PARTS = ["Kollision", "KollisionGebaeude", "Terrain", "Buildings", "O
 const COLLISION_PART = 1000 # Dreiecke: größere Kollisions-Formen kommen in solchen Scheiben (Jolt baut je Form einen Suchbaum, ~1 ms je 1.000)
 const FLAT_PARTS = ["Kollision", "KollisionGebaeude", "Terrain"] # Teile, deren Kinder einzeln eingehängt werden (sonst Enkel)
 
+static var gl_threads = true # aus: OpenGL lädt im Hauptthread wie vor S6 (Vergleich, Prüfstand --gl_laden=haupt)
+
 ## Verzeichnis der Kacheln: "x_z" -> [Szene, Rect2 (x, z) in der Map]
 @export var Tiles: Dictionary = {}
 ## Kacheln laden, die dieser Kreis um den Fokus berührt (m)
@@ -216,11 +218,12 @@ func _focus_pos():
 	var cam = vp.get_camera_3d() if vp != null else null
 	return cam.global_position if cam != null else null
 
-# Laden in Threads nur mit Vulkan (RenderingDevice). Nicht ohne Fenster: Godots Platzhalter-Renderer legt Texturen nicht
-# thread-sicher an ("Attempting to initialize the wrong RID", texture_2d_initialize "t is null", Aufträge kamen nie zurück);
-# nicht mit OpenGL (Kompatibilität): der Welt-Test hing beim zweiten Betreten der Welt. Dort lädt der Hauptthread je Bild eine.
+# Laden in Threads? Nicht ohne Fenster: Godots Platzhalter-Renderer legt Texturen nicht thread-sicher an ("Attempting to
+# initialize the wrong RID", texture_2d_initialize "t is null", Aufträge kamen nie zurück); dort lädt der Hauptthread je Bild
+# eine. Mit OpenGL seit S6 (Performance-Fahrplan 4) auch: der frühere Hänger beim zweiten Betreten der Welt waren zwei Sperren
+# in Godot über Kreuz, angelica_tile_loader.gd umgeht das (load_apart)
 static func threads_ok() -> bool:
-	return DisplayServer.get_name() != "headless" and RenderingServer.get_current_rendering_method() != "gl_compatibility"
+	return DisplayServer.get_name() != "headless" and (gl_threads or RenderingServer.get_current_rendering_method() != "gl_compatibility")
 
 # Eine fertig geladene Kachel je Bild einhängen (die nächste zuerst); ohne Fenster eine je Bild auf dem Hauptthread laden
 func _attach_one() -> void:

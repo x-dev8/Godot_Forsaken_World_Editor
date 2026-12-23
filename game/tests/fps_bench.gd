@@ -34,6 +34,7 @@ extends SceneTree
 #                           begrenzt sein: --fps=240. Mit Render-Thread meldet Godot das Ende des Zeichnens erst im nächsten
 #                           Bild, darin steckt das Warten auf die Bildraten-Grenze; das Warten auf ihn zählt zum Takt
 #   --figuren=sofort --backen=sofort   zum Vergleich: neue Figuren im selben Bild aufbauen, Aktionen im Hauptthread backen
+#   --gl_laden=haupt        zum Vergleich: OpenGL lädt Kacheln und Figuren im Hauptthread (vor S6)
 #   --threads               beim Laufen je Spitze die Rechenzeit der Threads (rechnet der Hauptthread oder wartet er?)
 #   --verlauf               beim Laufen jede Sekunde Speicher und Warteschlangen (Nachladen der Figuren, Quests, Animationen)
 #   --klicks                danach (oder allein, ohne --laufen) je 6 Mal: Karte auf / zu, Klick auf die Karte und die Minimap, dazu je
@@ -153,6 +154,7 @@ func _run(game: Node) -> void:
 	GpuAnim.enabled = str(args.get("gpu_anim", "an")) != "aus"
 	GpuAnim.Bank.background = str(args.get("backen", "")) != "sofort"
 	NpcModels.enabled = str(args.get("figuren", "")) != "sofort"
+	NpcModels.Tiles.gl_threads = str(args.get("gl_laden", "")) != "haupt"
 	var port = int(args.get("port", str(PORT)))
 	if str(args.get("server", "eigen")) != "extern":
 		server = TestServer.new(SERVER_DIR, port, ["--debug_commands", "--tageszeit=" + str(args.get("zeit", "05:20"))])
