@@ -28,7 +28,7 @@ extends Node3D
 # eigenen Uhr mal Time_Rate. Der Kopf richtet einmal ein (Lage, Alpha) und schläft, bis sich etwas ändert (_wake). Port Kalaires bei voller Sicht: 650 Köpfe
 # schrieben je Bild die Zeit in 2.100 Materialien (~7 ms je Bild). Tempo != 1 nur mit Time_Rate im Shader (Importe ab
 # diesem Stand); ältere Importe takten wie bisher.
-# GFX-Player (Leiste rechts, gfx_player_dock.gd): hält die Zeit an (player_paused) und setzt sie
+# GFX-Player (Leiste rechts, GFX-Player/gfx_node_control.gd): hält die Zeit an (player_paused) und setzt sie
 # (player_seek); nur zur Laufzeit im Editor, nichts davon wird mit der Szene gespeichert.
 # parsed_data wird mit der Szene gespeichert.
 # ====================================================
@@ -387,7 +387,7 @@ func start_fade_out() -> void:
 				(g as GeometryInstance3D).visible = false
 
 # ====================================================
-# GFX-PLAYER (gfx_player_dock.gd): Zeiten in echten ms seit dem Start, vor PlaySpeed
+# GFX-PLAYER (GFX-Player/gfx_node_control.gd): Zeiten in echten ms seit dem Start, vor PlaySpeed
 # ====================================================
 func player_time_ms() -> float:
 	if _cfg_dirty:

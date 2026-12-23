@@ -61,7 +61,7 @@ const PRESETS_FILE = "res://export_presets.cfg"
 const IMPORT_ROOT = "res://ECM_Import"
 # Was nicht ins Spiel gehört (Ordner mit .gdignore erfasst Godot ohnehin nicht)
 # res://ECM_Import packt der Schritt Daten-Paket (P4-C)
-const EXCLUDE = "Stock-PWE-Client/*, Stock-PWE-Server/*, GFX_Load/*, Export/*, addons/PWE-Manager/Docs/*, addons/PWE-Manager/tools/*, ECM_Import/*"
+const EXCLUDE = "Stock-PWE-Client/*, Stock-PWE-Server/*, GFX_Load/*, Export/*, addons/PWE-Manager/Docs/*, addons/PWE-Manager/tools/*, addons/PWE-Manager/GFX-Player/*, ECM_Import/*"
 # Dateien ohne Godot-Ressource, die Client und Plugin-Leser zur Laufzeit lesen (GBK-Tabelle, Server-Daten der Maps, eigene
 # Dialoge des Spiels game/client/ui/*.xml)
 const INCLUDE = "*.json, *.bin, *.data, *.prmap, *.pdhmap, *.hmap, *.bht, *.cfg, *.txt, *.xml"

@@ -12,8 +12,8 @@ extends EditorDock
 # res://.godot/editor/ecm_gfx_index3.txt zwischengespeichert, "Neu einlesen" erneuert sie.
 # Suche: Teil von Name oder Ordnerpfad, Auswahl ECM / GFX / Maps. Ordner werden erst beim Aufklappen
 # gefüllt. Doppelklick oder "Importieren" baut die Datei als Szene unter res://ECM_Import/ und
-# öffnet sie; eine GFX läuft dann im Editor, steuerbar mit der Leiste GFX-Player. Eine Map wird
-# vorerst als Terrain importiert (angelica_terrain.gd).
+# öffnet sie. Eine GFX öffnet der Doppelklick in der Leiste GFX-Player (K2, spielt nativ, legt nichts an); "Importieren"
+# baut sie weiter als Knoten-Szene, solange nur der Inspektor ihre Werte ändern kann (bis K3).
 # Maps (Performance-Fahrplan P4) wandelt ein eigener Godot-Prozess um wie die Leiste EXPORT (export_job.gd --job=map): im
 # Editor-Prozess legte die Umwandlung von s1 mit Fenster 12,5 GB an, die nicht mehr frei wurden (eigener Prozess 1,6 GB, danach
 # ganz frei). Speicher wie die Leiste EXPORT (P4-C): startet, wenn die Schätzung aus dem letzten Lauf dieser Map über der
@@ -22,6 +22,8 @@ extends EditorDock
 # Danach ein Datei-Scan wie beim Start des Editors (EditorFileSystem.scan) statt update_file je Datei: update_file lud jede
 # neue Szene (s1: 465 Szenen, +5,9 GB, blieben belegt), der Scan 0,9 s ohne Mehrbedarf.
 # ====================================================
+
+signal gfx_opened(path: String) # Doppelklick auf eine .gfx (Leiste GFX-Player, verbindet pwe_manager.gd)
 
 const DEFAULT_ROOT = "res://Stock-PWE-Client"
 const Files = preload("../Data/angelica_files.gd")
@@ -41,6 +43,7 @@ const TYPE_MAP = 3
 var _root = DEFAULT_ROOT
 var _paths = PackedStringArray() # ECM-, GFX- und Map-Pfade relativ zu _root, sortiert
 var _lower = PackedStringArray() # dieselben in Kleinbuchstaben für die Suche
+var _gfx_files = PackedStringArray() # nur die .gfx (gfx_files)
 var _scan_time = ""
 var _thread: Thread = null
 var _abort = false
@@ -214,6 +217,7 @@ func _on_scan_finished(found: PackedStringArray, aborted: bool) -> void:
 func _set_paths(paths: PackedStringArray) -> void:
 	paths.sort()
 	_paths = paths
+	_gfx_files = PackedStringArray()
 	_lower = PackedStringArray()
 	_lower.resize(paths.size())
 	for i in paths.size():
@@ -357,10 +361,21 @@ func _on_item_activated() -> void:
 	if item.get_metadata(0) is Dictionary:
 		item.collapsed = not item.collapsed
 		return
+	if selected_file().get_extension().to_lower() == "gfx":
+		gfx_opened.emit.call_deferred(selected_file())
+		return
 	if _job_pid > 0:
 		_set_status("Eine Map wird noch umgewandelt - erst warten oder \"Abbrechen\"")
 		return
 	import_selected()
+
+# Alle .gfx der Liste (Suche des GFX-Players)
+func gfx_files() -> PackedStringArray:
+	if _gfx_files.is_empty():
+		for i in _paths.size():
+			if _lower[i].ends_with(".gfx"):
+				_gfx_files.append(_paths[i])
+	return _gfx_files
 
 # Pfad der gewählten Datei, "" bei Ordnern
 func selected_file() -> String:

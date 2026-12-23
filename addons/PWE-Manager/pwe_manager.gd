@@ -3,7 +3,8 @@ extends EditorPlugin
 
 # ====================================================
 # PWE-Manager (früher gfx_importer). Ordner:
-#   GFX/     .gfx lesen und als Nodes aufbauen (gfx_parser.gd, create_id_*.gd, gfx_*.gd, GFX-Player)
+#   GFX/     .gfx lesen und als Nodes aufbauen (gfx_parser.gd, create_id_*.gd, gfx_*.gd)
+#   GFX-Player/ Leiste GFX-Player: .gfx abspielen und ansehen, gespielt von der nativen Laufzeit (Runtime/)
 #   ECM/     Modelle (.ecm / .smd / .ski), Import-Leiste ECM-GFX-MAP, Spielfiguren (angelica_player.gd)
 #   MAP/     Maps: Terrain, Gebäude, Wasser, Licht, Objekte (angelica_terrain.gd, angelica_world.gd)
 #   UI-XML/  Oberfläche des Spiels (AUI-XML) lesen und bauen, Leiste XML
@@ -17,7 +18,7 @@ extends EditorPlugin
 # Ordner-Nodes) in die offene Szene; Texturen, Unter-GFX (Container, ID 200), Modelle und Klänge
 # kommen aus den Spieldaten (GFX/gfx_sources.gd). Parser und Node-Aufbau: GFX/gfx_parser.gd.
 # Leiste "ECM-GFX-MAP" unten im Editor: alle .ecm und .gfx der Spieldaten, Import als Szene (ecm_gfx_panel.gd).
-# Leiste "GFX-Player" rechts: GFX der offenen Szene abspielen / anhalten (gfx_player_dock.gd).
+# Leiste "GFX-Player" rechts: eine .gfx abspielen und ansehen, Doppelklick in ECM-GFX-MAP öffnet sie (GFX-Player/).
 # Leiste "XML" unten: Dialoge der Oberfläche je Sprache, Klick öffnet sie in 2D (aui_xml_panel.gd).
 # Leiste "SERVER" unten: Godot-FW-Server starten / stoppen, Log, Test-Client, Spawns in die offene
 # Map (Server/server_panel.gd; Spawn-Daten und Server in Server/).
@@ -25,7 +26,7 @@ extends EditorPlugin
 
 const Parser = preload("GFX/gfx_parser.gd")
 const EcmPanel = preload("ECM/ecm_gfx_panel.gd")
-const PlayerDock = preload("GFX/gfx_player_dock.gd")
+const PlayerDock = preload("GFX-Player/gfx_player_dock.gd")
 const XmlPanel = preload("UI-XML/aui_xml_panel.gd")
 const ServerPanel = preload("Server/server_panel.gd")
 const CheckPanel = preload("Abgleich/check_panel.gd")
@@ -54,7 +55,10 @@ func _enter_tree():
 	_ecm_panel = EcmPanel.new()
 	add_dock(_ecm_panel)
 	_player_dock = PlayerDock.new()
+	_player_dock.undo = get_undo_redo()
+	_player_dock.gfx_list = _ecm_panel.gfx_files
 	add_dock(_player_dock)
+	_ecm_panel.gfx_opened.connect(_player_dock.open_file)
 	_xml_panel = XmlPanel.new()
 	add_dock(_xml_panel)
 	_server_panel = ServerPanel.new()
@@ -71,6 +75,7 @@ func _exit_tree():
 		_ecm_panel.queue_free()
 		_ecm_panel = null
 	if _player_dock != null:
+		_player_dock.shut_down()
 		remove_dock(_player_dock)
 		_player_dock.queue_free()
 		_player_dock = null

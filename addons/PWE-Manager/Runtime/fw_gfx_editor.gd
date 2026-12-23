@@ -9,6 +9,7 @@ extends RefCounted
 #                              übersetzt, fw_gfx.gd prepare) und starten - aufgeschoben, höchstens BUDGET_MS je Bild
 #   slot_changed(Platzhalter)  angehalten oder aus dem Baum: läuft keiner mehr, ruht der Manager (der Editor zeichnet dann nicht
 #                              jedes Bild neu)
+#   set_hidden / follow        GFX-Player (K2, "Szene folgt"): Elemente ausblenden, angehaltene Platzhalter auf seine Zeit setzen
 #   release()                  beim Beenden des Plugins
 # Klänge spielen im Editor nicht (wie Play_In_Editor der Klang-Elemente). Geschrieben wird nichts (Importer mit runtime = true).
 # ====================================================
@@ -53,6 +54,29 @@ static func slot_changed(slot: Node3D) -> void:
 		_running.erase(slot.get_instance_id())
 	if _manager != null and is_instance_valid(_manager):
 		_manager.set_process(not _running.is_empty())
+
+# Teile einer GFX in allen offenen Szenen ausblenden (FwGfxManager.set_hidden), leer = alles zeigen
+static func set_hidden(gfx_path: String, parts: PackedInt32Array) -> void:
+	if _manager != null and is_instance_valid(_manager) and _manager.is_prepared(gfx_path):
+		_manager.set_hidden(gfx_path, parts)
+		_draw_once()
+
+# Angehaltene Platzhalter auf die Zeit g (ms der GFX); zurück beginnt ihre GFX neu (Spuren in der Welt)
+static func follow(slots: Array, g: float) -> void:
+	if _manager == null or not is_instance_valid(_manager):
+		return
+	for s in slots:
+		if s.handle < 0:
+			continue
+		if g < float(_manager.get_time(s.handle)) - 0.001:
+			s.stop()
+			s.start(_manager)
+		_manager.set_time(s.handle, g)
+	_draw_once()
+
+static func _draw_once() -> void:
+	if not _manager.is_processing():
+		_manager.advance(0.0)
 
 # Effekt-Manager des Editors (legt ihn an), null ohne native Laufzeit
 static func manager() -> Node3D:
