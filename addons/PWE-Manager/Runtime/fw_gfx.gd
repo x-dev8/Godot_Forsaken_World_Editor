@@ -143,6 +143,9 @@ float rnd(uint seed, float idx, float k) {
 	return float(h) / 4294967295.0;
 }
 float srnd(uint seed, float idx, float k) { return rnd(seed, idx, k) * 2.0 - 1.0; }
+// Quotient und Rest ganzer Zahlen: die Grafikkarte teilt Kommazahlen nicht genau (floor(9.0 / 3.0) kann 2 sein)
+float i_div(float a, float b) { return float(int(a + 0.5) / max(int(b + 0.5), 1)); }
+float i_mod(float a, float b) { return float(int(a + 0.5) % max(int(b + 0.5), 1)); }
 
 float hash12(float p) { return fract(sin(p * 12.9898) * 43758.5453); }
 float noise1d(float p) {
@@ -478,7 +481,7 @@ void emitter_init(int P, int kind, float pf, uint seed, float e_idx, bool is_bin
 			float a_delta = TAU_ / max(seg.x, 1.0);
 			float b_delta = PI_ / max(seg.y, 1.0);
 			float cycle = seg.w;
-			float k = mod(e_idx, cycle);
+			float k = i_mod(e_idx, cycle);
 			float alpha = 0.0;
 			float beta = 0.0;
 			if (k > cycle - 1.5) {
@@ -486,8 +489,8 @@ void emitter_init(int P, int kind, float pf, uint seed, float e_idx, bool is_bin
 			} else if (k > 0.5) {
 				float m = k - 1.0;
 				float n = seg.z;
-				beta = (1.0 + floor(m / n)) * b_delta;
-				alpha = mod(m, n) * a_delta;
+				beta = (1.0 + i_div(m, n)) * b_delta;
+				alpha = i_mod(m, n) * a_delta;
 			}
 			vec3 v = qrot(qaxis(vec3(0.0, 1.0, 0.0), alpha), qrot(qaxis(vec3(1.0, 0.0, 0.0), beta), vec3(0.0, 1.0, 0.0)));
 			u = v * (surface ? 1.0 : rnd(seed, e_idx, 13.0));
@@ -511,9 +514,9 @@ void emitter_init(int P, int kind, float pf, uint seed, float e_idx, bool is_bin
 			float a_delta = TAU_ / max(seg.x, 1.0);
 			float b_seg = max(seg.y, 1.0);
 			float n = seg.z;
-			float k = mod(e_idx, seg.w);
-			float ring = floor(k / n);
-			vec3 v = qrot(qaxis(vec3(0.0, 0.0, 1.0), mod(k, n) * a_delta), vec3(0.0, 1.0, 1.0 - 2.0 * ring / b_seg));
+			float k = i_mod(e_idx, seg.w);
+			float ring = i_div(k, n);
+			vec3 v = qrot(qaxis(vec3(0.0, 0.0, 1.0), i_mod(k, n) * a_delta), vec3(0.0, 1.0, 1.0 - 2.0 * ring / b_seg));
 			u = v * (bit(pf, 16) ? 1.0 : rnd(seed, e_idx, 13.0));
 		} else if (bit(pf, 16)) {
 			float phi = rnd(seed, e_idx, 11.0) * TAU_;
@@ -542,7 +545,7 @@ void emitter_init(int P, int kind, float pf, uint seed, float e_idx, bool is_bin
 			float c_ratio = rnd(seed, e_idx, 11.0);
 			if (bit(pf, 128)) {
 				float seg_num = max(1.0, cv.z);
-				if (bit(pf, 16384)) c_ratio = mod(e_idx, cv.w) / seg_num;
+				if (bit(pf, 16384)) c_ratio = i_mod(e_idx, cv.w) / seg_num;
 				else c_ratio = e_idx < 0.5 ? 0.0 : floor(rnd(seed, e_idx, 14.0) * seg_num) / seg_num;
 			}
 			vec4 h16 = pg(P + 16);
@@ -1236,13 +1239,13 @@ void vertex() {
 						frame = min(floor(rnd(seed, e_idx, 9.0) * rows_), rows_ - 1.0) * cols
 							+ min(floor(rnd(seed, e_idx, 10.0) * cols), cols - 1.0);
 					}
-					if (bit(pf, 256)) frame = mod(frame + floor(age * 1000.0 / interval), total_frames);
+					if (bit(pf, 256)) frame = i_mod(frame + floor(age * 1000.0 / interval), total_frames);
 				} else {
-					frame = mod(floor(max(v_time - pg(P + 1).x, 0.0) / interval), total_frames);
+					frame = i_mod(floor(max(v_time - pg(P + 1).x, 0.0) / interval), total_frames);
 				}
 				if (bit(h0.y, 512)) cell.x = 1.0 - cell.x;
 				if (bit(h0.y, 1024)) cell.y = 1.0 - cell.y;
-				vec2 uv = vec2((mod(frame, cols) + cell.x) / cols, (floor(frame / cols) + cell.y) / rows_);
+				vec2 uv = vec2((i_mod(frame, cols) + cell.x) / cols, (i_div(frame, cols) + cell.y) / rows_);
 				if (bit(h0.y, 256)) {
 					float t = max(v_time - pg(P + 1).x, 0.0) / 1000.0;
 					uv = vec2(cell.x * cols + t * h16.x, cell.y * rows_ + t * h16.y);

@@ -184,6 +184,8 @@ an editor plugin that reads the original game data, plus a playable client/serve
   the original. The game data is never touched: changes are saved to `res://GFX_Edit` and reach the game with the next
   **EXPORT**.
 - Fixed a Vulkan error message ("uninitialized RID") when an effect manager with 3D models was freed.
+- Fixed flickering effect animations: sprite sheets with 3 or 6 columns could show a wrong frame, because the graphics card
+  divides floating point numbers inexactly. Affected 69 particle layers of the skill effects, with Vulkan and OpenGL.
 - Needs a new **EXPORT** (the effect packs have a new version, and all models and maps are converted again).
 
 **Settings**
