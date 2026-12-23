@@ -24,6 +24,8 @@
 //   Blitze 150 / 152 (G5): Zeile ltn_row (LTN_MARK), dazu je Bild ihre Punkte hinter den Lage-Geschichten (ltn_data: Kopf von
 //       3 Texeln, dann je Paar Ort und w); ein Platz ist ein Viereck zwischen zwei Paaren. Das Teure, das Rauschen der Punkte
 //       (ltn.rs build_path), rechnet der Prozessor nur je neuem Pfad (Interval, meist 100 ms) und behält es (PathCache).
+//   Kopien an Partikeln (G5, copies.rs): je Element der Unter-GFX eine Zeile (copy_row, COPY_MARK) für alle Kopien aller Instanzen,
+//       ihre Lagen (Rahmen) hinter den Lage-Geschichten; ein Platz ist ein Viereck einer Kopie.
 // Prozessor je Bild: eine Zeile je Emitter statt je Partikel - unabhängig von der Pool-Größe.
 
 use godot::classes::image::Format as ImgFormat;
@@ -45,6 +47,7 @@ pub const RIBBON_MARK: f32 = -3.0; // Zeile eines Bands 110
 pub const TRAIL_MARK: f32 = -4.0; // Zeile der Bänder an den Partikeln eines Elements
 pub const RING_MARK: f32 = -5.0; // Zeile eines Rings 140 / Paraboloids 190
 pub const LTN_MARK: f32 = -6.0; // Zeile eines Blitzes 150 / 152
+pub const COPY_MARK: f32 = -7.0; // Zeile eines Elements aller Kopien einer Unter-GFX an Partikeln (copies.rs)
 pub const LTN_HEAD: usize = 3; // Texel vor den Punkten eines Blitzes
 const PATHS_MAX: usize = 2048; // so viele Blitz-Pfade je Hälfte des Speichers (meist 20 Punkte zu 16 Byte)
 const MIN_INSTANCES: usize = 256;
@@ -233,6 +236,15 @@ pub fn grid_sphere(g: &Grid) -> (Vector3, f32) {
         hi = hi.coord_max(v);
     }
     ((lo + hi) * 0.5, (hi - lo).length() * 0.5)
+}
+
+// G5: Zeile eines Elements der Kopien an Partikeln: 0 (erster Platz, Versatz des Blocks copies.rs, Vierecke, COPY_MARK), 1 (Versatz
+// der Rahmen hinter den Zeilen, Vierecke je Kopie, 0, 0)
+pub fn copy_row(slots: usize, prog: i32, copies: usize, quads: usize, frames: usize) -> [T4; EMIT_ROW] {
+    let mut r = [[0.0; 4]; EMIT_ROW];
+    r[0] = [slots as f32, prog as f32, (copies * quads) as f32, COPY_MARK];
+    r[1] = [frames as f32, quads as f32, 0.0, 0.0];
+    r
 }
 
 // Kugel um Punkte (Mitte, Radius)
@@ -504,6 +516,14 @@ impl PBatch {
         for a in 0..3 {
             self.lo[a] = self.lo[a].min(c[a] - r);
             self.hi[a] = self.hi[a].max(c[a] + r);
+        }
+    }
+
+    // Hülle um eine Schachtel erweitern (Welt)
+    pub fn grow_box(&mut self, lo: [f32; 3], hi: [f32; 3]) {
+        for a in 0..3 {
+            self.lo[a] = self.lo[a].min(lo[a]);
+            self.hi[a] = self.hi[a].max(hi[a]);
         }
     }
 

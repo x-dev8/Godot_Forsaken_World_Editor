@@ -507,9 +507,21 @@ pub struct Part {
     pub k_alpha: f32,
 }
 
-// Ein Partikel: InitParticle + ApplyMotion + Affectors (eval_particle); en = Emitter jetzt
-pub fn eval_particle(p: &Particle, e_idx: f32, age: f32, t_emit: f32, en: &Emitter, pos_only: bool, trail: Option<&Trail>)
-    -> Part {
+// Startwerte eines Partikels (InitParticle): hängen nur von seiner Emission ab, ändern sich in seinem Leben nicht - die Kopien an
+// Partikeln (DummyEle, manager.rs drive_dummies) behalten sie darum je Platz
+#[derive(Clone, Copy, Debug)]
+pub struct Birth {
+    ee_world: V3, // Ort des Emitters zur Emission (samt Scale)
+    axis_off: V3,
+    p_rel: V3,
+    move_dir: V3,
+    p_rot: Q,
+    size: f32,
+    rad: f32,
+    col: [f32; 4],
+}
+
+pub fn birth(p: &Particle, e_idx: f32, t_emit: f32) -> Birth {
     let s = p.seed;
     let is_bind = p.pa(PA_BIND);
     let mut ee = emitter_state(p, t_emit);
@@ -522,10 +534,10 @@ pub fn eval_particle(p: &Particle, e_idx: f32, age: f32, t_emit: f32, en: &Emitt
     }
     let ee_world = if p.pa(PA_SCALE_NO_OFF) { ee.pos } else { mul(ee.pos, ee.scale) };
     let par_dir = qmul(ee.rot, p.par_ini);
-    let (mut p_rel, move_dir, mut p_rot) = emitter_init(p, e_idx, is_bind, ee.rot, ee.scale, par_dir);
-    let mut p_size = lerp(p.scale_min, p.scale_max, rnd(s, e_idx, 3.0));
-    let mut p_rad = lerp(p.rot_min, p.rot_max, rnd(s, e_idx, 4.0));
-    let mut p_col = if p.pa(PA_HSV) {
+    let (p_rel, move_dir, p_rot) = emitter_init(p, e_idx, is_bind, ee.rot, ee.scale, par_dir);
+    let size = lerp(p.scale_min, p.scale_max, rnd(s, e_idx, 3.0));
+    let rad = lerp(p.rot_min, p.rot_max, rnd(s, e_idx, 4.0));
+    let col = if p.pa(PA_HSV) {
         let f = rnd(s, e_idx, 5.0);
         let h_min = rgb2hsv([p.col_min[0], p.col_min[1], p.col_min[2]]);
         let h_max = rgb2hsv([p.col_max[0], p.col_max[1], p.col_max[2]]);
@@ -548,11 +560,24 @@ pub fn eval_particle(p: &Particle, e_idx: f32, age: f32, t_emit: f32, en: &Emitt
         c[3] *= ee.alpha;
         c
     };
+    let axis_off = if p.pa(PA_AXIS) && !is_bind { sub(qrot(ee.rot, p.axis_pos), p.axis_pos) } else { [0.0; 3] };
+    Birth { ee_world, axis_off, p_rel, move_dir, p_rot, size, rad, col }
+}
+
+// Ein Partikel: InitParticle + ApplyMotion + Affectors (eval_particle); en = Emitter jetzt
+pub fn eval_particle(p: &Particle, e_idx: f32, age: f32, t_emit: f32, en: &Emitter, pos_only: bool, trail: Option<&Trail>)
+    -> Part {
+    grown(p, &birth(p, e_idx, t_emit), age, en, pos_only, trail)
+}
+
+// Der Partikel mit den Startwerten b im Alter age (s)
+pub fn grown(p: &Particle, b: &Birth, age: f32, en: &Emitter, pos_only: bool, trail: Option<&Trail>) -> Part {
+    let is_bind = p.pa(PA_BIND);
+    let Birth { ee_world, axis_off, mut p_rel, move_dir, mut p_rot, size: mut p_size, rad: mut p_rad, col: mut p_col } = *b;
     let mut p_noise = 0.0;
     // ApplyMotion
     let mut lin = mul(move_dir, p.speed * age + 0.5 * p.par_acc * age * age);
     lin = add(lin, mul(p.acc_dir, 0.5 * p.acc * age * age));
-    let axis_off = if p.pa(PA_AXIS) && !is_bind { sub(qrot(ee.rot, p.axis_pos), p.axis_pos) } else { [0.0; 3] };
     for c in &p.affectors {
         if !(age >= c.start && (c.end < 0.0 || c.start <= c.end)) {
             continue;

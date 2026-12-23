@@ -24,6 +24,7 @@ use godot::prelude::*;
 
 pub mod bind;
 pub mod compile;
+pub mod copies;
 pub mod draw;
 pub mod eval;
 pub mod gpu;

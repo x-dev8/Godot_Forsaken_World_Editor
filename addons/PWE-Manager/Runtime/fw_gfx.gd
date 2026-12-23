@@ -75,8 +75,8 @@ void fragment() {
 """
 const COLOR_OUT = "\ttex_color *= vec4(COLOR.rgb * UV2.x, COLOR.a);\n\tALBEDO = tex_color.rgb;\n\tALPHA = tex_color.a;\n"
 
-# GPU-Partikel, -Gitter und -Bänder des Effekt-Managers (Performance-Fahrplan 4, G3 / G5): Marken {BLEND} {ZOFF} {WARP} {OUT} (GLSL nutzt
-# selbst %); {TL0} - {TL3}: Stärke des Warps (2D-Partikel auf dem Bildschirm, sonst Alpha), ohne Warp leer
+# GPU-Partikel, -Gitter, -Bänder und Kopien an Partikeln des Effekt-Managers (Performance-Fahrplan 4, G3 / G5): Marken {BLEND} {ZOFF}
+# {WARP} {OUT} (GLSL nutzt selbst %); {TL0} - {TL4}: Stärke des Warps (2D-Partikel auf dem Bildschirm, sonst Alpha), ohne Warp leer
 const PARTICLE_SHADER = """shader_type spatial;
 render_mode {BLEND}, depth_draw_opaque, cull_disabled, unshaded, skip_vertex_transform{ZOFF};
 
@@ -857,6 +857,159 @@ vec3 ltn_vertex(int R, int D, int slot, vec2 corner, out vec4 color, out vec2 uv
 	return xfp(em(R + 2), em(R + 3), em(R + 4), p.xyz + up * (ltn_mid(along, e7.xyz) * (corner.x > 0.5 ? d1.w : d2.w)));
 }
 
+// Kopie an einem Partikel (DummyEle, G5; Blöcke und Rahmen: copies.rs, Vergleichsrechnung eval.rs / grid.rs / ring.rs): Ecke des
+// Platzes si in der Zeile R für das Element P (Decal, Gitter oder Ring der Unter-GFX), eye = Kamera, view = VIEW_MATRIX; span =
+// Elementzeit ms, tl = halbe Größe und Tiefe für den Bildschirm-Warp des Decals 101 (sonst -1); false = zeichnet gerade nichts
+bool copy_vertex(int R, int P, int si, vec2 corner, vec3 eye, mat4 view, out vec3 world, out vec4 color, out vec2 uv, out float span, out vec3 tl) {
+	world = vec3(0.0);
+	color = vec4(0.0);
+	uv = corner;
+	span = 0.0;
+	tl = vec3(-1.0, -1.0, 1.0);
+	vec4 r1 = em(R + 1); // Versatz der Rahmen, Vierecke je Kopie
+	int per = int(r1.y);
+	int F = int(em(0).x) + int(r1.x) + (si / per) * 4;
+	int slot = si % per;
+	vec4 w0 = em(F);
+	vec4 w1 = em(F + 1);
+	vec4 w2 = em(F + 2);
+	vec4 f3 = em(F + 3); // Zeit der Unter-GFX ms, Alpha, Tönung, 1 = blendet aus
+	vec4 h0 = pg(P); // Art, Proben, Texel je Probe, Schalter
+	vec4 h1 = pg(P + 1); // StartTime, Ende, RepeatCount, RepeatDelay
+	float t = f3.x;
+	if (h1.y > 0.0) {
+		float since = t - h1.x;
+		float full = max(h1.y - h1.x, 0.001) + max(h1.w, 0.0);
+		if (since >= 0.0 && (h1.z < 0.0 || floor(since / full) < h1.z)) t = h1.x + mod(since, full);
+	}
+	if (!(bit(h0.w, 1) || (t >= h1.x && t <= h1.y)) || (f3.w > 0.5 && bit(h0.w, 2))) return false;
+	span = max(t - h1.x, 0.0);
+	// Zustand: letzte Probe bis span (Halbieren), zur nächsten hin gemischt
+	int S = P + 6;
+	int stride = int(h0.z);
+	int lo = 0;
+	int hi = int(h0.y) - 1;
+	int last = hi;
+	while (lo < hi) {
+		int mid = (lo + hi + 1) / 2;
+		if (pg(S + mid * stride + 3).x <= span) lo = mid;
+		else hi = mid - 1;
+	}
+	int A = S + lo * stride;
+	vec4 a = pg(A); // Ort, Scale bzw. Rad_2D
+	vec4 q = pg(A + 1);
+	vec4 c = pg(A + 2);
+	vec4 d = pg(A + 3); // Zeit, Breite, Höhe
+	float f = 0.0;
+	if (lo < last && !bit(h0.w, 4096)) { // 4096: Rauschen, nicht mischen
+		int B = A + stride;
+		vec4 d1 = pg(B + 3);
+		f = clamp((span - d.x) / max(d1.x - d.x, 0.0001), 0.0, 1.0);
+		a = mix(a, pg(B), f);
+		q = normalize(mix(q, pg(B + 1), f));
+		c = mix(c, pg(B + 2), f);
+		d = mix(d, d1, f);
+	}
+	vec4 h4 = pg(P + 4);
+	vec3 p;
+	int kind = int(h0.x);
+	if (kind == 0) {
+		// Gitter 210: Ecken wie grid_vertex
+		int w = int(h4.x);
+		int col = slot % (w - 1) + int(1.5 - corner.y);
+		int row = slot / (w - 1) + int(corner.x + 0.5);
+		int G = int(h4.z) + 1 + (row * w + col) * 2;
+		vec4 dif = floor(c * 255.0 + 0.5);
+		if (dif.w < 5.0) return false;
+		color = floor(pg(G + 1) * dif / 256.0) / 255.0;
+		p = qrot(q, pg(G).xyz) * a.w + a.xyz;
+		uv = vec2(float(col) / float(w - 1), float(row) / (h4.y - 1.0));
+	} else if (kind == 1) {
+		// Decal 100 / 101 / 102 (eval.rs evaluate)
+		vec2 e = vec2(corner.x - h4.x, h4.y - corner.y) * d.yz;
+		float sn = sin(a.w);
+		float cs = cos(a.w);
+		bool ground = bit(h0.w, 512);
+		if (!ground) e = vec2(e.x * cs - e.y * sn, e.x * sn + e.y * cs);
+		p = slot > 0 ? vec3(0.0, e.y, -e.x) : vec3(e, 0.0);
+		if (ground) p = vec3(p.x * cs + p.y * sn, 0.0, -p.x * sn + p.y * cs);
+		vec3 cam = vec3(0.0);
+		if (bit(h0.w, 128) || bit(h0.w, 256)) {
+			// Kamera im Raum der Kopie
+			cam = inverse(mat3(vec3(w0.x, w1.x, w2.x), vec3(w0.y, w1.y, w2.y), vec3(w0.z, w1.z, w2.z)))
+				* (eye - vec3(w0.w, w1.w, w2.w)) - a.xyz;
+		}
+		if (bit(h0.w, 128)) {
+			// RotFromView: um die Z-Achse der Fläche zur Kamera (nach dem Ort ohne die Bewegung)
+			if (stride > 4) {
+				vec4 o0 = pg(A + 4);
+				vec4 o1 = pg(A + 5);
+				if (f > 0.0) {
+					o0 = mix(o0, pg(A + stride + 4), f);
+					o1 = normalize(mix(o1, pg(A + stride + 5), f));
+				}
+				cam += o0.xyz;
+				p = qrot(o1, p);
+			}
+			vec3 nz = qrot(q, vec3(0.0, 0.0, 1.0));
+			vec3 ty = cam - nz * dot(cam, nz);
+			if (length(ty) > 0.001) {
+				ty = normalize(ty);
+				p = nz * p.y + ty * p.z - normalize(cross(ty, nz)) * p.x;
+			} else {
+				p = qrot(q, p);
+			}
+		} else {
+			p = qrot(q, p);
+			if (bit(h0.w, 256) && length(cam) > 0.001) {
+				vec3 look = normalize(cam);
+				vec3 right = normalize(cross(abs(look.y) > 0.999 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0), look));
+				p = right * p.x + normalize(cross(look, right)) * p.y + look * p.z;
+			}
+		}
+		p += a.xyz;
+		color = c;
+		if (bit(h0.w, 2048)) tl = vec3(abs(d.yz) * 0.5 * length(vec3(w0.x, w1.x, w2.x)), -(view * vec4(xfp(w0, w1, w2, a.xyz), 1.0)).z);
+	} else {
+		// Ring 140 / Paraboloid 190 (ring.rs ring_state): Radius unten, oben, Höhe unten, oben bzw. Coeff, Höhe, Ringe, Felder
+		vec4 h5 = pg(P + 5);
+		if (h5.w > 0.5) {
+			int seg = int(h4.w);
+			float part = (float(slot / seg) + 1.0 - corner.y) / h4.z;
+			float ang = float((slot % seg + int(corner.x + 0.5)) % seg) * TAU_ / h4.w;
+			float z = h4.y * part;
+			float rad = sqrt(max(h4.x * z, 0.0));
+			p = vec3(rad * cos(ang), rad * sin(ang), z) * a.w;
+			uv = vec2(0.5 + 0.5 * part * cos(ang), 0.5 - 0.5 * part * sin(ang));
+		} else {
+			float i = float(slot) + 1.0 - corner.y;
+			float ang = (i > h5.x - 0.5 ? 0.0 : i) * TAU_ / h5.x; // letzte Kante genau auf der ersten
+			float rad = mix(h4.x, h4.y, corner.x) * (h5.y > 0.5 ? 1.0 : a.w);
+			p = vec3(rad * cos(ang), mix(h4.z, h4.w, corner.x) * (h5.z > 0.5 ? 1.0 : a.w), rad * sin(ang));
+			uv = vec2(i / h5.x, 1.0 - corner.x);
+		}
+		p = qrot(q, p) + a.xyz;
+		color = vec4(c.rgb * vec3(floor(f3.z / 65536.0), mod(floor(f3.z / 256.0), 256.0), mod(f3.z, 256.0)) / 255.0, c.a);
+	}
+	color = max(color, vec4(0.0));
+	color.a = min(color.a * f3.y * (bit(h0.w, 64) ? 0.5 : 1.0), 1.0);
+	// Bildkoordinaten: Spiegeln, Kacheln mit Verschieben bzw. Bildfolge ab StartTime, Tausch
+	vec4 h2 = pg(P + 2);
+	if (bit(h0.w, 8)) uv.x = 1.0 - uv.x;
+	if (bit(h0.w, 16)) uv.y = 1.0 - uv.y;
+	if (bit(h0.w, 4)) {
+		uv = uv * h2.xy + pg(P + 3).xy * (span / 1000.0);
+	} else {
+		// ganze Zahlen: die Grafikkarte teilt nicht genau (floor(12.0 / 6.0) kann 1 sein)
+		int cols = int(h2.x);
+		int frame = int(span / h2.z + 0.0001) % (cols * int(h2.y));
+		uv = (uv + vec2(float(frame % cols), float(frame / cols))) / h2.xy;
+	}
+	if (bit(h0.w, 32)) uv = uv.yx;
+	world = xfp(w0, w1, w2, p);
+	return true;
+}
+
 void vertex() {
 	v_alive = 0.0;
 	v_dis_t = 0.0;
@@ -879,7 +1032,12 @@ void vertex() {
 	int P = int(r0.y);
 	bool used = fw_rows > 0 && si >= 0 && float(si) < r0.z;
 	bool band = r0.w < -3.5 && r0.w > -4.5; // Bänder an Partikeln (ptrail.rs): Partikel-Element im Block des Bands
-	if (r0.w < -1.5 && !band) {
+	if (r0.w < -6.5) {
+		vec3 tl;
+		if (used && copy_vertex(R, P, si, UV, INV_VIEW_MATRIX[3].xyz, VIEW_MATRIX, world, v_color, v_uv, v_dis_t, tl)) {{TL4}
+			v_alive = 1.0;
+		}
+	} else if (r0.w < -1.5 && !band) {
 		if (used) {
 			if (r0.w < -5.5) world = ltn_vertex(R, int(em(0).x) + P, si, UV, v_color, v_uv);
 			else if (r0.w < -4.5) world = ring_vertex(R, si, UV, v_color, v_uv);
@@ -1160,6 +1318,8 @@ static func particle_shader(blend_add: bool, z_off: bool, warp: bool = false) ->
 			.replace("{TL2}", "\n\t\t\t\tv_warp = tl_half.x >= 0.0 ? " + Parser.warp_tl_vertex("tl_half", "tl_depth", "v_color.a") \
 				+ " : vec2(clamp(v_color.a, 0.0, 1.0));" if warp else "") \
 			.replace("{TL3}", "\n\t\t\tv_warp = vec2(clamp(v_color.a, 0.0, 1.0));" if warp else "") \
+			.replace("{TL4}", "\n\t\t\tv_warp = tl.x >= 0.0 ? " + Parser.warp_tl_vertex("tl.xy", "tl.z", "v_color.a") \
+				+ " : vec2(clamp(v_color.a, 0.0, 1.0));" if warp else "") \
 			.replace("{OUT}", Parser.warp_fragment_k("tex_color", "v_warp") if warp else PARTICLE_OUT)
 		_shaders[key] = Parser.shared_shader(_element_time(Parser.add_gfx_alpha(code), "v_dis_t"))
 	return _shaders[key]
@@ -1381,6 +1541,7 @@ static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures:
 		if mats.is_empty() and not infos.is_empty():
 			return false
 		manager.set_materials(gfx_path, mats)
+		_set_copies(manager, gfx_path, textures)
 		_set_sounds(manager, gfx_path, sounds)
 		_set_models(manager, gfx_path, models, textures, sounds, count, _busy)
 	elif count > 0:
@@ -1392,6 +1553,16 @@ static func prepare(manager: Node3D, gfx_path: String, count: int = 0, textures:
 	if count > 0:
 		manager.reserve(gfx_path, count)
 	return true
+
+# Unter-GFX, die eine GFX als Kopien an ihren Partikeln zeigt (DummyEle, G5): ihre Decals zeichnet dort der Partikel-Shader, mit
+# eigenen Materialien (allein abgespielt rechnet sie weiter der Prozessor). Fehlt etwas, bleiben die Kind-Instanzen
+static func _set_copies(manager: Node3D, gfx_path: String, textures: Callable) -> void:
+	for sub in manager.copy_subs(gfx_path):
+		var infos: Array = manager.copy_infos(sub)
+		if not infos.is_empty():
+			var mats = element_materials(infos, textures, true, true)
+			if mats.size() == infos.size():
+				manager.set_copy_materials(sub, mats)
 
 # Modelle 160 einer Vorlage (S3d): je Element ein Halter mit dem Modell-Treiber der Knoten (fw_gfx_model.gd); das Modell
 # kommt aus models (ModelPath -> PackedScene, im Client der Importer), sonst gfx_sources.gd

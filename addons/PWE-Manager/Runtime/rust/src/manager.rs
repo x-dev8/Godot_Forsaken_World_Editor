@@ -44,6 +44,8 @@
 // Partikels (Facing: Flugrichtung aus der Lage 20 ms davor), Maßstab = Partikelgröße * DedaultScale der Unter-GFX (ohne
 // DummyUseGScale geteilt durch den Maßstab der GFX), Zeit = Alter * PlaySpeed von Container und Unter-GFX, Alpha = Partikel-
 // Alpha * Emitter-Alpha * Alpha der GFX (bis 1) * DefaultAlpha der Unter-GFX (die Kopie ist ein eigener Kopf).
+// Decals, Gitter und Ringe der Kopien (G5, copies.rs) zeichnet der Shader: je Kopie nur ihre Lage, je Element eine Zeile für alle
+// Kopien aller Instanzen (CopySet). Hat die Unter-GFX sonst nichts, gibt es keine Kind-Instanzen; sonst lassen sie diese aus.
 // Kopf-Schalter (S3a, head.rs): an der obersten Instanz NoChangeDir, FaceToViewer, FadeByDist und ShakeCam; an Unter-GFX eines
 // Containers nur NoChangeDir (ihr Kopf ist passiv, gfx_container_200.gd); an DummyEle-Kopien NoChangeDir, FaceToViewer und
 // FadeByDist (die Kopie tickt als eigener Kopf mit Zeit von Hand - wackelt also nicht).
@@ -57,6 +59,7 @@ use godot::classes::{AudioStream, AudioStreamPlayer, AudioStreamPlayer3D, Camera
     RenderingServer, Skeleton3D};
 use godot::prelude::*;
 
+use crate::copies;
 use crate::draw::{Batch, HIDE_ALPHA};
 use crate::gpu::{self, DataTex, PBatch, EMIT_ROW, EMIT_W, PROG_W};
 use crate::eval::{self, Quad};
@@ -64,7 +67,7 @@ use crate::head::{self, Shake};
 use crate::kpeval::{self, KpState, LightState};
 use crate::sound::{self, Player, Rng, SoundSlot};
 use crate::ring;
-use crate::peval::{self, Cam, Trail, TRAIL_N};
+use crate::peval::{self, Birth, Cam, Trail, TRAIL_N};
 use crate::pack;
 use crate::player::element_info;
 use crate::program::{Container, Light, Program, CO_DUMMY, CO_ELEMENT, CO_GSCALE, CO_LOOP, PA_BIND, RB_DUMMY, RB_WORLD, GR_ROT_FROM_VIEW, GR_SCREEN, EL_ENDLESS, PA_DUMMY, PA_FACING, EL_NO_FADE, LI_DIRECTIONAL, LI_SPOT, NO_LOOP_MS, PA_3D, PA_BIND_ELE, HEAD_FACE, HEAD_FADE, HEAD_NO_DIR, HEAD_SHAKE, SO_2D};
@@ -126,6 +129,17 @@ struct RibbonSlot {
     from: f32,
 }
 
+// G5: Decals, Gitter und Ringe einer Unter-GFX als Kopien an Partikeln (copies.rs), gemeinsam für alle Instanzen
+struct CopySet {
+    need: f32,                        // Tabellen reichen bis zu dieser Zeit einer Kopie (ms)
+    elems: Vec<(usize, i32, usize)>,  // je Element: GPU-Bündel, Versatz seines Blocks, Vierecke je Kopie
+    reach: f32,                       // weitester Punkt vom Ursprung einer Kopie
+    alone: bool,                      // sonst nichts in der Unter-GFX: keine Kind-Instanzen
+    frames: Vec<[f32; 4]>,            // Kopien dieses Bilds (copies.rs frame)
+    lo: [f32; 3],
+    hi: [f32; 3],
+}
+
 struct Template {
     path: String,
     hash: u64,
@@ -151,6 +165,10 @@ struct Template {
     dummy_elems: Vec<(usize, usize)>, // DummyEle: (Partikel-Element, Dummy-Container)
     dummy_reach: f32,      // DummyEle: weiteste Kopie (Partikel-Ort + Reichweite ihrer Unter-GFX) vom Ursprung, Raum der GFX
     dummy_learned_ms: f64, // ... gelernt bis zu dieser GFX-Zeit (wie learned_ms)
+    copy_mats: Vec<Option<Gd<Material>>>, // G5: Material je Decal für Kopien an Partikeln (set_copy_materials)
+    copy_set: Option<usize>,  // G5: Decals, Gitter und Ringe als Kopien
+    copy_failed: bool,        // ... geht nicht (BindEle, Gitter zur Kamera): Kind-Instanzen mit allen Elementen
+    rest_quads: Vec<(usize, usize)>, // batch_quads ohne Decals (Kind-Instanz an einem Partikel, deren Decals der Shader zeichnet)
     sound_streams: Vec<Vec<Gd<AudioStream>>>, // S3a: je Klang-Element die Dateien (set_sounds; leer = stumm)
     model_protos: Vec<Option<Gd<Node3D>>>,    // S3d: je Modell-Element der Halter zum Kopieren (set_models; None = kein Modell)
     model_pool: Vec<Vec<Gd<Node3D>>>,         // S3d: je Modell-Element freie Halter (Kinder des Managers, versteckt)
@@ -185,7 +203,10 @@ struct Inst {
     idle: bool,
     level: u8,                     // 0 = oberste Instanz, sonst Unter-GFX eines Containers dieser Ebene
     kids: Vec<usize>,              // je Container der Vorlage die Kind-Instanz (NO_KID: keine)
-    dkids: Vec<Vec<usize>>,        // DummyEle: je dummy_elems der Vorlage je Pool-Platz die Kind-Instanz
+    dkids: Vec<Vec<usize>>,        // DummyEle: je dummy_elems der Vorlage je Pool-Platz die Kind-Instanz (leer: keine nötig)
+    dcopy: Vec<Option<usize>>,     // G5: je dummy_elems ihr CopySet
+    births: Vec<Vec<(f32, Option<Birth>)>>, // G5: je dummy_elems je Pool-Platz (Emission, Startwerte des Partikels)
+    copy: bool,                    // Kind-Instanz an einem Partikel: Decals, Gitter und Ringe zeichnet ihr CopySet
     eff_alpha: f64,                // Alpha dieses Bilds (GFX_Alpha der Elemente)
     eff_fading: bool,              // blendet aus (Elemente mit CanDoFadeOut 0 sind weg)
     // S3k: Endpunkte gerader Blitze vom Spiel (Name des Elements als Hash, 0 Anfang / 1 Ende, Ort in der Welt)
@@ -236,6 +257,13 @@ pub struct FwGfxManager {
     #[var]
     #[init(val = true)]
     gpu_particles: bool,
+    /// Decals, Gitter und Ringe der Kopien an Partikeln im Shader (G5, copies.rs); aus = Kind-Instanzen wie bisher (Vergleich).
+    /// Vor dem ersten Vorbereiten setzen
+    #[var]
+    #[init(val = true)]
+    gpu_copies: bool,
+    copy_sets: Vec<CopySet>,
+    last_copies: i64,           // im letzten advance() so gezeichnete Kopien
     cost: Cost,
     packs: Vec<Gd<FwGfxPack>>,
     templates: Vec<Template>,
@@ -344,9 +372,11 @@ impl FwGfxManager {
         tpl.materials = Some(mats);
         tpl.elem_batch.clear();
         tpl.batch_quads.clear();
+        tpl.rest_quads.clear();
         if live > 0 && self.ensure_batches(t) {
             self.add_demand(t, live, true);
         }
+        self.redo_copies(t);
         true
     }
 
@@ -356,6 +386,9 @@ impl FwGfxManager {
         let Some(t) = self.template(&path.to_string()) else {
             return 0;
         };
+        for n in 0..self.templates[t].dummy_elems.len() {
+            self.copies_of(t, n); // Tabellen der Kopien jetzt statt beim ersten Zaubern
+        }
         if !self.ensure_batches(t) {
             return 0;
         }
@@ -593,8 +626,7 @@ impl FwGfxManager {
                 }
                 if !self.insts[i].dkids.is_empty() {
                     let c = self.cost.start();
-                    self.drive_dummies(i, &frustum);
-                    let n = if c.is_some() { self.insts[i].dkids.iter().map(|k| k.len()).sum() } else { 0 };
+                    let n = self.drive_dummies(i, &frustum);
                     self.cost.stop(c, COST_DUMMY, n);
                 }
             }
@@ -640,14 +672,14 @@ impl FwGfxManager {
                     None
                 };
                 let mut ext = fill(tpl, &mut self.batches, &mut self.cost, &mut self.quad, inst.time_ms, inst.once, inst.eff_alpha,
-                    inst.eff_fading, inst.world, cam, &pcam, scale, trail, inst.tint, &inst.ltn_ends);
-                if !tpl.ring_pbatch.is_empty() {
+                    inst.eff_fading, inst.world, cam, &pcam, scale, trail, inst.tint, &inst.ltn_ends, inst.copy);
+                if !tpl.ring_pbatch.is_empty() && !inst.copy {
                     let c = self.cost.start();
                     ext = ext.max(ring_rows(tpl, &mut self.pbatches, inst.time_ms, inst.once, inst.eff_alpha, inst.eff_fading,
                         &inst.world, inst.tint, scale));
                     self.cost.stop(c, COST_RING, tpl.ring_pbatch.len());
                 }
-                if !tpl.grid_pbatch.is_empty() {
+                if !tpl.grid_pbatch.is_empty() && !inst.copy {
                     let c = self.cost.start();
                     ext = ext.max(grid_rows(tpl, &mut self.pbatches, inst.time_ms, inst.once, inst.eff_alpha, inst.eff_fading,
                         &inst.world, cam, &pcam, scale));
@@ -695,6 +727,9 @@ impl FwGfxManager {
                 tm.learned_ms = tm.learned_ms.max(now); // bis hier lief eine Instanz ohne Auslassung (vorher nie ausgelassen)
             }
         }
+        let c = self.cost.start();
+        self.last_copies = self.flush_copies();
+        self.cost.stop(c, COST_DUMMY, 0);
         // S3a: Klänge aller lebenden Instanzen (auch ausgelassener / unsichtbarer, Zeit und Lage aus diesem Bild)
         let listener = self.listener_position();
         let c_av = self.cost.start();
@@ -861,6 +896,7 @@ impl FwGfxManager {
             }
         }
         self.templates.clear();
+        self.copy_sets.clear();
         self.ltn_paths.clear();
         self.by_hash.clear();
         self.insts.clear();
@@ -1012,6 +1048,52 @@ impl FwGfxManager {
             }
         }
         out
+    }
+
+    /// Unter-GFX, die diese GFX als Kopien an ihren Partikeln zeigt (DummyEle; fw_gfx.gd prepare: Materialien ihrer Decals)
+    #[func]
+    fn copy_subs(&mut self, path: GString) -> PackedStringArray {
+        let mut out = PackedStringArray::new();
+        if let Some(t) = self.template(&path.to_string()).filter(|_| self.gpu_copies && self.gpu_particles) {
+            let tpl = &self.templates[t];
+            for (_, cj) in &tpl.dummy_elems {
+                out.push(&GString::from(&tpl.prog.containers[*cj].path));
+            }
+        }
+        out
+    }
+
+    /// Decals einer GFX, wie sie als Kopien an Partikeln gezeichnet werden (wie element_infos, im Partikel-Shader); leer = keine
+    /// oder schon gesetzt
+    #[func]
+    fn copy_infos(&mut self, path: GString) -> VarArray {
+        let mut out = VarArray::new();
+        if let Some(t) = self.template(&path.to_string()) {
+            let tpl = &self.templates[t];
+            if tpl.copy_mats.is_empty() {
+                for i in 0..tpl.prog.decals.len() {
+                    let mut d = element_info(&tpl.prog, i);
+                    d.set("gpu", true);
+                    out.push(&d.to_variant());
+                }
+            }
+        }
+        out
+    }
+
+    /// Materialien zu copy_infos
+    #[func]
+    fn set_copy_materials(&mut self, path: GString, materials: VarArray) {
+        if let Some(t) = self.template(&path.to_string()) {
+            self.templates[t].copy_mats = materials.iter_shared().map(|v| v.try_to::<Gd<Material>>().ok()).collect();
+            self.redo_copies(t);
+        }
+    }
+
+    /// Kopien an Partikeln im Shader (G5): [im letzten advance() gezeichnet, Unter-GFX mit Tabellen, davon ohne Kind-Instanzen]
+    #[func]
+    fn copy_stats(&self) -> PackedInt64Array {
+        PackedInt64Array::from(&[self.last_copies, self.copy_sets.len() as i64, self.copy_sets.iter().filter(|c| c.alone).count() as i64])
     }
 
     /// DummyEle: Griffe der Kind-Instanzen je Pool-Platz des n-ten Partikel-Elements mit Dummy (Tests)
@@ -1294,7 +1376,7 @@ impl FwGfxManager {
             radius: 0.0, learned_ms: 0.0, learn_need, trail_step_ms, gpu: false, elem_pbatch: Vec::new(), prog_off: Vec::new(),
             ring_pbatch: Vec::new(), ribbon_pbatch: Vec::new(), grid_pbatch: Vec::new(), ltn_pbatch: Vec::new(),
             reach_frame: u64::MAX, subs: None, dummy_elems, dummy_reach: 0.0, dummy_learned_ms: 0.0, sound_streams: Vec::new(),
-            model_protos: Vec::new(), model_pool: Vec::new(),
+            model_protos: Vec::new(), model_pool: Vec::new(), copy_mats: Vec::new(), copy_set: None, copy_failed: false, rest_quads: Vec::new(),
         });
         let t = self.templates.len() - 1;
         self.by_hash.insert(h, t);
@@ -1337,6 +1419,7 @@ impl FwGfxManager {
         };
         let mut elem_batch = Vec::new();
         let mut quads: Vec<(usize, usize)> = Vec::new();
+        let mut rest: Vec<(usize, usize)> = Vec::new(); // ohne Decals
         // G3: Partikel-Elemente über die Grafikkarte - eigenes Bündel (MultiMesh) je Material, Block in der Programm-Textur
         let gpu = self.gpu_particles;
         let nd = self.templates[t].prog.decals.len();
@@ -1474,14 +1557,17 @@ impl FwGfxManager {
                     self.templates[t].path, i + 1);
             }
             elem_batch.push(Some(b));
-            match quads.iter_mut().find(|e| e.0 == b) {
-                Some(e) => e.1 += q,
-                None => quads.push((b, q)),
+            for list in [&mut quads, &mut rest].into_iter().take(if i < nd { 1 } else { 2 }) {
+                match list.iter_mut().find(|e| e.0 == b) {
+                    Some(e) => e.1 += q,
+                    None => list.push((b, q)),
+                }
             }
         }
         let tpl = &mut self.templates[t];
         tpl.elem_batch = elem_batch;
         tpl.batch_quads = quads;
+        tpl.rest_quads = rest;
         tpl.gpu = gpu;
         tpl.elem_pbatch = elem_pbatch;
         tpl.prog_off = prog_off;
@@ -1490,6 +1576,121 @@ impl FwGfxManager {
         tpl.grid_pbatch = grid_pbatch;
         tpl.ltn_pbatch = ltn_pbatch;
         true
+    }
+
+    // G5: CopySet des n-ten Partikel-Elements mit Dummy der Vorlage t: Tabellen der Decals, Gitter und Ringe seiner Unter-GFX, beim
+    // ersten Mal gerechnet (oder wenn seine Partikel länger leben als die bisher bekannten). None: die Kind-Instanzen zeichnen
+    // alles selbst (nichts davon in der Unter-GFX, nicht vorbereitet, oder es geht nicht)
+    fn copies_of(&mut self, t: usize, n: usize) -> Option<usize> {
+        if !self.gpu_copies || !self.gpu_particles {
+            return None;
+        }
+        let (pj, cj) = self.templates[t].dummy_elems[n];
+        let st = self.subs_of(t)[cj]?;
+        if self.templates[st].copy_failed {
+            return None;
+        }
+        let sub_speed = self.templates[st].prog.play_speed;
+        let prog = &self.templates[t].prog;
+        let need = prog.particles[pj].ttl * 1000.0 * prog.containers[cj].play_speed.abs() * sub_speed.abs();
+        if let Some(k) = self.templates[st].copy_set.filter(|&k| self.copy_sets[k].need >= need) {
+            return Some(k);
+        }
+        self.build_copies(st, need)
+    }
+
+    // Tabellen der Unter-GFX st für Kopien bis need ms alt
+    fn build_copies(&mut self, st: usize, need: f32) -> Option<usize> {
+        let p = &self.templates[st].prog;
+        if p.decals.is_empty() && p.grids.is_empty() && p.rings.is_empty() {
+            self.templates[st].copy_failed = true;
+            return None;
+        }
+        if !self.ensure_batches(st) || self.templates[st].copy_mats.len() != self.templates[st].prog.decals.len() {
+            return None; // (noch) ohne Materialien
+        }
+        let scenario = self.scenario()?;
+        let mats = self.templates[st].copy_mats.clone();
+        let decal_batch: Vec<Option<usize>> = mats.into_iter().map(|m| m.map(|m| self.pbatch_of(&m, scenario))).collect();
+        let tpl = &self.templates[st];
+        let p = &tpl.prog;
+        let mut flats: Vec<(usize, copies::Flat)> = Vec::new();
+        let made: Result<(), &str> = (|| {
+            for (d, b) in p.decals.iter().zip(decal_batch.iter()) {
+                let f = copies::decal_block(d, need)?;
+                flats.extend(b.map(|b| (b, f)));
+            }
+            for (r, b) in p.rings.iter().zip(tpl.ring_pbatch.iter()) {
+                let f = copies::ring_block(r, need)?;
+                flats.extend(b.map(|b| (b, f)));
+            }
+            for (g, s) in p.grids.iter().zip(tpl.grid_pbatch.iter()) {
+                let f = copies::grid_block(g, s.map(|s| s.1).unwrap_or(0), need)?;
+                flats.extend(s.map(|s| (s.0, f)));
+            }
+            Ok(())
+        })();
+        let alone = p.particles.is_empty() && p.ribbons.is_empty() && p.lightnings.is_empty() && p.models.is_empty() && p.lights.is_empty()
+            && p.sounds.is_empty() && p.containers.is_empty();
+        if made.is_err() {
+            if self.templates[st].copy_set.is_none() {
+                self.templates[st].copy_failed = true;
+            }
+            return None;
+        }
+        let pt = self.prog.get_or_insert_with(|| DataTex::new(PROG_W));
+        let mut elems = Vec::with_capacity(flats.len());
+        let mut reach = 0.0f32;
+        for (b, f) in flats {
+            elems.push((b, pt.data.len() as i32, f.quads));
+            pt.data.extend(f.data);
+            reach = reach.max(f.reach);
+        }
+        self.prog_dirty = true;
+        // Reichweite der Vorlage: die Kind-Instanzen lernen sie nur aus dem, was sie selbst zeichnen
+        self.templates[st].radius = self.templates[st].radius.max(reach);
+        let set = CopySet { need, elems, reach, alone, frames: Vec::new(), lo: [f32::MAX; 3], hi: [f32::MIN; 3] };
+        let k = match self.templates[st].copy_set {
+            Some(k) => {
+                self.copy_sets[k] = set;
+                k
+            }
+            None => {
+                self.copy_sets.push(set);
+                self.copy_sets.len() - 1
+            }
+        };
+        self.templates[st].copy_set = Some(k);
+        Some(k)
+    }
+
+    // Neue Materialien einer Unter-GFX: ihre Kopien nehmen sie auch
+    fn redo_copies(&mut self, st: usize) {
+        self.templates[st].copy_failed = false;
+        if let Some(k) = self.templates[st].copy_set {
+            let need = self.copy_sets[k].need;
+            self.build_copies(st, need);
+        }
+    }
+
+    // G5: Rahmen aller Kopien dieses Bilds hinter die Emitter-Zeilen, je Element eine Zeile für alle -> Zahl der Kopien
+    fn flush_copies(&mut self) -> i64 {
+        let mut total = 0;
+        for set in self.copy_sets.iter_mut().filter(|s| !s.frames.is_empty()) {
+            let n = set.frames.len() / copies::FRAME;
+            let off = self.trail_data.len();
+            self.trail_data.append(&mut set.frames);
+            for &(b, prog, quads) in &set.elems {
+                let pb = &mut self.pbatches[b];
+                pb.rows.extend_from_slice(&gpu::copy_row(pb.slots, prog, n, quads, off));
+                pb.slots += n * quads;
+                pb.grow_box(set.lo, set.hi);
+            }
+            set.lo = [f32::MAX; 3];
+            set.hi = [f32::MIN; 3];
+            total += n as i64;
+        }
+        total
     }
 
     // G3: GPU-Bündel eines Partikel-Materials (neu im Szenario, mit den Daten-Texturen als Parameter)
@@ -1533,8 +1734,15 @@ impl FwGfxManager {
 
     // Platz für n Instanzen der Vorlage dazu (add) bzw. weg; wächst ein Bündel, zählt das als neues Netz
     fn add_demand(&mut self, t: usize, n: usize, add: bool) {
-        for k in 0..self.templates[t].batch_quads.len() {
-            let (b, q) = self.templates[t].batch_quads[k];
+        self.demand(t, n, add, false);
+    }
+
+    // copy: Kind-Instanz an einem Partikel, deren Decals der Shader zeichnet
+    fn demand(&mut self, t: usize, n: usize, add: bool, copy: bool) {
+        let list = |tpl: &Template| if copy { tpl.rest_quads.len() } else { tpl.batch_quads.len() };
+        for k in 0..list(&self.templates[t]) {
+            let tpl = &self.templates[t];
+            let (b, q) = if copy { tpl.rest_quads[k] } else { tpl.batch_quads[k] };
             let batch = &mut self.batches[b];
             if add {
                 batch.demand += q * n;
@@ -1555,16 +1763,17 @@ impl FwGfxManager {
             return NONE;
         }
         let mut chain = Vec::new();
-        let i = self.start_slot(t, bind, world, 0, &mut chain);
+        let i = self.start_slot(t, bind, world, 0, &mut chain, false);
         // gezeichnet wird mit dem nächsten advance() (Priorität PROCESS_PRIORITY: noch in diesem Bild)
         ((self.insts[i].gen as i64) << 32) | i as i64
     }
 
     // Instanz der Vorlage t in einem freien Platz, mit Kind-Instanzen für ihre Container; chain = Pfade der Unter-GFX darüber
     // (ohne die oberste GFX, wie create_id_200.gd _building)
-    fn start_slot(&mut self, t: usize, bind: Bind, world: Transform3D, level: u8, chain: &mut Vec<u64>) -> usize {
+    // copy: Kind-Instanz an einem Partikel, deren Decals, Gitter und Ringe der Shader zeichnet (CopySet)
+    fn start_slot(&mut self, t: usize, bind: Bind, world: Transform3D, level: u8, chain: &mut Vec<u64>, copy: bool) -> usize {
         self.ensure_batches(t); // ohne Materialien (nicht vorbereitet) läuft die Instanz, zeichnet aber nichts
-        self.add_demand(t, 1, true);
+        self.demand(t, 1, true, copy);
         self.templates[t].in_use += 1;
         let i = match self.free_slots.pop() {
             Some(i) => i,
@@ -1573,6 +1782,7 @@ impl FwGfxManager {
                     gen: 0, live: false, tpl: 0, time_ms: 0.0, speed: 1.0, alpha: 1.0, once: false, life: -1.0,
                     life_fade: 0.0, fading: None, bind: Bind::World, world: Transform3D::IDENTITY, shown: false,
                     lights: Vec::new(), check_in: 0.0, hist: Vec::new(), idle: false, level: 0, kids: Vec::new(), dkids: Vec::new(),
+                    dcopy: Vec::new(), births: Vec::new(), copy: false,
                     eff_alpha: 1.0, eff_fading: false, ltn_ends: Vec::new(), tint: [1.0; 3], sounds: Vec::new(), shake: None, models: Vec::new(),
                 });
                 self.insts.len() - 1
@@ -1592,7 +1802,7 @@ impl FwGfxManager {
             check_in: (i % 30) as f64 * CULL_REFRESH / 30.0, // Nachrechnen ausgelassener Instanzen über die Bilder verteilt
             hist: std::mem::take(&mut self.insts[i].hist), // Speicher wiederverwenden
             idle: false,
-            level, kids: Vec::new(), dkids: Vec::new(), eff_alpha: 1.0, eff_fading: false, ltn_ends: Vec::new(), tint: [1.0; 3], sounds, shake, models: Vec::new(),
+            level, kids: Vec::new(), dkids: Vec::new(), dcopy: Vec::new(), births: Vec::new(), copy, eff_alpha: 1.0, eff_fading: false, ltn_ends: Vec::new(), tint: [1.0; 3], sounds, shake, models: Vec::new(),
         };
         self.insts[i].hist.clear();
         // S3d: Modell-Halter je Modell-Element (aus dem Vorrat der Vorlage, sonst Kopie des Halters von set_models)
@@ -1610,7 +1820,7 @@ impl FwGfxManager {
                 match s {
                     Some(st) if !dummy[j] && level < MAX_NESTING && !chain.contains(&self.templates[st].hash) => {
                         chain.push(self.templates[st].hash);
-                        let k = self.start_slot(st, Bind::World, world, level + 1, chain);
+                        let k = self.start_slot(st, Bind::World, world, level + 1, chain, false);
                         chain.pop();
                         self.insts[k].shown = false; // bis die Eltern-Instanz sie zum ersten Mal setzt
                         self.max_level = self.max_level.max(level + 1);
@@ -1620,27 +1830,37 @@ impl FwGfxManager {
                 }
             }
             self.insts[i].kids = kids;
-            // DummyEle: je Pool-Platz eine Kind-Instanz der Unter-GFX des Dummy-Containers
+            // DummyEle: je Pool-Platz eine Kind-Instanz der Unter-GFX des Dummy-Containers - außer der Shader zeichnet sie ganz (G5)
             let mut dk = Vec::new();
+            let mut dcopy = Vec::new();
+            let mut births = Vec::new();
             for n in 0..self.templates[t].dummy_elems.len() {
                 let (pj, cj) = self.templates[t].dummy_elems[n];
                 let pool = self.templates[t].prog.particles[pj].pool as usize;
                 let mut slots = Vec::new();
+                let mut set = None;
                 if let Some(st) = subs[cj] {
                     if level < MAX_NESTING && !chain.contains(&self.templates[st].hash) {
-                        chain.push(self.templates[st].hash);
-                        for _ in 0..pool {
-                            let k = self.start_slot(st, Bind::World, world, level + 1, chain);
-                            self.insts[k].shown = false;
-                            slots.push(k);
+                        set = self.copies_of(t, n);
+                        if !set.is_some_and(|k| self.copy_sets[k].alone) {
+                            chain.push(self.templates[st].hash);
+                            for _ in 0..pool {
+                                let k = self.start_slot(st, Bind::World, world, level + 1, chain, set.is_some());
+                                self.insts[k].shown = false;
+                                slots.push(k);
+                            }
+                            chain.pop();
+                            self.max_level = self.max_level.max(level + 1);
                         }
-                        chain.pop();
-                        self.max_level = self.max_level.max(level + 1);
                     }
                 }
+                births.push(vec![(-1.0, None); if slots.is_empty() && set.is_none() { 0 } else { pool }]);
                 dk.push(slots);
+                dcopy.push(set);
             }
             self.insts[i].dkids = dk;
+            self.insts[i].dcopy = dcopy;
+            self.insts[i].births = births;
         }
         i
     }
@@ -1704,7 +1924,8 @@ impl FwGfxManager {
                 self.light_pool.push(l);
             }
         }
-        self.add_demand(t, 1, false);
+        let copy = self.insts[i].copy;
+        self.demand(t, 1, false, copy);
         self.templates[t].in_use -= 1;
         self.free_slots.push(i);
     }
@@ -1992,9 +2213,13 @@ impl FwGfxManager {
     // DummyEle: Kopien der Unter-GFX an den lebenden Partikeln (gfx_dummy_particles.gd tick / _tick_instances "container")
     // Außerhalb des Bildes (Kugel mit der gelernten Reichweite der Kopien, erst wenn sie und die Unter-GFX gelernt sind) rechnet
     // sie die Partikel nicht und blendet die Kopien aus - alles hängt nur an der Uhr, beim Wiedereintritt stimmt es sofort.
-    fn drive_dummies(&mut self, i: usize, frustum: &[Plane]) {
+    // -> Zahl der gezeigten Kopien
+    fn drive_dummies(&mut self, i: usize, frustum: &[Plane]) -> usize {
         let cam = self.camera_position();
         let dk = std::mem::take(&mut self.insts[i].dkids);
+        let mut births = std::mem::take(&mut self.insts[i].births);
+        let dcopy = std::mem::take(&mut self.insts[i].dcopy);
+        let mut count = 0;
         let p = &self.insts[i];
         let (t, time, once, world, alpha, shown, fading) = (p.tpl, p.time_ms, p.once, p.world, p.eff_alpha, p.shown, p.eff_fading);
         let learned = {
@@ -2013,7 +2238,9 @@ impl FwGfxManager {
                     }
                 }
                 self.insts[i].dkids = dk;
-                return;
+                self.insts[i].births = births;
+                self.insts[i].dcopy = dcopy;
+                return 0;
             }
         }
         let has_trail = self.templates[t].trail_step_ms > 0.0;
@@ -2025,6 +2252,7 @@ impl FwGfxManager {
         let parent_scale = world.basis.col_a().length();
         let insts = &mut self.insts;
         let templates = &self.templates;
+        let sets = &mut self.copy_sets;
         let trail = if has_trail { Some(&self.trail) } else { None };
         let mut reach = 0.0f32;
         for (n, slots) in dk.iter().enumerate() {
@@ -2035,28 +2263,41 @@ impl FwGfxManager {
                 insts[k].shown = false;
                 insts[k].eff_fading = fading;
             }
-            if slots.is_empty() || !shown || (fading && part.has(EL_NO_FADE)) {
+            let mut set = dcopy[n].map(|k| &mut sets[k]);
+            let st = tpl.subs.as_ref().and_then(|s| s[cj]);
+            let Some(st) = st.filter(|_| shown && (!slots.is_empty() || set.is_some()) && !(fading && part.has(EL_NO_FADE))) else {
                 continue;
-            }
-            let sub_radius = templates[insts[slots[0]].tpl].radius.max(1.0);
-            let sub = &templates[insts[slots[0]].tpl].prog;
+            };
+            let set_reach = set.as_ref().map(|s| s.reach).unwrap_or(0.0);
+            let sub_radius = templates[st].radius.max(1.0);
+            let sub = &templates[st].prog;
             let speed = c.play_speed as f64 * sub.play_speed as f64;
             let (sub_alpha, sub_scale) = (sub.default_alpha as f64, sub.default_scale);
             let (sub_flags, sub_head) = (sub.head_flags, &sub.head);
             let gscale = c.cflags & CO_GSCALE != 0;
             let element = c.cflags & CO_ELEMENT != 0;
-            let pool = part.pool as i64;
-            let bound_en = if part.pa(PA_BIND_ELE) { peval::emission(part, time as f32, global_loop).map(|x| x.3) } else { None };
-            peval::for_each_particle(part, time as f32, global_loop, trail, &mut |e_idx, age, t_emit, _v, pt| {
-                let Some(&k) = slots.get((e_idx as i64).rem_euclid(pool.max(1)) as usize) else {
-                    return;
+            let Some((_, t_now, emitted, en)) = peval::emission(part, time as f32, global_loop) else {
+                continue;
+            };
+            // der Emitter vor 20 ms (Flugrichtung) ist der von jetzt: BindEle (wie peval.rs particle_quads) oder er steht still
+            let still = part.pa(PA_BIND_ELE) || crate::ptrail::fixed(part);
+            for (slot, born) in births[n].iter_mut().enumerate() {
+                let Some((e_idx, age, t_emit)) = peval::slot_particle(part, slot as u32, t_now, emitted) else {
+                    continue;
                 };
+                if born.0 != e_idx || born.1.is_none() {
+                    *born = (e_idx, Some(peval::birth(part, e_idx, t_emit)));
+                }
+                let Some(birth) = &born.1 else {
+                    continue;
+                };
+                let pt = peval::grown(part, birth, age, &en, false, trail);
                 let a = (pt.col[3] as f64 * pt.k_alpha as f64 * alpha).clamp(0.0, 1.0) * sub_alpha;
                 let v3 = |v: [f32; 3]| Vector3::new(v[0], v[1], v[2]);
                 let basis = if part.pa(PA_FACING) {
                     let prev = (age - 0.02).max(0.0);
-                    let en_prev = bound_en.unwrap_or_else(|| peval::emitter_state(part, t_emit + prev));
-                    let o = peval::eval_particle(part, e_idx, prev, t_emit, &en_prev, true, trail);
+                    let en_prev = if still { en } else { peval::emitter_state(part, t_emit + prev) };
+                    let o = peval::grown(part, birth, prev, &en_prev, true, trail);
                     let md = v3(pt.pos) - v3(o.pos);
                     facing_basis(if md.length() > 0.000001 { md } else { v3(pt.move_dir) })
                 } else {
@@ -2081,34 +2322,48 @@ impl FwGfxManager {
                     s /= parent_scale;
                 }
                 reach = reach.max(v3(pt.pos).length() + s.abs() * sub_radius);
-                let kid = &mut insts[k];
-                kid.world = world * Transform3D::new(Basis::from_cols(basis.col_a() * s, basis.col_b() * s, basis.col_c() * s),
+                let mut at = world * Transform3D::new(Basis::from_cols(basis.col_a() * s, basis.col_b() * s, basis.col_c() * s),
                     v3(pt.pos));
                 // Kopf der Kopie (S3a): NoChangeDir, FaceToViewer, FadeByDist ersetzt das Alpha von außen
                 let mut a = a;
                 if sub_flags & HEAD_NO_DIR != 0 {
-                    head::no_dir(&mut kid.world);
+                    head::no_dir(&mut at);
                 }
                 if let Some(c) = cam {
                     if sub_flags & HEAD_FACE != 0 {
-                        head::face(&mut kid.world, c);
+                        head::face(&mut at, c);
                     }
                     if sub_flags & HEAD_FADE != 0 {
-                        a = head::fade_alpha(sub_head, c.distance_to(kid.world.origin)) * sub_alpha;
+                        a = head::fade_alpha(sub_head, c.distance_to(at.origin)) * sub_alpha;
                     }
                 }
-                if element {
-                    kid.tint = [pt.col[0], pt.col[1], pt.col[2]];
+                let tint = if element { [pt.col[0], pt.col[1], pt.col[2]] } else { [1.0; 3] };
+                let ms = age as f64 * 1000.0 * speed;
+                let on = a > HIDE_ALPHA as f64; // A3DGFXEx::Render: so durchsichtig gar nicht
+                count += on as usize;
+                if let (Some(set), true) = (&mut set, on) {
+                    set.frames.extend_from_slice(&copies::frame(&at, ms as f32, a as f32, tint, fading));
+                    copies::grow(&mut set.lo, &mut set.hi, at.origin, set_reach * max_scale(&at) + 0.01);
                 }
-                kid.time_ms = age as f64 * 1000.0 * speed;
-                kid.eff_alpha = a;
-                kid.shown = a > HIDE_ALPHA as f64; // A3DGFXEx::Render: so durchsichtig gar nicht
-            });
+                if let Some(&k) = slots.get(slot) {
+                    let kid = &mut insts[k];
+                    kid.world = at;
+                    if element {
+                        kid.tint = tint;
+                    }
+                    kid.time_ms = ms;
+                    kid.eff_alpha = a;
+                    kid.shown = on;
+                }
+            }
         }
         self.insts[i].dkids = dk;
+        self.insts[i].births = births;
+        self.insts[i].dcopy = dcopy;
         let tm = &mut self.templates[t];
         tm.dummy_reach = tm.dummy_reach.max(reach);
         tm.dummy_learned_ms = tm.dummy_learned_ms.max(time);
+        count
     }
 
     // Container: Lage, Zeit und Alpha der Kind-Instanzen aus dem Zustand der Instanz i (gfx_container_200.gd apply_time)
@@ -2262,7 +2517,7 @@ fn bone_world(sk: &Gd<Skeleton3D>, bone: i32) -> Option<Transform3D> {
 // -> weiteste gezeichnete Ecke vom Ursprung der GFX (Raum der GFX; G2)
 fn fill(tpl: &Template, batches: &mut [Batch], cost: &mut Cost, quad: &mut Quad, time_ms: f64, once: bool, alpha: f64, fading: bool,
         world: Transform3D, cam: Option<Vector3>, pcam: &Cam, scale: f32, trail: Option<&Trail>, tint: [f32; 3],
-        ltn_ends: &[(u32, u8, Vector3)]) -> f32 {
+        ltn_ends: &[(u32, u8, Vector3)], copy: bool) -> f32 {
     let mut ext = 0.0f32;
     if tpl.elem_batch.is_empty() {
         return ext;
@@ -2282,8 +2537,10 @@ fn fill(tpl: &Template, batches: &mut [Batch], cost: &mut Cost, quad: &mut Quad,
         None => [0.0, 0.0, 10.0],
     };
     let global_loop = if once { NO_LOOP_MS } else { tpl.prog.global_loop };
-    let c0 = if tpl.prog.decals.is_empty() { None } else { cost.start() };
-    for (e, d) in tpl.prog.decals.iter().enumerate() {
+    // Kopie an einem Partikel: ihre Decals zeichnet der Shader (CopySet)
+    let decals: &[crate::program::Decal] = if copy { &[] } else { &tpl.prog.decals };
+    let c0 = if decals.is_empty() { None } else { cost.start() };
+    for (e, d) in decals.iter().enumerate() {
         let Some(Some(b)) = tpl.elem_batch.get(e) else {
             continue;
         };
@@ -2300,7 +2557,7 @@ fn fill(tpl: &Template, batches: &mut [Batch], cost: &mut Cost, quad: &mut Quad,
         }
         batches[*b].push(quad, &world);
     }
-    cost.stop(c0, COST_DECAL, tpl.prog.decals.len());
+    cost.stop(c0, COST_DECAL, decals.len());
     let c0 = if tpl.elem_batch.iter().skip(tpl.prog.decals.len()).any(|b| b.is_some()) { cost.start() } else { None };
     // Partikel (C2a): Vierecke schon in Weltkoordinaten (mit GPU-Partikeln, G3: emit_rows)
     let nd = tpl.prog.decals.len();

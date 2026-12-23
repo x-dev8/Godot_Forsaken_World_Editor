@@ -354,6 +354,9 @@ fn dump_all() {
             }
         }
     }
+    if files.is_empty() {
+        return; // nur Pakete im Ordner (kopien_bestand)
+    }
     let (mut ok, mut decal_ok) = (0, 0);
     let mut q = Quad::default();
     let mut lines = 0usize;
@@ -2174,4 +2177,191 @@ CtrlMethodCount: 0
     assert_eq!(pack::read_single(&pack::single(&c.program)).expect("lesbar"), c.program);
     let f = compile(&src.replace("GFXELEMENTID: 230", "GFXELEMENTID: 160").replace("ECMPath", "FacingDir: 1\nModelPath").replace("ECMActName: 站立", "ModelActName: "));
     assert!(f.problems.is_empty() && f.program.models[0].mo(MO_FACING), "{:?}", f.problems);
+}
+
+// Kopien an Partikeln (G5, copies.rs): größte Abweichung der Tabelle eines Decals von der Rechnung selbst (Farbe, Ort, Breite),
+// wann, und ob sein Rauschen je Probe steht (dann nur an den Proben verglichen)
+fn table_error(d: &Decal, f: &crate::copies::Flat, need: f32) -> (f32, f32, bool) {
+    let (n, stride) = (f.data[0][1] as usize, f.data[0][2] as usize);
+    let hold = f.data[0][3] as u32 & crate::copies::CF_HOLD != 0;
+    let end = crate::copies::span_of(d.start, d.total, d.flags, need);
+    let times: Vec<f32> = if hold { (0..n).map(|i| f.data[crate::copies::HEAD + i * stride + 3][0]).collect() } else {
+        (0..(end / 5.0) as usize).map(|i| i as f32 * 5.0).collect()
+    };
+    let mut worst = (0.0f32, 0.0f32);
+    for t in times {
+        let st = eval::decal_state(d, t);
+        let v = crate::copies::sample(&f.data, t);
+        let mut x = (0..4).map(|k| (st.color[k] - v[2][k]).abs()).fold(0.0, f32::max);
+        x = (0..3).map(|k| (st.target[k] + st.offset[k] + d.shift[k] - v[0][k]).abs()).fold(x, f32::max);
+        if d.has(EL_HAS_W) {
+            x = x.max((d.width * 2.0 * d.kp0_scale * st.scale[0] - v[3][1]).abs() / (d.width * d.kp0_scale).abs().max(0.05));
+        }
+        if x > worst.0 {
+            worst = (x, t);
+        }
+    }
+    (worst.0, worst.1, hold)
+}
+
+#[test]
+fn kopien_tabellen() {
+    use crate::copies;
+    let p = compile(SAMPLE).program;
+    let f = copies::decal_block(&p.decals[0], 5000.0).unwrap();
+    assert!(f.data[0][1] > 2.0 && f.data[0][1] < 60.0, "{} Proben", f.data[0][1]);
+    assert_eq!(f.quads, 1);
+    let e = table_error(&p.decals[0], &f, 5000.0);
+    assert!(e.0 < 0.02, "{:?}", e);
+    // ohne Verlauf: eine Probe; ohne Ende (Ende = Beginn): der Verlauf geht trotzdem weiter
+    assert_eq!(copies::decal_block(&p.decals[1], 5000.0).unwrap().data[0][1], 1.0);
+    let ctrl = |t: &str| {
+        let cut = SAMPLE.rfind("CtrlMethodCount: 0").unwrap();
+        compile(&format!("{}CtrlMethodCount: 1\n{}", &SAMPLE[..cut], t)).program.decals[1].clone()
+    };
+    let d = ctrl("CtrlType: 105\nStartTime: 1.000000\nEndTime: -1.000000\nColorDelta: 0, 0, 0, -100\n");
+    let f = copies::decal_block(&d, 5000.0).unwrap();
+    assert!(d.has(EL_ENDLESS) && f.data[0][1] > 2.0);
+    assert!((copies::sample(&f.data, 2000.0)[2][3] - (1.0 - 100.0 / 255.0)).abs() < 0.01, "{:?}", copies::sample(&f.data, 2000.0)[2]);
+    // Rauschen mit 1 ms Welle: jede Probe ein eigener Wert, nicht gemischt
+    let d = ctrl("CtrlType: 109\nStartTime: 0.000000\nEndTime: -1.000000\nBufLen: 256\nAmplitude: 0.500000\nWaveLen: 1\nPersistence: 0.500000\nOctaveNum: 1\n");
+    let f = copies::decal_block(&d, 1000.0).unwrap();
+    let e = table_error(&d, &f, 1000.0);
+    assert!(e.2 && e.0 < 0.001 && f.data[0][1] > 200.0, "{:?} {} Proben", e, f.data[0][1]);
+    // Rahmen einer Kopie: Tönung in einem Wert
+    let fr = copies::frame(&godot::prelude::Transform3D::IDENTITY, 12.0, 0.5, [1.0, 0.5, 0.0], true);
+    assert_eq!(fr[3], [12.0, 0.5, 255.0 * 65536.0 + 128.0 * 256.0, 1.0]);
+}
+
+// Bestand der Kopien an Partikeln (DummyEle) über Pakete (nur mit FWGX_DUMP = Ordner mit .fwgx): welche Element-Arten in den
+// Kopien stecken, wie viele Kopien und wie viele Flächen je Kopie
+#[test]
+fn kopien_bestand() {
+    let Ok(dir) = std::env::var("FWGX_DUMP") else {
+        return;
+    };
+    let packs: Vec<pack::Pack> = std::fs::read_dir(&dir).unwrap().filter_map(|e| {
+        let p = e.unwrap().path();
+        p.extension().is_some_and(|x| x == "fwgx").then(|| pack::Pack::open(std::fs::read(&p).unwrap()).unwrap())
+    }).collect();
+    let find = |path: &str| packs.iter().find_map(|k| k.program_of(path).ok());
+    let mut by: std::collections::BTreeMap<String, (usize, usize, usize, String)> = Default::default();
+    let (mut gfx, mut emitters, mut missing) = (0, 0, 0);
+    let mut extra: std::collections::BTreeMap<&str, usize> = Default::default();
+    for k in &packs {
+        for i in 0..k.count() {
+            let p = k.program(i).unwrap();
+            let mut any = false;
+            for q in p.particles.iter().filter(|q| q.pa(PA_DUMMY) && q.dummy >= 0) {
+                any = true;
+                emitters += 1;
+                let c = &p.containers[q.dummy as usize];
+                let Some(s) = find(&c.path) else {
+                    missing += 1;
+                    continue;
+                };
+                let mut kinds: Vec<&str> = Vec::new();
+                for (n, name) in [(s.decals.len(), "Decal"), (s.particles.iter().filter(|q| !q.pa(PA_DUMMY)).count(), "Partikel"),
+                    (s.rings.len(), "Ring"), (s.ribbons.len(), "Band"), (s.grids.len(), "Gitter"), (s.lightnings.len(), "Blitz"),
+                    (s.models.len(), "Modell"), (s.containers.iter().filter(|c| c.cflags & CO_DUMMY == 0).count(), "Container"),
+                    (s.particles.iter().filter(|q| q.pa(PA_DUMMY)).count(), "Kopien"), (s.lights.len(), "Licht"), (s.sounds.len(), "Klang")] {
+                    if n > 0 {
+                        kinds.push(name);
+                    }
+                }
+                let quads = s.decals.len() + s.grids.iter().map(crate::grid::max_quads).sum::<usize>()
+                    + s.rings.iter().map(crate::ring::max_quads).sum::<usize>();
+                let e = by.entry(kinds.join("+")).or_default();
+                e.0 += 1;
+                e.1 += q.pool as usize;
+                e.2 += quads * q.pool as usize;
+                if e.3.is_empty() {
+                    e.3 = k.path(i);
+                }
+                for (on, name) in [(c.cflags & CO_ELEMENT != 0, "Element-Kopie"), (c.cflags & CO_GSCALE != 0, "GScale"),
+                    (s.head_flags & HEAD_NO_DIR != 0, "NoChangeDir"), (s.head_flags & HEAD_FACE != 0, "FaceToViewer"),
+                    (s.head_flags & HEAD_FADE != 0, "FadeByDist"), (q.pa(PA_BIND_ELE), "BindEle am Emitter"),
+                    (q.pa(PA_FACING), "Facing"), (q.pa(PA_BIND), "gebunden"),
+                    (s.decals.iter().any(|d| d.bind.is_some()) || s.grids.iter().any(|d| d.bind.is_some()), "BindEle in der Kopie"),
+                    (s.decals.iter().any(|d| d.has(EL_ROT_FROM_VIEW)), "Decal RotFromView"),
+                    (s.grids.iter().any(|g| g.gflags & (GR_ROT_FROM_VIEW | GR_SCREEN) != 0), "Gitter RotFromView / 211"),
+                    (!s.shaders.is_empty(), "Pixel-Shader")] {
+                    if on {
+                        *extra.entry(name).or_default() += 1;
+                    }
+                }
+            }
+            gfx += any as usize;
+        }
+    }
+    println!("KOPIEN: {} GFX, {} Emitter, {} ohne Unter-GFX", gfx, emitters, missing);
+    // Tabellen der Kopien (copies.rs): je Unter-GFX einmal, mit der längsten Lebensdauer ihrer Partikel
+    let mut need: std::collections::BTreeMap<String, f32> = Default::default();
+    for k in &packs {
+        for i in 0..k.count() {
+            let p = k.program(i).unwrap();
+            for q in p.particles.iter().filter(|q| q.pa(PA_DUMMY) && q.dummy >= 0) {
+                let c = &p.containers[q.dummy as usize];
+                if let Some(s) = find(&c.path) {
+                    let e = need.entry(c.path.to_lowercase()).or_default();
+                    *e = e.max(q.ttl * 1000.0 * c.play_speed * s.play_speed);
+                }
+            }
+        }
+    }
+    let mut reasons: std::collections::BTreeMap<&str, (usize, String)> = Default::default();
+    let (mut flat, mut texels, mut samples, mut most) = (0usize, 0usize, 0usize, (0usize, String::new()));
+    // Verlauf der Tabelle gegen die Rechnung selbst: größte Abweichung von Farbe (und Größe / Ort der Decals)
+    let mut wrong: std::collections::BTreeMap<String, (usize, f32, String)> = Default::default();
+    let mut holds = 0;
+    for (path, ms) in &need {
+        let s = find(path).unwrap();
+        for (e, d) in s.decals.iter().enumerate() {
+            let Ok(f) = crate::copies::decal_block(d, *ms) else { continue };
+            let (x, at, hold) = table_error(d, &f, *ms);
+            holds += hold as i32;
+            if x > 0.05 {
+                let tys = d.ctrls.iter().map(|c| c.ty.to_string()).collect::<Vec<_>>().join("+");
+                let w = wrong.entry(tys).or_default();
+                w.0 += 1;
+                if x > w.1 {
+                    w.1 = x;
+                    w.2 = format!("{} Decal {} bei {} ms, {} Proben", path, e, at, f.data[0][1]);
+                }
+            }
+        }
+    }
+    println!("KOPIEN falsch: {:#?}; {} mit Rauschen je Probe", wrong, holds);
+    let t0 = std::time::Instant::now();
+    for (path, ms) in &need {
+        let s = find(path).unwrap();
+        for r in s.decals.iter().map(|d| crate::copies::decal_block(d, *ms)).chain(s.grids.iter().map(|g| crate::copies::grid_block(g, 0, *ms)))
+            .chain(s.rings.iter().map(|r| crate::copies::ring_block(r, *ms))) {
+            match r {
+                Ok(f) => {
+                    flat += 1;
+                    texels += f.data.len();
+                    let n = f.data[0][1] as usize;
+                    samples += n;
+                    assert!(f.reach.is_finite() && f.data.iter().all(|t| t.iter().all(|v| v.is_finite())), "{}", path);
+                    if n > most.0 {
+                        most = (n, path.clone());
+                    }
+                }
+                Err(e) => {
+                    let x = reasons.entry(e).or_default();
+                    x.0 += 1;
+                    x.1 = path.clone();
+                }
+            }
+        }
+    }
+    println!("KOPIEN Tabellen: {} Unter-GFX, {} Elemente, {} Proben, {} KB, meiste {:?}, gerechnet in {:?}; nicht möglich: {:?}", need.len(), flat,
+        samples, texels * 16 / 1024, most, t0.elapsed(), reasons);
+    let mut v: Vec<_> = by.into_iter().collect();
+    v.sort_by_key(|e| std::cmp::Reverse(e.1.0));
+    for (k, e) in v {
+        println!("KOPIEN {:5} Emitter {:7} Kopien {:8} Flächen  {:<34} {}", e.0, e.1, e.2, k, e.3);
+    }
+    println!("KOPIEN {:?}", extra);
 }

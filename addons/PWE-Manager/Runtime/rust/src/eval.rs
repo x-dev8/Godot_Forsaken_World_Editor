@@ -157,34 +157,27 @@ pub struct Quad {
 
 const CORNER_UV: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
 
-// cam: Kamera im Raum der GFX (inverse(MODEL_MATRIX) * Kamera)
-pub fn evaluate(d: &Decal, active: f32, global_loop: f32, cam: V3, out: &mut Quad) {
-    let cam = sub(cam, d.shift); // Kamera im Raum der (versetzten) Fläche
-    let cur = element_time(d, active, global_loop);
-    out.corners = if d.kind == 102 { 8 } else { 4 };
-    out.visible = d.has(EL_ENDLESS) || (cur >= d.start && cur <= d.total);
-    if !out.visible {
-        return;
-    }
-    out.t_el = (cur - d.start).max(0.0);
-    // BindEle (bind.rs): Ort und Richtung vom Ziel, aus solange es nicht aktiv ist
-    let bound = match d.bind.as_deref() {
-        Some(t) => match crate::bind::pose(t, active as f64, global_loop as f64, false) {
-            Some(b) => Some(b),
-            None => {
-                out.visible = false;
-                return;
-            }
-        },
-        None => None,
-    };
+// Zustand eines Decals aus seinen Keypoints, unabhängig von Kamera und BindEle (evaluate; als Tabelle für die Kopien an
+// Partikeln: copies.rs)
+pub struct DecalState {
+    pub color: [f32; 4],
+    pub target: V3,          // Mittelpunkt samt Bahnen ...
+    pub offset: V3,          // ... und Bewegung (RotFromView richtet sich nach dem Mittelpunkt ohne sie)
+    pub rot: [f32; 4],       // Richtung des Keypoints
+    pub orbit_rot: Vec<(V3, f32, f32)>, // Drehungen der Fläche durch Bahnen 102: (Achse, cos, sin)
+    pub rot_z: f32,
+    pub scale: [f32; 2],     // Breite / Höhe (CtrlMethods, ohne die Scale von Keypoint 0)
+}
+
+// span = ms seit StartTime
+pub fn decal_state(d: &Decal, span: f32) -> DecalState {
     let mut color = d.kp0_color;
 
     // --- CtrlMethods (Transform-Zeit = Element-Zeit) ---
     let mut offset: V3 = [0.0; 3];
     let mut rot_z = 0.0f32;
     let mut scale_off = [0.0f32; 2];
-    let t_elem = ((cur - d.start) * 0.001).max(0.0);
+    let t_elem = (span * 0.001).max(0.0);
     let no1 = d.has(EL_NO_SCALE_1);
     let no2 = d.has(EL_NO_SCALE_2);
     let clamp_color = |c: &mut [f32; 4]| {
@@ -269,14 +262,6 @@ pub fn evaluate(d: &Decal, active: f32, global_loop: f32, cam: V3, out: &mut Qua
             _ => {}
         }
     }
-    out.color = color;
-    // Warp wie das Original (A3DDecalEx::DrawToBuffer): 3D-Decals 100 / 102 mit Alpha * 0,5, das Decal 101 auf dem Bildschirm
-    // (Stärke aus seiner Größe auf dem Bild, Ecken der Fläche in UV2)
-    out.warp_tl = d.has(EL_WARP) && d.kind == 101;
-    out.wuv = CORNER_UV;
-    if d.has(EL_WARP) && d.kind != 101 {
-        out.color[3] *= 0.5;
-    }
 
     // --- Bahnen 102 / 103: Mittelpunkt um den Drehpunkt, 102 dreht die Fläche mit ---
     let mut target = d.kp0_pos;
@@ -312,12 +297,47 @@ pub fn evaluate(d: &Decal, active: f32, global_loop: f32, cam: V3, out: &mut Qua
     // Keypoint 0 mit Bewegungen und Bahnen; Farbe, Größe und Drehung bleiben oben
     let mut q0 = d.kp0_dir;
     if !d.path.is_empty() {
-        let st = crate::kpeval::evaluate(&d.path, (cur - d.start).max(0.0) as f64);
+        let st = crate::kpeval::evaluate(&d.path, span.max(0.0) as f64);
         target = st.pos.map(|v| v as f32);
         offset = [0.0; 3];
         orbit_rot.clear();
         q0 = st.dir.map(|v| v as f32);
     }
+    DecalState { color, target, offset, rot: q0, orbit_rot, rot_z, scale: [(1.0 + scale_off[0]).max(0.0), (1.0 + scale_off[1]).max(0.0)] }
+}
+
+// cam: Kamera im Raum der GFX (inverse(MODEL_MATRIX) * Kamera)
+pub fn evaluate(d: &Decal, active: f32, global_loop: f32, cam: V3, out: &mut Quad) {
+    let cam = sub(cam, d.shift); // Kamera im Raum der (versetzten) Fläche
+    let cur = element_time(d, active, global_loop);
+    out.corners = if d.kind == 102 { 8 } else { 4 };
+    out.visible = d.has(EL_ENDLESS) || (cur >= d.start && cur <= d.total);
+    if !out.visible {
+        return;
+    }
+    out.t_el = (cur - d.start).max(0.0);
+    // BindEle (bind.rs): Ort und Richtung vom Ziel, aus solange es nicht aktiv ist
+    let bound = match d.bind.as_deref() {
+        Some(t) => match crate::bind::pose(t, active as f64, global_loop as f64, false) {
+            Some(b) => Some(b),
+            None => {
+                out.visible = false;
+                return;
+            }
+        },
+        None => None,
+    };
+    let DecalState { color, mut target, mut offset, rot: mut q0, mut orbit_rot, rot_z, scale: [sx, sy] } = decal_state(d, cur - d.start);
+    let rot_from_view = d.has(EL_ROT_FROM_VIEW);
+    out.color = color;
+    // Warp wie das Original (A3DDecalEx::DrawToBuffer): 3D-Decals 100 / 102 mit Alpha * 0,5, das Decal 101 auf dem Bildschirm
+    // (Stärke aus seiner Größe auf dem Bild, Ecken der Fläche in UV2)
+    out.warp_tl = d.has(EL_WARP) && d.kind == 101;
+    out.wuv = CORNER_UV;
+    if d.has(EL_WARP) && d.kind != 101 {
+        out.color[3] *= 0.5;
+    }
+
     // BindEle: Ort und Richtung des Ziels ersetzen die eigenen samt Bewegung und Bahnen (GetCurKeyPoint)
     if let Some(b) = bound {
         target = b.pos;
@@ -363,8 +383,6 @@ pub fn evaluate(d: &Decal, active: f32, global_loop: f32, cam: V3, out: &mut Qua
     };
 
     let scale = d.kp0_scale;
-    let sx = (1.0 + scale_off[0]).max(0.0);
-    let sy = (1.0 + scale_off[1]).max(0.0);
     let (rs, rc) = rot_z.sin_cos();
     let rotate = !surface && rot_z.abs() > 0.0001;
     // MatchSurface (gfx_universal_decal.gd SURFACE): Breite nach rechts, Höhe nach vorn auf dem Boden, um Rad_2D (CtrlType 101)

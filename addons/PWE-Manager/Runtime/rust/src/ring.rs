@@ -61,6 +61,14 @@ pub fn max_quads(r: &Ring) -> usize {
     (if shell(r) { shell_rings(r) * PARABOLOID_SEGS } else { segments(r) }) as usize
 }
 
+// Form eines Kegels ohne Scale: Radius unten / oben, Höhe unten / oben
+pub fn form(r: &Ring) -> (f32, f32, f32, f32) {
+    let half_h = 0.5 * r.height;
+    let d_radius = half_h * tan_limited(r.pitch.tan(), r.radius / half_h);
+    let (y_top, y_bot) = if r.rflags & RI_ORG_CENTER != 0 { (half_h, -half_h) } else { (r.height, 0.0) };
+    (r.radius + d_radius, r.radius - d_radius, y_bot, y_top)
+}
+
 pub fn ring_state(r: &Ring, active: f32, global_loop: f32) -> Option<RingState> {
     if r.keypoints.is_empty() {
         return None;
@@ -77,9 +85,7 @@ pub fn ring_state(r: &Ring, active: f32, global_loop: f32) -> Option<RingState> 
     }
 
     // Form
-    let half_h = 0.5 * r.height;
-    let d_radius = half_h * tan_limited(r.pitch.tan(), r.radius / half_h);
-    let (y_top, y_bot) = if r.rflags & RI_ORG_CENTER != 0 { (half_h, -half_h) } else { (r.height, 0.0) };
+    let (r_bot, r_top, y_bot, y_top) = form(r);
     let k_scale = st.scale as f32;
     let rs = if r.rflags & RI_NO_RAD_SCALE != 0 { 1.0 } else { k_scale };
     let hs = if r.rflags & RI_NO_HEI_SCALE != 0 { 1.0 } else { k_scale };
@@ -110,8 +116,8 @@ pub fn ring_state(r: &Ring, active: f32, global_loop: f32) -> Option<RingState> 
         rot,
         pos: st.pos,
         scale: k_scale,
-        r_bot: (r.radius + d_radius) * rs,
-        r_top: (r.radius - d_radius) * rs,
+        r_bot: r_bot * rs,
+        r_top: r_top * rs,
         y_bot: y_bot * hs,
         y_top: y_top * hs,
         uv,
