@@ -138,7 +138,10 @@ an editor plugin that reads the original game data, plus a playable client/serve
   - The effect packs (90 MB) are read piece by piece when an effect is first used instead of staying in memory as a whole.
   - Memory that is only needed while loading is given back to the system before the loading screen closes.
   - Ambient sounds are no longer held twice.
-- Rings and domes of effects are now calculated by the graphics card, like particles, grids and trails.
+- Rings, domes and lightning effects (blade arcs, bolts) are now calculated by the graphics card, like particles, grids
+  and trails. Lightning was the most expensive kind of effect left on the processor: the jagged path was computed anew in
+  every frame although it only changes about ten times per second. The most expensive effect now takes 0.04 instead of
+  1.1 ms per frame.
 - Needs a new **EXPORT** (the effect packs have a new version).
 
 **Settings**
