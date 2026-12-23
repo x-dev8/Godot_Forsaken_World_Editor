@@ -65,6 +65,8 @@ extends SceneTree
 # Instanzen des Managers, enden mit der GFX und beginnen beim nächsten Abspielen neu; Blitz-Endpunkte an Haken; das Modell lädt auch
 # ohne Spieldaten (umgewandelte Szene). Werte aus anderen Dateien im Paketbau (RefPoint 122, PhysParams 220). Fehlt eine Textur in
 # den Spieldaten, läuft die GFX trotzdem nativ (weiß mal Farbe wie im Original); lädt eine vorhandene nicht, bleibt sie Knoten-GFX.
+# Blitze an Knochen (GfxParam einer CoGfx, 18 Modelle): am Drachen 黑龙王boss als GPU-Figur (ihr Skelett steht still) liegen beide
+# Enden jedes Blitzes auf ihren Haken der laufenden Aktion wie bei Godots AnimationPlayer, als Platzhalter und als Knoten-GFX.
 # Aufrufe über ClassDB: fehlt die Erweiterung, meldet der Test das, statt am Klassennamen zu scheitern.
 # Ende: "NATIV-TEST OK" (Exit 0) oder "NATIV-TEST FEHLER" (Exit 1).
 # ====================================================
@@ -187,6 +189,7 @@ func _run() -> void:
 		_check_warp_original()
 		await _check_s3k()
 		_check_no_texture()
+		_check_bone_lightning()
 		await _check_cast()
 		_drop_not_native()
 	Sources.release()
@@ -2221,7 +2224,7 @@ func _check_slots(m: Node3D, path: String) -> void:
 	var swapped = FwGfx.nativize_tree(top, native)
 	var slot = group.get_node_or_null("Lampe")
 	var is_slot = slot != null and slot.get_script() == Slot
-	_check("Platzhalter: %d getauscht (nicht nativ und mit GfxParam bleiben), Name / Lage / Tageszeit / Tempo / Alpha übernommen %s, Knoten %d -> %d" % [
+	_check("Platzhalter: %d getauscht (nicht nativ und mit leerem GfxParam bleiben), Name / Lage / Tageszeit / Tempo / Alpha übernommen %s, Knoten %d -> %d" % [
 		swapped, is_slot and slot.transform.is_equal_approx(xf) and int(slot.get_meta("valid_time", -1)) == 1 and is_equal_approx(slot.speed, 0.5)
 		and is_equal_approx(slot.alpha, 0.8), nodes0, top.find_children("*", "", true, false).size()], swapped == 1 and is_slot
 		and slot.transform.is_equal_approx(xf) and int(slot.get_meta("valid_time", -1)) == 1 and is_equal_approx(slot.speed, 0.5)
@@ -2269,6 +2272,101 @@ func _check_slots(m: Node3D, path: String) -> void:
 	_check("Szene: mit nativer GFX neu gepackt %s (Platzhalter darin %s), ohne dieselbe Szene %s" % [neu != packed, in_scene,
 		FwGfx.nativize_scene(plain, native) == plain], neu != packed and in_scene and FwGfx.nativize_scene(plain, native) == plain)
 	top.free()
+
+const DRAGON_ECM = "models\\npcs\\怪物\\boss\\黑龙王boss\\黑龙王boss.ecm" # 10 CoGfx mit je einem Blitz zwischen zwei Haken
+
+# Merkt sich statt des Effekt-Managers die Blitz-Endpunkte der Platzhalter
+class EndsMock extends Node3D:
+	var ends = [] # je Griff {0 / 1: Ort in der Welt}
+	func is_prepared(_p: String) -> bool:
+		return true
+	func play_on_node(_p: String, _n: Node3D, _x: Transform3D) -> int:
+		ends.append({})
+		return ends.size() - 1
+	func set_speed(_h: int, _v: float) -> void:
+		pass
+	func set_alpha(_h: int, _v: float) -> void:
+		pass
+	func stop(_h: int) -> void:
+		pass
+	func set_lightning_end(h: int, _name: int, which: int, pos: Vector3) -> void:
+		ends[h][which] = pos
+
+# Blitze an Knochen: Endpunkte an der GPU-Figur gegen die Haken einer zweiten Figur, die Godots AnimationPlayer stellt
+func _check_bone_lightning() -> void:
+	var Slot = load("res://addons/PWE-Manager/Runtime/fw_gfx_slot.gd")
+	var Gpu = load("res://addons/PWE-Manager/ECM/angelica_gpu_anim.gd")
+	var imp = load("res://addons/PWE-Manager/ECM/ecm_importer.gd").new(Sources.data_root())
+	imp.runtime = true
+	var src: String = imp.converted_ecm(imp.find_game_file(DRAGON_ECM))
+	if src == "":
+		print("NATIV-TEST: Hinweis  Blitze an Knochen übersprungen: %s ist nicht umgewandelt" % DRAGON_ECM)
+		return
+	var packed: PackedScene = load(src)
+	var m = FwGfx.new_manager() # alle Pakete wie im Client
+	root.add_child(m)
+	m.set_process(false)
+	if not m.has("怪物/怪物身上效果/黑龙王BOOS闪电连接.gfx"):
+		print("NATIV-TEST: Hinweis  Blitze an Knochen übersprungen: GFX-Pakete fehlen (Leiste EXPORT)")
+		m.free()
+		return
+	var neu = FwGfx.nativize_scene(packed, func(p): return FwGfx.prepare(m, p, 0, Callable(imp, "source_texture"), Callable(),
+		Callable(imp, "source_model")))
+	var mock = EndsMock.new()
+	root.add_child(mock)
+	Slot.manager = mock
+	var figs = [] # Platzhalter, Knoten-GFX, Vergleich
+	for sc in [neu, packed, packed]:
+		var n: Node3D = sc.instantiate()
+		n.transform = Transform3D(Basis.from_euler(Vector3(0.0, 0.7, 0.0)), Vector3(3.0, 1.0, -2.0))
+		root.add_child(n)
+		figs.append(n)
+	Slot.manager = null
+	var slots = figs[0].find_children("*", "Node3D", true, false).filter(func(n): return n.get_script() == Slot and not n.links.is_empty())
+	var params = figs[1].find_children("CoGfx_Param", "", true, false)
+	var left = figs[0].find_children("CoGfx_Param", "", true, false).size()
+	var was = Gpu.Uhr.manual
+	Gpu.Uhr.manual = true
+	var ok = true
+	for i in 2:
+		var f = Gpu.adopt(figs[i], [neu, packed][i], [])
+		ok = ok and f != null and f.play("站立")
+	var t0: float = Gpu.Uhr.now
+	var sk: Skeleton3D = figs[2].get_node("Skeleton3D")
+	var ap: AnimationPlayer = figs[2].get_node("AnimationPlayer")
+	var rest = {}
+	for b in sk.get_bone_count():
+		rest[b] = sk.get_bone_global_rest(b).origin
+	ap.play("站立")
+	var worst = [0.0, 0.0]
+	var moved = 0.0
+	var count = [0, 0]
+	for t in [0.31, 0.9, 1.7]:
+		Gpu.set_now(t0 + t)
+		ap.seek(t, true)
+		var hook = func(bone: String) -> Vector3: return sk.global_transform * sk.get_bone_global_pose(sk.find_bone(bone)).origin
+		for s in slots:
+			s._process(0.0)
+			for l in s.links:
+				worst[0] = maxf(worst[0], hook.call(l[2]).distance_to(mock.ends[s.handle].get(l[1], Vector3.INF)))
+				moved = maxf(moved, sk.get_bone_global_pose(sk.find_bone(l[2])).origin.distance_to(rest[sk.find_bone(l[2])]))
+				count[0] += 1
+		for p in params:
+			p.update_links()
+			for l in p.links:
+				var mesh = p.get_node(l["mesh"])
+				var at: Vector3 = mesh.global_transform * (mesh.material_override.get_shader_parameter(l["uniform"]) as Vector3)
+				worst[1] = maxf(worst[1], hook.call(l["bone"]).distance_to(at))
+				count[1] += 1
+	Gpu.Uhr.manual = was
+	_check("Blitze an Knochen: %d Platzhalter mit Endpunkten am Drachen (Knoten-GFX übrig %d), je %s Enden zu 3 Zeiten höchstens %.4f m neben ihrem Haken, als Knoten-GFX %.4f m (Haken bis %.1f m neben der Ruhelage)" % [
+		slots.size(), left, str(count), worst[0], worst[1], moved], ok and slots.size() == 10 and left == 0 and count == [60, 60]
+		and worst[0] < 0.02 and worst[1] < 0.02 and moved > 3.0)
+	for n in figs:
+		n.free()
+	mock.free()
+	m.release()
+	m.free()
 
 # Zeilen eines Modells in der Reihenfolge der Datei
 static func model_lines(m: Dictionary) -> PackedStringArray:
