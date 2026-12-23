@@ -4,8 +4,12 @@ extends Control
 # ====================================================
 # Vorschau des GFX-Players (Docs/GFX-Player-Skizze.txt, K2): eine GFX in einer eigenen 3D-Welt, gespielt vom selben
 # Effekt-Manager wie im Client (Runtime/fw_gfx.gd). Das Bild steht seitenrichtig wie im Spiel (dort mirror_view.gd).
-#   open(GfxPath) -> "" / Fehler   spielt ab 0; je GFX ein neuer Manager: die geänderte Fassung aus GFX_Edit geht vor die
-#                                  Pakete der Leiste EXPORT, die alte gibt ihren Speicher frei
+#   open(GfxPath) -> "" / Fehler   spielt ab 0; je GFX ein neuer Manager: die geänderte Fassung (noch nicht gespeichert oder aus
+#                                  GFX_Edit, Runtime/fw_gfx_editor.gd) geht vor die Pakete der Leiste EXPORT, die alte gibt ihren
+#                                  Speicher frei
+#   update() -> "" / Fehler        neueste Fassung an derselben Stelle weiter (K3, nach jeder Änderung); lässt sie sich nicht
+#                                  spielen, bleibt das alte Bild
+#   show_oem(an, Text)             stattdessen das Original zeigen (Vergleich)
 #   play / pause / stop / step(Richtung, ms) / seek(ms)   Zeiten in echten ms seit dem Start (PlaySpeed der Datei eingerechnet)
 #   position() / length_ms()       Stelle im Durchlauf und seine Länge; eine endlose GFX läuft weiter (time_ms), eine endliche
 #                                  beginnt mit Schleife von vorn, sonst hält sie am Ende
@@ -25,6 +29,7 @@ const FwGfx = preload("../Runtime/fw_gfx.gd")
 const Slot = preload("../Runtime/fw_gfx_slot.gd")
 const Sources = preload("../GFX/gfx_sources.gd")
 const Parser = preload("../GFX/gfx_parser.gd")
+const SceneFx = preload("../Runtime/fw_gfx_editor.gd")
 const PACKER = "res://addons/PWE-Manager/Export/client_gfx.gd"
 const RUNTIME = "FwGfxRuntime"
 const KIND_SOUND = 9 # elmap.rs SOUND
@@ -33,6 +38,7 @@ const FALLBACK_REACH = 1.5 # m, wenn die GFX keine Fläche hat, an der man sie m
 const MAX_DELTA = 0.1 # s: nach einer Ruhe des Editors kommt das erste Bild mit langer Zeit
 const MIN_LENGTH_MS = 100.0
 const PROBES = 10 # Stellen, an denen open() die Größe misst
+const KEEP_UPDATES = 300 # nach so vielen Änderungen auch
 const KEEP_OPENS = 40 # nach so vielen GFX Texturen und Materialien der alten vergessen
 const BACKGROUNDS = [Color(0.05, 0.05, 0.07), Color(0.3, 0.32, 0.35), Color(0.75, 0.77, 0.8)] # Dunkel, Mittel, Hell
 enum { FLOOR_GRID, FLOOR_PLANE, FLOOR_NONE }
@@ -71,6 +77,8 @@ var _memory = 0.0 # GFX-ms, die show_at vor einer Stelle nachrechnet
 var _hidden = {} # GfxPath (klein, mit /) -> {Nummer des Elements: true}
 var _maps = {} # GfxPath -> Teile je Element (element_map)
 var _lost = false # der Manager war aus dem Baum
+var _oem = "" # Original, das gerade statt der neuesten Fassung zu sehen ist
+var _updates = 0
 var _dirty = false # neu zeichnen, obwohl angehalten
 
 var _view: SubViewport
@@ -182,9 +190,7 @@ func open(gfx_path: String) -> String:
 	if not _load(gfx_path):
 		close()
 		return "%s lässt sich nicht abspielen (Hinweise in der Ausgabe)" % gfx_path.get_file()
-	notes = _source.left_out.duplicate()
-	for w in _source.warnings:
-		notes.append(str(w))
+	_take_notes()
 	if not sound:
 		_mute_all()
 	_begin()
@@ -193,11 +199,64 @@ func open(gfx_path: String) -> String:
 	show_at(0.0)
 	return ""
 
+func _take_notes() -> void:
+	notes = _source.left_out.duplicate()
+	for w in _source.warnings:
+		notes.append(str(w))
+
+# Neueste Fassung zeigen, an derselben Stelle und mit derselben Kamera
+func update() -> String:
+	if path == "" or not is_inside_tree():
+		return ""
+	_updates += 1
+	if _updates % KEEP_UPDATES == 0:
+		FwGfx.release()
+	_src().warnings.clear()
+	_source.left_out.clear()
+	var old = [_fx, _handle, _speed, _endless, _length, _memory]
+	var at = position()
+	_handle = -1
+	if not _load(path):
+		_drop()
+		_fx = old[0]
+		_handle = old[1]
+		_speed = old[2]
+		_endless = old[3]
+		_length = old[4]
+		_memory = old[5]
+		if _fx != null:
+			Slot.use_in(_fx, _prepare)
+		var why = SceneFx.problem_of(path)
+		return "So nicht spielbar%s. Die Vorschau zeigt noch die Fassung davor" % (": " + why if why != "" else "")
+	_take_notes()
+	if old[0] != null:
+		_view.remove_child(old[0])
+		old[0].free()
+	_maps.clear()
+	for p in _hidden:
+		_apply_hidden(p)
+	_mute_all()
+	_begin()
+	show_at(minf(at, _last_ms()) if _length != old[4] or not _endless else _t)
+	if playing:
+		_pause_sounds(false)
+	return ""
+
+func show_oem(on: bool, text: String = "") -> String:
+	_oem = text if on else ""
+	return update()
+
 # Neuer Manager mit den Paketen, die GFX darin vorbereitet
 func _load(gfx_path: String) -> bool:
 	_fx = ClassDB.instantiate(FwGfx.MANAGER)
 	_fx.name = "Effekte"
-	_add_edited(gfx_path)
+	if _oem != "":
+		var pack = _oem_pack()
+		if pack != null:
+			_fx.add_pack(pack)
+	SceneFx.add_edited(_fx, gfx_path, _source)
+	if _oem == "" and SceneFx.is_edited(gfx_path) and SceneFx.edited_pack(gfx_path, _source) == null:
+		return false # sonst spielte still die alte Fassung aus den Paketen
 	for g in FwGfx.GROUPS:
 		var pack = FwGfx.open_group(g)
 		if pack != null:
@@ -219,6 +278,7 @@ func _load(gfx_path: String) -> bool:
 
 func close() -> void:
 	path = ""
+	_oem = ""
 	notes = PackedStringArray()
 	_hidden.clear()
 	_maps.clear()
@@ -230,7 +290,8 @@ func close() -> void:
 func _drop() -> void:
 	_handle = -1
 	if _fx != null:
-		_view.remove_child(_fx)
+		if _fx.get_parent() != null: # nicht nach einem gescheiterten _load
+			_view.remove_child(_fx)
 		_fx.free()
 		_fx = null
 
@@ -263,6 +324,10 @@ func _src() -> Source:
 		_source.runtime = true
 	return _source
 
+# Importer mit den Spieldaten (Dateilisten, Suche)
+func source() -> Source:
+	return _src()
+
 # Datei einer GFX (geänderte Fassung vor dem Original), "" = fehlt
 func file_of(gfx_path: String) -> String:
 	return _src().gfx_source(gfx_path)
@@ -277,37 +342,27 @@ func sound_stream(sound_path: String) -> AudioStream:
 func new_slot(gfx_path: String) -> Node3D:
 	return _src().gfx_slot(gfx_path)
 
-# Was der Übersetzer zu dieser Datei sagt (leere Texturen, unbekannte Werte ...)
-func compile_notes(file: String) -> PackedStringArray:
-	if file == "" or not FwGfx.available():
+# Was der Übersetzer zur neuesten Fassung sagt (leere Texturen, unbekannte Werte ...)
+func compile_notes(gfx_path: String) -> PackedStringArray:
+	var text = _text_of(gfx_path)
+	if text == "" or not FwGfx.available():
 		return PackedStringArray()
-	var r = FwGfx.compile_text(_text_of(file))
+	var r = FwGfx.compile_text(text)
 	var out: PackedStringArray = r["problems"]
 	out.append_array(r["notes"])
 	return out
 
 # RefModel 122 und Physik 220: ihre Werte stehen in anderen Dateien, ohne sie fehlten ihre Teile
-func _text_of(file: String) -> String:
-	return load(PACKER).new().with_data("\n".join(Parser._decoder().read_lines(file)), file, _src())
+func _text_of(gfx_path: String) -> String:
+	var text = _oem.replace("\r\n", "\n") if _oem != "" and _key(gfx_path) == _key(path) else SceneFx.newest_text(gfx_path, _src())
+	return load(PACKER).new().with_data(text, file_of(gfx_path), _src()) if text != "" else ""
+
+func _oem_pack() -> RefCounted:
+	var builder: RefCounted = ClassDB.instantiate("FwGfxPackBuilder")
+	return FwGfx.open_pack(builder.finish()) if builder.add(path, _text_of(path)).is_empty() else null
 
 func _prepare(p: String) -> bool:
 	return FwGfx.prepare(_fx, p, 0, Callable(_source, "source_texture"), Callable(_source, "source_sound"), Callable(_source, "source_model"))
-
-# Geänderte Fassungen (GFX_Edit) der GFX und ihrer Unter-GFX als eigene Pakete vor die der Leiste EXPORT
-func _add_edited(gfx_path: String) -> void:
-	var todo = [gfx_path]
-	var seen = {}
-	while not todo.is_empty():
-		var p: String = todo.pop_back()
-		var src = _source.gfx_source(p) if not seen.has(_key(p)) else ""
-		seen[_key(p)] = true
-		if src == "":
-			continue
-		if Source.is_edited(src):
-			var data: PackedByteArray = load(PACKER).new().pack_one(p, _source)
-			if not data.is_empty():
-				_fx.add_pack(FwGfx.open_pack(data))
-		todo.append_array(Parser.read_model(src).get("refs", {}).get("gfx", []))
 
 static func _key(p: String) -> String:
 	return p.strip_edges().replace("\\", "/").to_lower()
@@ -517,9 +572,9 @@ func parts_of(gfx_path: String) -> Array:
 	var key = _key(gfx_path)
 	if not _maps.has(key):
 		_maps[key] = []
-		var src = file_of(gfx_path)
-		if src != "" and FwGfx.available():
-			_maps[key] = ClassDB.class_call_static(RUNTIME, "element_map", ClassDB.class_call_static(RUNTIME, "read_gfx", _text_of(src)))
+		var text = _text_of(gfx_path)
+		if text != "" and FwGfx.available():
+			_maps[key] = ClassDB.class_call_static(RUNTIME, "element_map", ClassDB.class_call_static(RUNTIME, "read_gfx", text))
 	return _maps[key]
 
 # plain: nur die ausgeblendeten Elemente, ohne die stummen Klänge der Vorschau

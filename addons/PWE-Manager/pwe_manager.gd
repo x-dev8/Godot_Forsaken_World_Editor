@@ -68,6 +68,30 @@ func _enter_tree():
 	_export_panel = ExportPanel.new()
 	add_dock(_export_panel)
 
+# Beim Beenden fragt der Editor nach GFX mit nicht gespeicherten Änderungen (GFX-Player, K3). _save_external_data kommt auch bei
+# jedem Speichern einer Szene: nur nach dieser Frage schreibt es die GFX mit
+const ASKED_MS = 60000
+var _asked = -ASKED_MS
+
+func _get_unsaved_status(for_scene: String) -> String:
+	if for_scene != "" or _player_dock == null:
+		return ""
+	var docs = _player_dock.unsaved_docs()
+	_asked = Time.get_ticks_msec() if not docs.is_empty() else -ASKED_MS
+	if docs.is_empty():
+		return ""
+	var ask = "GFX-Player: %s vor dem Beenden speichern?" % ", ".join(docs.map(func(d): return d.path.get_file()))
+	var other = docs.filter(func(d): return d.changed_outside())
+	if not other.is_empty():
+		ask += "\n\nAchtung, inzwischen an anderer Stelle geändert und dabei überschrieben: %s" % ", ".join(other.map(func(d): return d.file))
+	return ask
+
+func _save_external_data() -> void:
+	if _player_dock != null and Time.get_ticks_msec() - _asked < ASKED_MS:
+		_asked = -ASKED_MS
+		for err in _player_dock.save_all():
+			push_error("[GFX-Player] " + err)
+
 func _exit_tree():
 	remove_tool_menu_item("GFX Ausführen")
 	if _ecm_panel != null:

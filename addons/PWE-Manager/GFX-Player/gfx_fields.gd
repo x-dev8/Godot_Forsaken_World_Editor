@@ -8,6 +8,8 @@ extends RefCounted
 # Schlüssel erscheint mit seinem Original-Namen unter "Weitere Werte".
 #   field(Schlüssel, Element-Art)  -> {"name", "group", "type", "hint"} ("type" siehe show())
 #   show(type, Text)               -> {"text": Anzeige, "color": Color oder null}
+#   locked(Schlüssel, Element-Art) -> warum sich der Wert nicht ändern lässt, "" = änderbar (K3)
+#   to_raw(Zahl, alter Text)       -> Text in der Schreibweise der Datei ("5" bleibt ganz, "5.000000" bekommt sechs Stellen)
 # ====================================================
 
 const ELEMENTS = {
@@ -256,7 +258,7 @@ const BY_ID = {
 }
 const HEADER = {
 	"MOXTVersion": ["Version", "int", "Dateiversion"],
-	"DedaultScale": ["Grundgröße", "x", ""],
+	"DedaultScale": ["Grundgröße", "x", "Platzhalter in einer Szene behalten die Größe, mit der sie eingefügt wurden"],
 	"PlaySpeed": ["Tempo", "x", ""],
 	"DefaultAlpha": ["Grund-Alpha", "f", "Deckkraft der ganzen GFX"],
 	"FaceToViewer": ["Zur Kamera drehen", "bool", ""],
@@ -334,6 +336,26 @@ const PS = {
 	"PSInterval": ["Erreicht nach", "ms", ""],
 }
 
+
+const LOCK_COUNTER = "Zähler, stimmt von selbst"
+const LOCKED = {"GFXELEMENTID": "Art des Elements: dafür ein neues anlegen", "CtrlType": "Art: dafür einen neuen CtrlType anlegen",
+	"MOXTVersion": "Version der Datei", "IsAngelica3": "Version der Datei", "Count": "Anzahl der Stufen: Knöpfe + und - an der Zeile", "PathNum": LOCK_COUNTER,
+	"wNumber": "Aufbau des Gitters", "hNumber": "Aufbau des Gitters", "keyNumber": "Aufbau des Gitters", "GridAnimationLines": "Aufbau des Gitters",
+	"PSFileVersion": "Version des PixelShaders", "SoundVer": "Aufbau der Klang-Zeilen"}
+# Werte dieser Arten sind eine Auswahl
+const CHOICES = {"blend": BLEND, "layer": LAYERS, "light": LIGHTS, "interp": INTERP}
+
+static func locked(key: String, _id: int = 0) -> String:
+	return LOCK_COUNTER if key in COUNTERS else LOCKED.get(key, "")
+
+static func to_raw(f: float, old: String) -> String:
+	var o = old.strip_edges()
+	return str(roundi(f)) if o != "" and o.is_valid_int() else "%.6f" % f
+
+# Farbe -> vorzeichenbehaftete Zahl 0xAARRGGBB (argb) bzw. Hex-Text (dwColor)
+static func color_raw(c: Color, type: String) -> String:
+	var n = (c.a8 << 24) | (c.r8 << 16) | (c.g8 << 8) | c.b8
+	return "%x" % n if type == "hex" else str(n - 0x100000000 if n >= 0x80000000 else n)
 
 static func element_name(id: int) -> String:
 	return ELEMENTS.get(id, "unbekannt")
