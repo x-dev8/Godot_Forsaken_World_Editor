@@ -39,7 +39,7 @@ var _atlas: Texture2D = null
 var _cell = Vector2i(40, 40)
 var _cols = 1
 var _icons = {} # ID -> AtlasTexture oder null
-var _icons_read = false
+var _image: Image = null # Symbolbild bis zum ersten Effekt
 
 
 func _init(p_files, p_language: String = "Deu") -> void:
@@ -66,6 +66,7 @@ func open() -> String:
 	else:
 		errors.append("configs/buff_str.txt fehlt")
 	_read_gfx()
+	_read_icons() # hier im Lade-Thread: beim ersten Effekt im Spiel (z.B. ein Trank) kostete es 9 ms
 	return ""
 
 func type(id: int) -> int:
@@ -86,9 +87,9 @@ static func bbcode(s: String) -> String:
 func icon(id: int) -> Texture2D:
 	if _icons.has(id):
 		return _icons[id]
-	if not _icons_read:
-		_icons_read = true
-		_read_icons()
+	if _image != null: # die Textur erst hier, auf dem Hauptthread
+		_atlas = ImageTexture.create_from_image(_image)
+		_image = null
 	var tex: AtlasTexture = null
 	var i = int(_icon_index.get(str(_icon_files.get(id, "")), -1))
 	if i >= 0 and _atlas != null:
@@ -185,7 +186,7 @@ func _read_icons() -> void:
 	var img = files.load_image(txt.get_basename() + ".dds")
 	if img == null:
 		return
-	_atlas = ImageTexture.create_from_image(img)
+	_image = img
 	_cell = Vector2i(lines[0].to_int(), lines[1].to_int())
 	_cols = maxi(1, lines[3].to_int())
 	for i in range(4, lines.size()):

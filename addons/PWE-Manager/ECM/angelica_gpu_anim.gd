@@ -7,9 +7,11 @@ extends RefCounted
 # eine Bank je Modell-Typ (Szene) die Aktionen einmal in eine Textur, der Vertex-Shader (angelica_gpu_anim.gdshaderinc)
 # häutet selbst; je Figur und Bild rechnet der Prozessor nichts mehr, nur beim Wechsel der Aktion drei Instanz-Werte.
 #   Bank      je Modell-Typ: Aktionen über Godots eigenen AnimationPlayer und ein Skelett dieses Typs gebacken (seek,
-#             get_bone_global_pose) - genau die Lagen, die Godot zeigen würde. Die Aktionen der NPCs (NPC_ACTIONS) backt ein
-#             Arbeits-Thread vor, sobald der Typ erscheint (an einem eigenen Gerüst aus Skelett und AnimationPlayer); die
-#             Uhr übernimmt Fertiges je Bild im Budget. Was vorher gebraucht wird, backt der Hauptthread sofort (ensure).
+#             get_bone_global_pose) - genau die Lagen, die Godot zeigen würde. Das macht ein Arbeits-Thread an einem eigenen
+#             Gerüst (Skelett und AnimationPlayer): die Aktionen der NPCs (NPC_ACTIONS) gleich, sobald der Typ erscheint, jede
+#             andere, wenn sie gebraucht wird; die Uhr übernimmt Fertiges je Bild im Budget. Eine Figur, deren Aktion noch
+#             fehlt, bleibt so lange in der vorigen (eine neue unsichtbar) und steigt dann mit der richtigen Zeit ein - der
+#             Hauptthread backt nichts mehr (Ruckler beim Laufen, H5; Bank.background aus: sofort, für Tests).
 #             Je Bild eine Zeile, je Bind jedes Netzes 3 Texel (Matrix-Zeilen von Knochen-Lage * Bind-Pose), RGBA-Half
 #             bzw. RGBA-Float bei großen Verschiebungen; Bilder im Takt der Spur (Animation.step), dazwischen linear.
 #             Dazu je Bild die Lagen der Haken-Knochen (keine Spur, z.B. HH_..., und Knochen mit BoneAttachment3D) für
@@ -36,7 +38,7 @@ const FALLBACK_FPS = 30.0
 const META = &"gpu_figur" # am Modell: seine Figure
 const END_EPS = 0.0001 # s: letztes Bild einer Aktion knapp vor ihrem Ende abgetastet
 # Aktionen der NPCs und Monster (world_npc.gd, configs\actions_npc.txt): im Hintergrund vorgebacken, sobald ein Modell-Typ
-# erscheint - sonst müsste der Hauptthread sie beim ersten Abspielen backen (Ruckler, wenn viele Figuren zugleich anfangen)
+# erscheint - sonst müsste die Figur beim ersten Abspielen erst darauf warten
 const NPC_ACTIONS = ["站立", "动作", "行走", "奔跑", "休闲", "休闲1", "战斗站立", "普通攻击1", "普通攻击2", "攻击1", "攻击",
 	"受伤1", "受伤2", "受伤3", "死亡"]
 const DRAIN_BUDGET_US = 1500 # je Bild höchstens so lange fertig Gebackenes übernehmen
@@ -82,7 +84,8 @@ class Uhr:
 	static var baking: Array = [] # Banken mit offenem Vorbacken (drain je Bild im Budget)
 	static var drain_us = 0 # Hauptthread-Zeit für das Übernehmen (Messung)
 	# EIN Arbeits-Thread für alle Banken: Transform3D-Werte legt Godot in einem gemeinsamen, gesperrten Speicher an - mehrere
-	# Threads mit GDScript-Lagen-Rechnung waren je 30- bis 100-mal langsamer als einer. Aufträge [Rang, Nummer, Bank, Aktion]
+	# Threads mit GDScript-Lagen-Rechnung waren je 30- bis 100-mal langsamer als einer. Aufträge [Rang, Nummer, Bank, Aktion,
+	# Animation]
 	# nach Rang (JOB_RANK: zuerst das Stehen aller Typen) und Reihenfolge; wartet eine Figur auf eine Aktion, kommt sie vor.
 	static var jobs: Array = []
 	static var mutex = Mutex.new()
@@ -91,10 +94,10 @@ class Uhr:
 	static var task = -1
 	static var seq = 0
 
-	static func add_job(rank: int, bank, act: String) -> void:
+	static func add_job(rank: int, bank, act: String, anim: Animation) -> void:
 		mutex.lock()
 		seq += 1
-		jobs.append([rank, seq, bank, act])
+		jobs.append([rank, seq, bank, act, anim])
 		mutex.unlock()
 		kick()
 
@@ -132,7 +135,7 @@ class Uhr:
 			var j = jobs[best]
 			jobs.remove_at(best)
 			mutex.unlock()
-			j[2].work(j[3])
+			j[2].work(j[3], j[4])
 
 	# fertig Gebackenes übernehmen, je Bild höchstens DRAIN_BUDGET_US
 	static func drain_some() -> void:
@@ -240,6 +243,16 @@ static func _skinned(sk: Skeleton3D) -> Array:
 static func variant(sh: Shader) -> Shader:
 	return Bank.variant(sh)
 
+# Varianten aller Modell-Shader des Plugins vorab (Ladebildschirm): die erste Figur mit einem Shader, den noch keine hatte,
+# kostete sonst im Spiel bis 7 ms -> Anzahl
+static func warm_variants() -> int:
+	var dir = "res://addons/PWE-Manager/ECM"
+	var n = 0
+	for f in ResourceLoader.list_directory(dir):
+		if f.get_extension() == "gdshader" and Bank.variant(load(dir.path_join(f))) != null:
+			n += 1
+	return n
+
 # GPU-Figur eines Modells (Meta, adopt) oder null
 static func figure_of(model: Node) -> Figure:
 	# has_meta zuerst: get_meta mit Standard null meldet bei fehlendem Meta einen Fehler
@@ -268,15 +281,16 @@ static func follow(model: Node, bone: int) -> void:
 	if f != null:
 		f.follow(bone)
 
-# -> {figures: GPU-Figuren, banks: Modell-Typen, rows: gebackene Zeilen, vram: Bytes, bake_ms / sync / first: im Hauptthread
-# gebacken (ms / ganze Aktionen / nur erste Bilder), worker_ms: im Hintergrund, baking: Banken mit laufendem Vorbacken}
+# -> {figures: GPU-Figuren, banks: Modell-Typen, rows: gebackene Zeilen, vram: Bytes, bake_ms / sync: im Hauptthread
+# gebacken (ms / Aktionen), worker_ms: im Hintergrund, readbacks: Texturen von der Grafikkarte zurückgelesen, baking: Banken
+# mit laufendem Backen}
 static func stats() -> Dictionary:
 	var n = 0
 	for w in Uhr.figures:
 		var f = w.get_ref()
 		if f != null and f.valid():
 			n += 1
-	var d = {"figures": n, "banks": 0, "rows": 0, "vram": 0, "bake_ms": 0.0, "sync": 0, "first": 0, "worker_ms": 0.0,
+	var d = {"figures": n, "banks": 0, "rows": 0, "vram": 0, "bake_ms": 0.0, "sync": 0, "readbacks": 0, "worker_ms": 0.0,
 		"baking": Uhr.baking.size(), "drain_ms": Uhr.drain_us / 1000.0}
 	for k in _banks:
 		var b: Bank = _banks[k]
@@ -286,7 +300,7 @@ static func stats() -> Dictionary:
 			d["vram"] += b.vram()
 			d["bake_ms"] += b.bake_ms
 			d["sync"] += b.sync_bakes
-			d["first"] += b.first_frames
+			d["readbacks"] += b.readbacks
 			d["worker_ms"] += b.worker_ms
 	return d
 
@@ -307,6 +321,9 @@ class Bank extends RefCounted:
 	static var _variants = {} # Figur-Shader -> GPU-Variante
 	static var oversample = 2 # Zeilen je Schlüssel der Spur (zwischen den Schlüsseln dreht Godot die Knochen, der Shader mischt Matrizen)
 	static var force_float = false # Prüfstand: immer RGBA-Float
+	static var background = true # aus: fehlende Aktionen sofort im Hauptthread backen (Tests)
+	static var _uniforms = {} # Shader -> [Uniform-Namen] (material)
+	const WAIT = [-1] # ensure: die Aktion kommt aus dem Arbeits-Thread
 
 	static func variant(sh: Shader) -> Shader:
 		if sh == null:
@@ -341,15 +358,15 @@ class Bank extends RefCounted:
 	var _bound = {} # Knochen -> [Spalte, Bind-Pose invertiert] (Lage aus der Textur, wenn er kein Haken ist)
 	var _mats = {} # [Material, Netz] -> GPU-Material
 	var aabb = AABB()
-	var sync_bakes = 0 # Aktionen im Hauptthread gebacken (sollten selten sein, Ruckler)
-	var first_frames = 0 # nur das erste Bild im Hauptthread (der Rest kam aus dem Arbeits-Thread)
-	var previews = {} # Aktion -> [Zeile, 0, Länge]: ihr erstes Bild, bis sie ganz gebacken ist
-	var _waiting = {} # Aktion -> [WeakRef Figure] im ersten Bild
+	var sync_bakes = 0 # Aktionen im Hauptthread gebacken (nur ohne background)
+	var _waiting = {} # Aktion -> [WeakRef Figure], die auf sie warten
 	var readbacks = 0 # Textur von der Grafikkarte zurückgelesen
 	var worker_ms = 0.0 # im Hintergrund gebacken
 	var _jobs_left = 0 # Aufträge im Arbeits-Thread, deren Ergebnis noch fehlt
 	var _pending = {} # Aktion -> true: kommt noch aus dem Arbeits-Thread
-	var _rig: Node # Gerüst des Arbeits-Threads (im Hauptthread angelegt und freigegeben)
+	var _rig: Node # Gerüst des Arbeits-Threads (dort angelegt, im Hauptthread freigegeben, wenn kein Auftrag mehr offen ist)
+	var _bone_names = PackedStringArray() # Knochen für das Gerüst
+	var _rests: Array[Transform3D] = []
 	var _order = PackedInt32Array() # alle Knochen, Eltern vor Kindern
 	var _need = PackedInt32Array() # Knochen der Binds und Haken
 	var _parent = PackedInt32Array()
@@ -406,6 +423,8 @@ class Bank extends RefCounted:
 		var kids = {}
 		for b in sk.get_bone_count():
 			_parent[b] = sk.get_bone_parent(b)
+			_bone_names.append(sk.get_bone_name(b))
+			_rests.append(sk.get_bone_rest(b))
 			if _parent[b] >= 0:
 				if not kids.has(_parent[b]):
 					kids[_parent[b]] = []
@@ -440,10 +459,8 @@ class Bank extends RefCounted:
 	func length(act: String) -> float:
 		return float(names.get(act, 0.0))
 
-	# Aktion backen, falls noch nicht (fertige Ergebnisse des Vorbackens zuerst übernehmen, sonst hier im Hauptthread mit
-	# Skelett und AnimationPlayer der Figur) -> [erste Zeile, K, Länge] oder [] (zu groß / fehlt)
-	# Kommt die Aktion noch aus dem Arbeits-Thread, backt der Hauptthread nur ihr erstes Bild (previews, K = 0): die Figur
-	# steht darin, bis die ganze Aktion da ist, dann läuft sie mit derselben Startzeit weiter (Figure.upgrade).
+	# Zeilen einer Aktion -> [erste Zeile, K, Länge], [] (zu groß / fehlt) oder WAIT: sie kommt aus dem Arbeits-Thread, dann
+	# ruft _append Figure.upgrade
 	func ensure(act: String, sk: Skeleton3D, ap: AnimationPlayer, fig: Figure = null) -> Array:
 		if actions.has(act):
 			return actions[act]
@@ -452,25 +469,20 @@ class Bank extends RefCounted:
 		drain()
 		if actions.has(act):
 			return actions[act]
-		var coming = _pending.has(act)
-		if coming:
-			Uhr.bump(self, act)
-		if coming and previews.has(act):
+		if background:
+			if not _pending.has(act):
+				_request(act, ap, -1)
+			else:
+				Uhr.bump(self, act)
 			_wait(act, fig)
-			return previews[act]
+			return WAIT
 		var t0 = Time.get_ticks_usec()
 		var was_active = ap.active
-		var r = _sample(act, sk, ap, coming)
+		var r = _sample(act, sk, ap)
 		ap.active = was_active
 		bake_ms += (Time.get_ticks_usec() - t0) / 1000.0
-		if coming:
-			first_frames += 1
-		else:
-			sync_bakes += 1
+		sync_bakes += 1
 		_append([r])
-		if coming:
-			_wait(act, fig)
-			return previews.get(act, [])
 		return actions.get(act, [])
 
 	func _wait(act: String, fig: Figure) -> void:
@@ -483,15 +495,11 @@ class Bank extends RefCounted:
 	# Lagen einer Aktion abtasten (auch im Arbeits-Thread an einer eigenen Kopie des Modells): Godots eigener Weg -
 	# Ruhelage, dann die Aktion an jeder Zeit anwenden und die Lagen lesen. Ändert nichts Geteiltes (Aktionen, Bank).
 	# -> {name, n Zeilen, length, data (Binds), hooks (Haken), big (größte Verschiebung)}
-	func _sample(act: String, sk: Skeleton3D, ap: AnimationPlayer, first_only: bool = false) -> Dictionary:
+	func _sample(act: String, sk: Skeleton3D, ap: AnimationPlayer) -> Dictionary:
 		var times = PackedFloat32Array()
 		var length = 1.0
 		var anim: Animation = null
-		if first_only:
-			anim = ap.get_animation(act)
-			length = maxf(anim.length, 0.001)
-			times.append(0.0)
-		elif act != REST:
+		if act != REST:
 			anim = ap.get_animation(act)
 			length = maxf(anim.length, 0.001)
 			var fps = 1.0 / anim.step if anim.step > 0.0001 else FALLBACK_FPS
@@ -551,14 +559,18 @@ class Bank extends RefCounted:
 		if anim != null:
 			ap.stop()
 		sk.reset_bone_poses()
-		return {"name": act, "n": n, "length": length, "data": data, "hooks": hd, "big": big, "first": first_only}
+		return {"name": act, "n": n, "length": length, "data": data, "hooks": hd, "big": big}
 
 	# Abgetastete Aktionen anhängen (Hauptthread): eine neue Textur für alle zusammen
 	func _append(results: Array) -> void:
 		var add_rows = 0
 		var take = []
 		for r in results:
-			if actions.has(r["name"]) or (r["first"] and previews.has(r["name"])) or rows + add_rows + int(r["n"]) > MAX_ROWS:
+			if actions.has(r["name"]):
+				_pending.erase(r["name"])
+				continue
+			if rows + add_rows + int(r["n"]) > MAX_ROWS:
+				_too_big(r["name"])
 				continue
 			take.append(r)
 			add_rows += int(r["n"])
@@ -585,75 +597,77 @@ class Bank extends RefCounted:
 		for r in take:
 			_hook_data.append_array(r["hooks"])
 			var e = [rows, int(r["n"]) - 1, float(r["length"])]
-			if r["first"]:
-				previews[r["name"]] = e
-			else:
-				actions[r["name"]] = e
-				_pending.erase(r["name"])
-				done.append(r["name"])
+			actions[r["name"]] = e
+			_pending.erase(r["name"])
+			done.append(r["name"])
 			rows += int(r["n"])
 		tex.set_image(img)
-		for act in done: # Figuren, die im ersten Bild warten, laufen jetzt mit der ganzen Aktion
+		for act in done: # Figuren, die auf die Aktion warten, spielen sie jetzt
 			for w in _waiting.get(act, []):
 				var f = w.get_ref()
 				if f != null and f.valid():
 					f.upgrade(act, actions[act])
 			_waiting.erase(act)
 
-	# ----- Vorbacken im Hintergrund (ein Arbeits-Thread für alle, Uhr.jobs) -----
-	# Aktionen names (die es gibt und die noch fehlen) als Aufträge; fertige übernimmt drain (Uhr, ensure). Der Arbeits-Thread
-	# rechnet an einem eigenen Gerüst dieser Bank (nur Skelett und AnimationPlayer, ohne Netze und Effekt-Skripte).
-	func prebake(names_wanted: Array, sk: Skeleton3D, ap: AnimationPlayer) -> void:
-		if _rig != null:
-			return
-		var todo = PackedStringArray()
-		for n in names_wanted:
-			if names.has(n) and not actions.has(n) and n != REST:
-				todo.append(n)
-		if todo.is_empty():
-			return
-		_rig = _make_rig(sk, ap, todo)
-		_jobs_left = todo.size()
-		for n in todo:
-			_pending[n] = true
-		Uhr.baking.append(self)
-		for n in todo:
-			Uhr.add_job(JOB_RANK.get(n, 3), self, n)
+	# Aktion passt nicht mehr in die Textur: es gibt sie nicht mehr, wartende Figuren stehen in der Ruhelage
+	func _too_big(act: String) -> void:
+		_pending.erase(act)
+		names.erase(act)
+		var ws: Array = _waiting.get(act, [])
+		_waiting.erase(act)
+		for w in ws:
+			var f = w.get_ref()
+			if f != null and f.valid() and act != REST:
+				f.play(REST)
 
-	# Gerüst: eigenes Skelett und eigener AnimationPlayer mit KOPIEN der Aktionen (die geteilten ändert der Hauptthread,
-	# z.B. loop_mode in world_npc.gd - das setzte den Zwischenspeicher des Players im Arbeits-Thread zurück: Absturz)
-	static func _make_rig(sk: Skeleton3D, ap: AnimationPlayer, todo: PackedStringArray) -> Node:
+	# ----- Backen im Hintergrund (ein Arbeits-Thread für alle, Uhr.jobs) -----
+	# Aktionen names_wanted (die es gibt und die noch fehlen) als Aufträge; fertige übernimmt drain (Uhr, ensure)
+	func prebake(names_wanted: Array, _sk: Skeleton3D, ap: AnimationPlayer) -> void:
+		for n in names_wanted:
+			if names.has(n) and not actions.has(n) and not _pending.has(n) and n != REST:
+				_request(n, ap, JOB_RANK.get(n, 3))
+
+	func _request(act: String, ap: AnimationPlayer, rank: int) -> void:
+		_pending[act] = true
+		_jobs_left += 1
+		if not self in Uhr.baking:
+			Uhr.baking.append(self)
+		Uhr.add_job(rank, self, act, ap.get_animation(act) if act != REST else null)
+
+	# Gerüst: eigenes Skelett (nur die Knochen, ohne Netze, Haken-Effekte, Skripte) und eigener AnimationPlayer. Er spielt
+	# KOPIEN der Aktionen (work): die geteilten ändert der Hauptthread, z.B. loop_mode in world_npc.gd - das setzte den
+	# Zwischenspeicher des Players im Arbeits-Thread zurück: Absturz
+	func _make_rig() -> Node:
 		var root = Node.new()
-		var s = Skeleton3D.new() # nur die Knochen (ohne Netze, Haken-Effekte, Skripte)
+		var s = Skeleton3D.new()
 		s.name = "Skeleton3D"
-		for b in sk.get_bone_count():
-			s.add_bone(sk.get_bone_name(b))
-		for b in sk.get_bone_count():
-			if sk.get_bone_parent(b) >= 0:
-				s.set_bone_parent(b, sk.get_bone_parent(b))
-			s.set_bone_rest(b, sk.get_bone_rest(b))
+		for n in _bone_names:
+			s.add_bone(n)
+		for b in _bone_names.size():
+			if _parent[b] >= 0:
+				s.set_bone_parent(b, _parent[b])
+			s.set_bone_rest(b, _rests[b])
 		s.reset_bone_poses()
 		root.add_child(s)
 		var p = AnimationPlayer.new()
 		p.name = "AnimationPlayer"
-		var libs = {}
-		for n in todo:
-			var a = ap.get_animation(n)
-			if a == null:
-				continue
-			var lib_name = n.get_slice("/", 0) if "/" in n else ""
-			if not libs.has(lib_name):
-				libs[lib_name] = AnimationLibrary.new()
-			libs[lib_name].add_animation(n.get_slice("/", 1) if "/" in n else n, a.duplicate())
-		for lib_name in libs:
-			p.add_animation_library(lib_name, libs[lib_name])
 		root.add_child(p)
 		return root
 
-	# ein Auftrag (Arbeits-Thread): Aktion am Gerüst abtasten
-	func work(act: String) -> void:
+	# ein Auftrag (Arbeits-Thread): Aktion am Gerüst abtasten (anim null: Ruhelage). Auch das Kopieren der Aktion läuft hier (je
+	# 1 - 4 ms, ein Modell-Typ hat bis zu 15); gelesen wird die geteilte Aktion nur
+	func work(act: String, anim: Animation) -> void:
 		var t0 = Time.get_ticks_usec()
-		var r = _sample(act, _rig.get_node("Skeleton3D") as Skeleton3D, _rig.get_node("AnimationPlayer") as AnimationPlayer)
+		if _rig == null:
+			_rig = _make_rig()
+		var p = _rig.get_node("AnimationPlayer") as AnimationPlayer
+		if anim != null:
+			var lib = AnimationLibrary.new()
+			lib.add_animation(act.get_slice("/", 1) if "/" in act else act, anim.duplicate())
+			p.add_animation_library(act.get_slice("/", 0) if "/" in act else "", lib)
+		var r = _sample(act, _rig.get_node("Skeleton3D") as Skeleton3D, p)
+		for l in p.get_animation_library_list():
+			p.remove_animation_library(l)
 		r["us"] = Time.get_ticks_usec() - t0
 		Uhr.mutex.lock()
 		_results.append(r)
@@ -661,7 +675,7 @@ class Bank extends RefCounted:
 
 	# Fertige Ergebnisse übernehmen (Hauptthread) -> true, wenn alle Aufträge dieser Bank da und übernommen sind
 	func drain() -> bool:
-		if _rig == null:
+		if _jobs_left <= 0:
 			return true
 		Uhr.mutex.lock()
 		var rs = _results
@@ -687,9 +701,11 @@ class Bank extends RefCounted:
 			readbacks += 1
 		return img
 
-	# Vorbacken verworfen (Uhr.stop_all, der Arbeits-Thread steht schon)
+	# Backen verworfen (Uhr.stop_all, der Arbeits-Thread steht schon)
 	func stop() -> void:
 		_free_rig()
+		_results = []
+		_waiting.clear()
 		_pending.clear()
 		_jobs_left = 0
 
@@ -761,12 +777,25 @@ class Bank extends RefCounted:
 		o = (y1 * nb + i) * 12
 		return v.lerp(Vector3(_hook_data[o + 3], _hook_data[o + 7], _hook_data[o + 11]), k)
 
+	# Von Hand kopiert statt duplicate(): das fragt je Material den Renderer nach den Uniforms und wartet dafür auf den
+	# Render-Thread (~1 ms je Material); hier einmal je Shader
 	func material(src: Material, mesh: int) -> ShaderMaterial:
 		var key = [src, mesh]
 		if _mats.has(key):
 			return _mats[key]
-		var m: ShaderMaterial = (src as ShaderMaterial).duplicate()
-		m.shader = variant((src as ShaderMaterial).shader)
+		var from = src as ShaderMaterial
+		if not _uniforms.has(from.shader):
+			_uniforms[from.shader] = from.shader.get_shader_uniform_list().map(func(u): return u["name"])
+		var m = ShaderMaterial.new()
+		m.shader = variant(from.shader)
+		for u in _uniforms[from.shader]:
+			var v = from.get_shader_parameter(u)
+			if v != null:
+				m.set_shader_parameter(u, v)
+		m.render_priority = from.render_priority
+		m.next_pass = from.next_pass
+		for k in from.get_meta_list():
+			m.set_meta(k, from.get_meta(k))
 		m.set_shader_parameter("fig_bones", tex)
 		m.set_shader_parameter("fig_base", int(meshes[mesh]["base"]))
 		_mats[key] = m
@@ -798,6 +827,8 @@ class Figure extends RefCounted:
 	var _c = Vector4(0, 0, 0, 0) # Durchläufe a, b, Blende Start, Dauer
 	var _follow = PackedInt32Array() # Knochen mit BoneAttachment3D (sync_hooks)
 	var _hook_node: Node = null
+	var _wish = [] # [Aktion, Durchläufe, Blende, Start (Uhr)]: gewählt, der Arbeits-Thread backt sie noch
+	var _hidden = [] # Netze, die bis zur ersten Aktion unsichtbar sind
 
 	func setup(p_bank: Bank, p_model: Node3D, p_sk: Skeleton3D, p_ap: AnimationPlayer, meshes: Array) -> bool:
 		bank = p_bank
@@ -835,27 +866,46 @@ class Figure extends RefCounted:
 		var e = bank.ensure(act, sk, ap, self)
 		if e.is_empty():
 			return false
-		var t = Uhr.now - offset
+		if e == Bank.WAIT: # bis sie da ist, die vorige weiter; eine neue Figur hat noch keine Lage: unsichtbar
+			_wish = [act, loops, blend, Uhr.now - offset]
+			if current == "" and _hidden.is_empty():
+				for mi in mis:
+					if mi.visible:
+						mi.visible = false
+						_hidden.append(mi)
+			return true
+		_start(act, e, blend, loops, Uhr.now - offset)
+		return true
+
+	func _start(act: String, e: Array, blend: float, loops: int, t: float) -> void:
+		_wish = []
+		for mi in _hidden:
+			if is_instance_valid(mi):
+				mi.visible = true
+		_hidden = []
 		if blend > 0.0 and current != "":
 			_b = _a
-			_c = Vector4(0.0, _c.x, t, blend)
+			_c = Vector4(0.0, _c.x, Uhr.now, blend)
 		else:
 			_c = Vector4(0.0, 0.0, 0.0, 0.0)
 		_a = Vector4(e[0], e[1], e[2], t)
 		_c.x = float(maxi(loops, 0))
 		current = act
 		_push()
-		return true
 
-	# Aktion ist jetzt ganz gebacken (vorher nur ihr erstes Bild): mit derselben Startzeit weiter
+	# Aktion ist jetzt gebacken: spielen, als hätte sie zur gewünschten Zeit begonnen
 	func upgrade(act: String, e: Array) -> void:
-		if current == act:
-			_a.x = e[0]
-			_a.y = e[1]
-			_push()
+		if not _wish.is_empty() and _wish[0] == act:
+			_start(act, e, _wish[2], _wish[1], _wish[3])
+
+	# gewählte Aktion (auch wenn sie noch gebacken wird)
+	func chosen() -> String:
+		return _wish[0] if not _wish.is_empty() else current
 
 	# läuft act noch (endlos immer; n Durchläufe bis zum Ende)?
 	func is_playing(act: String = "") -> bool:
+		if not _wish.is_empty():
+			return (act == "" or act == _wish[0]) and (_wish[1] <= 0 or Uhr.now - _wish[3] < bank.length(_wish[0]) * _wish[1])
 		if current == "" or (act != "" and act != current):
 			return false
 		return _c.x <= 0.0 or Uhr.now - _a.w < _a.z * _c.x
@@ -864,6 +914,8 @@ class Figure extends RefCounted:
 		_a.w -= dt
 		_b.w -= dt
 		_c.z -= dt
+		if not _wish.is_empty():
+			_wish[3] -= dt
 		_push()
 
 	func _push() -> void:
@@ -875,7 +927,7 @@ class Figure extends RefCounted:
 
 	# Sekunden seit dem Start der laufenden Aktion
 	func time() -> float:
-		return maxf(Uhr.now - _a.w, 0.0)
+		return maxf(Uhr.now - (_a.w if _wish.is_empty() else _wish[3]), 0.0)
 
 	# Zeile (mit Bruchteil) der laufenden Aktion jetzt
 	func row() -> float:

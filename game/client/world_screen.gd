@@ -103,6 +103,8 @@ const BUFF_DATA = "res://addons/PWE-Manager/Data/angelica_buffs.gd"
 const ITEM_DESC = "res://addons/PWE-Manager/Data/angelica_itemdesc.gd" # Tooltips wie das Original (LuaItemDesc)
 const PRECINCT = "res://addons/PWE-Manager/Data/angelica_precinct.gd"
 const Renderer = preload("renderer.gd")
+const FwGfx = preload("res://addons/PWE-Manager/Runtime/fw_gfx.gd")
+const NpcModels = preload("npc_models.gd") # Modelle neuer NPCs im Spiel nachreichen (Performance-Fahrplan 4 H5)
 const HitchLog = preload("hitch_log.gd") # Hänger-Protokoll (Performance-Fahrplan 4 S13)
 const GFX_REFRESH = "res://addons/PWE-Manager/ECM/gfx_refresh.gd" # Stand des GFX-Codes, Neubau veralteter GFX (B10)
 const NATIVIZED_META = &"fx_nativ" # Kachel: native Karten-GFX schon gegen Platzhalter getauscht (C1d)
@@ -353,6 +355,8 @@ var _late_warm: Array = [] # [Knoten, Bilder übrig] der nachgewärmten GFX
 var _dice_hint = {} # Hinweis-Modell eines Quest-Würfels: {node, pos, end ms} (B22)
 var _mine_glow = {} # NPC-ID eines Quest-Sammelpunkts -> sein Glitzer-GFX (B10; Knoten oder Griff, attack_fx.spawn_on)
 var _waiting = {} # .ecm -> NPC-IDs, die auf das Modell warten
+var _maps_here = {} # Map -> hat dieser Client sie? (map_available)
+var npc_models = NpcModels.new(self)
 var _native_scenes = {} # Modell-Szene -> dieselbe mit Platzhaltern für native CoGfx (_native_scene, C1d)
 var _ring = null # GFX des Zielrings (_update_ring): Knoten oder Griff des Effekt-Managers (attack_fx.spawn)
 var _ring_idx = -1 # welche der RING_COUNT
@@ -1053,6 +1057,8 @@ func _load() -> String:
 		if factory != null:
 			factory.nativize = attack_fx.nativize_scene
 		_scan_map_gfx()
+	if GpuAnim.enabled:
+		GpuAnim.warm_variants()
 	_lt("Angriffs-GFX")
 	player.manual_move.connect(_on_manual_move)
 	player.action_cut.connect(_on_action_cut)
@@ -1118,6 +1124,8 @@ func _load() -> String:
 	quest_data.player = {"name": c["name"], "level": int(c.get("level", 1)), "race": int(c["race"]),
 		"class": int(c["class"]), "gender": int(c["gender"])}
 	_make_hud()
+	if hud != null and player != null:
+		hud.warm_midmap(player.global_position)
 	_lt("HUD")
 	_progress(0.9)
 	await get_tree().process_frame
@@ -1282,6 +1290,9 @@ func apply_sight(level: int) -> void:
 		return
 	if tiles != null: # Kacheln: Weiten an den Kachel-Knoten (gilt auch für nachgeladene), Kacheln bis zur größeren Weite
 		get_viewport().use_occlusion_culling = sight_level >= OCCLUSION_FROM
+		# den Verdecker-Baum baut Godot bei jeder Kachel ganz neu, auf allen Kernen: in der höchsten Qualität (Vorgabe) 0,7 - 1,2 s
+		# Rechenzeit und danach 5 lange Bilder, in der mittleren 0,3 s und keins (H5)
+		RenderingServer.viewport_set_occlusion_culling_build_quality(RenderingServer.VIEWPORT_OCCLUSION_BUILD_QUALITY_MEDIUM)
 		tiles.Building_Margin = SIGHT_MARGIN
 		tiles.Building_Range = s[0] + SIGHT_BLOCK
 		tiles.Object_Radius = s[1] + SIGHT_BLOCK
@@ -1748,9 +1759,12 @@ func _add_npc(e) -> void:
 		return
 	var id = int(e[0])
 	var i: Dictionary = npc_data.info(int(e[1]))
-	var scene = _scene(i["scene"])
-	var pending = false
-	if scene != null and _stale.has(i["scene"]):
+	var later = NpcModels.enabled and ready_in_world and i["scene"] != "" and not missing_models.has(i["scene"]) # im Spiel: Modell nachreichen (H5)
+	var scene = _scene(i["scene"]) if not later else null
+	var pending = later
+	if later:
+		pass
+	elif scene != null and _stale.has(i["scene"]):
 		scene = null # GFX von einem älteren GFX-Code: erst neu bauen (Warteschlange)
 		pending = true
 		_queue_build(i["scene"], id)
@@ -1765,10 +1779,26 @@ func _add_npc(e) -> void:
 	n.setup(e, i, _native_scene(scene), npc_data.display_name(i, int(e[6])), npc_data.name_color(i, int(e[6])), pending)
 	add_child(n)
 	npcs[id] = n
+	if later:
+		npc_models.want(i["scene"], id)
 	if quest_data != null and quest_data.tasks != null and i["npc"]:
-		n.set_quest_icon(_icon(quest_data.head_icon(n.tid)))
+		if ready_in_world and NpcModels.enabled:
+			npc_models.want_icon(id)
+		else:
+			update_quest_icon(n)
 	if i.get("mine", false) and int(i.get("task", 0)) != 0:
 		_refresh_mine_glow.call_deferred() # neuer Quest-Sammelpunkt in Sicht
+
+# Modell eines NPCs ohne umgewandelte Szene (npc_models.gd): aus der .ecm bauen, sonst der Platzhalter
+func model_from_ecm(id: int) -> void:
+	var n = npcs.get(id)
+	if n == null or not is_instance_valid(n) or n.model != null:
+		return
+	var ecm = npc_data.ecm_of(n.tid)
+	if ecm != "" and not _built.has(ecm):
+		_queue_build(ecm, id)
+	else:
+		n.set_model(_native_scene(_built.get(ecm)), float(npc_data.info(n.tid)["scale"]))
 
 # Modelle der Warteschlange bauen (je Bild höchstens BUILD_BUDGET_US, mindestens eins); Ring
 # unter dem Ziel und Minimap nachführen
@@ -1824,6 +1854,8 @@ func _process(delta: float) -> void:
 		_buff_gfx_t = 0.0
 		for id in buffs.keys() + _buff_gfx.keys().filter(func(k): return not buffs.has(k)):
 			_update_buff_gfx(id)
+	if ready_in_world:
+		npc_models.tick()
 	var t0 = Time.get_ticks_usec()
 	while not _build_queue.is_empty() and (Time.get_ticks_usec() - t0 < BUILD_BUDGET_US):
 		var key: String = _build_queue[0]
@@ -1947,6 +1979,30 @@ func _native_scene(scene: PackedScene) -> PackedScene:
 	if not _native_scenes.has(scene):
 		_native_scenes[scene] = attack_fx.nativize_scene(scene)
 	return _native_scenes[scene]
+
+# Dasselbe in Schritten (npc_models.gd): schon umgebaut? / hat die Szene native GFX? / im instanzierten Baum tauschen / packen
+func is_prepared(path: String) -> bool:
+	return _native_scenes.has(_scenes.get(path))
+
+func has_native_gfx(scene: PackedScene) -> bool:
+	return attack_fx != null and attack_fx.fx != null and FwGfx.gfx_paths_of(scene).any(attack_fx.native)
+
+func swap_native_gfx(root: Node) -> int:
+	return FwGfx.nativize_tree(root, attack_fx.native)
+
+func pack_native(path: String, root: Node, swapped: int) -> void:
+	var scene = _scenes[path]
+	var neu = PackedScene.new()
+	var ok = swapped > 0 and neu.pack(root) == OK
+	_native_scenes[scene] = neu if ok else scene
+	if ok:
+		attack_fx.nativized_scenes += 1
+	root.free()
+
+# Eine GFX vorbereiten, die gleich in einer Modell-Szene getauscht wird (npc_models.gd: jede für sich, nicht alle in einem Bild)
+func prepare_gfx(gfx_path: String) -> void:
+	if attack_fx != null and attack_fx.fx != null:
+		attack_fx.prepare(gfx_path)
 
 # Schatten der NPCs und fremden Figuren nur nah an der Kamera wie im Original (CECObject::IsNearbyCamera: unter 30 m meldet
 # CECNPC / CECPlayer den Schattenwerfer an; Performance-Fahrplan 4, W7): Bit ModelLight.SHADOW_LAYER der Netze, nur beim
@@ -2084,15 +2140,22 @@ func _scene(path: String) -> PackedScene:
 	if path == "":
 		return null
 	if not _scenes.has(path):
-		var ok = ResourceLoader.exists(path)
-		_scenes[path] = load(path) as PackedScene if ok else null
-		if not ok:
-			missing_models[path] = true
-		else:
-			_share_shaders(_scenes[path])
-		if ok and _gfx_refresh != null and _gfx_refresh.outdated(_scenes[path]):
-			_stale[path] = true # GFX von einem älteren GFX-Code (alter Import): _add_npc lässt sie neu bauen (dann Liste der Dateien)
+		scene_loaded(path, load(path) as PackedScene if ResourceLoader.exists(path) else null)
 	return _scenes[path]
+
+# Szene geladen (hier oder in den Lade-Threads, npc_models.gd); null = fehlt
+func scene_loaded(path: String, scene: PackedScene) -> void:
+	_scenes[path] = scene
+	if scene == null:
+		missing_models[path] = true
+		return
+	_share_shaders(scene)
+	if _gfx_refresh != null and _gfx_refresh.outdated(scene):
+		_stale[path] = true # GFX von einem älteren GFX-Code (alter Import): _add_npc lässt sie neu bauen (dann Liste der Dateien)
+
+# Geladene Szene mit nativen CoGfx zum Einhängen; null = fehlt oder veraltet (_stale)
+func prepared_scene(path: String) -> PackedScene:
+	return _native_scene(_scenes[path]) if not _stale.has(path) else null
 
 
 # ====================================================
@@ -2503,7 +2566,9 @@ func _on_transmit(target: int) -> bool:
 
 # Hat dieser Client die Map (umgewandelte Szene unter maps_root)?
 func map_available(name_of_map: String) -> bool:
-	return ResourceLoader.exists(map_scene_path(str(login.settings.value("maps_root")), name_of_map))
+	if not _maps_here.has(name_of_map): # die Reiseplanung fragt je Kartenklick gut 400-mal (13 ms Dateisuche)
+		_maps_here[name_of_map] = ResourceLoader.exists(map_scene_path(str(login.settings.value("maps_root")), name_of_map))
+	return _maps_here[name_of_map]
 
 # Szene einer Map: <map>.scn (seit P4-C binär), sonst eine ältere <map>.tscn; fehlt beides, der Pfad der .scn
 static func map_scene_path(root_dir: String, name_of_map: String) -> String:
@@ -3922,7 +3987,7 @@ func _set_buffs(id: int, list: Array, look: Dictionary = {}) -> void:
 			var before = hud.my_buffs.map(func(b): return int(b[0]))
 			hud.set_buffs(out)
 			if out.map(func(b): return int(b[0])) != before:
-				_refresh_quest_icons() # Effekt-Bedingungen (m_PremBuff, need_buffs): z.B. graues "!" am Grab wird gelb
+				_refresh_quest_icons(true) # Effekt-Bedingungen (m_PremBuff, need_buffs): z.B. graues "!" am Grab wird gelb
 		if id == target_id and hud.target_id == id:
 			hud.set_target_buffs(out)
 	_update_buff_gfx(id)
@@ -4196,13 +4261,20 @@ func _refresh_quests() -> void:
 	_refresh_quest_icons()
 
 # Symbole über den NPCs (nach Quest-Zustand und eigenen Effekten)
-func _refresh_quest_icons() -> void:
+# only_buffs: nur NPCs, deren Quests von Statuseffekten abhängen (sonst rechnete jeder Trank alle NPCs neu)
+func _refresh_quest_icons(only_buffs: bool = false) -> void:
 	if quest_data == null or quest_data.tasks == null:
 		return
-	for n in npcs.values():
-		if npc_data.info(n.tid)["npc"]:
-			n.set_quest_icon(_icon(quest_data.head_icon(n.tid)))
+	for id in npcs:
+		if npc_data.info(npcs[id].tid)["npc"] and (not only_buffs or quest_data.uses_buffs(npcs[id].tid)):
+			if ready_in_world and NpcModels.enabled:
+				npc_models.want_icon(id) # nach und nach (H5)
+			else:
+				update_quest_icon(npcs[id])
 	_refresh_mine_glow()
+
+func update_quest_icon(n) -> void:
+	n.set_quest_icon(_icon(quest_data.head_icon(n.tid)))
 
 func _icon(icon_name: String) -> Texture2D:
 	if icon_name == "":
@@ -4407,6 +4479,9 @@ func stop_sounds() -> void:
 
 func _exit_tree() -> void:
 	stop_sounds()
+	npc_models.close()
+	if quest_data != null:
+		quest_data.close()
 	GpuAnim.clear_banks() # Knochen-Texturen der Modell-Typen dieser Welt, laufendes Vorbacken abbrechen (W5)
 	var c = login.get("cursor") if login != null else null
 	if c != null:

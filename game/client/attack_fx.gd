@@ -177,6 +177,12 @@ func native(gfx_path: String) -> bool:
 			late_loads.append([gfx_path, (Time.get_ticks_usec() - t0) / 1000.0])
 	return _native[gfx_path]
 
+# Eine GFX samt Vorrat vorbereiten, bevor ihre Szene getauscht wird (npc_models.gd)
+func prepare(gfx_path: String) -> void:
+	_prewarming = true
+	native(gfx_path)
+	_prewarming = false
+
 # GFX vorab: nativ vorbereitet (samt Vorrat) oder die Knoten-Szene geladen
 func _prewarm_one(gfx_path: String) -> void:
 	if not native(gfx_path):

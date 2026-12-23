@@ -4734,6 +4734,17 @@ func open_midmap() -> void:
 	aui.show_dialog(d)
 	_update_midmap()
 
+# Beim Laden: Marken und Kartenbild des Gebiets lesen (das erste Öffnen kostete im Spiel sonst gut 40 ms)
+func warm_midmap(at: Vector3) -> void:
+	if _zones.is_empty():
+		return
+	var zs = zones_at(at.x, at.z)
+	aui.texture(str(_zones[int(zs[0]) if not zs.is_empty() else _zones.keys()[0]]["image"]))
+	_midmap_tex(MIDMAP_HOST)
+	for z in _zones.values():
+		for m in z.get("marks", []):
+			_midmap_tex(m["image"])
+
 func close_midmap() -> void:
 	if dialogs.has(MIDMAP):
 		aui.hide_dialog(dialogs[MIDMAP])

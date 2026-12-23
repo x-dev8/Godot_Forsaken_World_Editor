@@ -1753,19 +1753,23 @@ static func nativize_scene(packed: PackedScene, native: Callable, late: bool = f
 	return out
 
 static func _scene_has_native(packed: PackedScene, native: Callable) -> bool:
-	var st = packed.get_state()
+	return gfx_paths_of(packed).any(native)
+
+# GfxPath aller GFX einer Szene, jeder einmal (aus ihrem Zustand, ohne zu instanzieren)
+static func gfx_paths_of(packed: PackedScene) -> Array:
+	var st = packed.get_state() if packed != null else null
 	if st == null:
-		return false
+		return []
+	var out = {}
 	var want = "metadata/" + str(GFX_PATH_META)
 	for i in st.get_node_count():
 		var inst = st.get_node_instance(i)
 		if inst != null and inst.resource_path.begins_with(IMPORT_GFX_DIR):
-			if native.call(inst.resource_path.substr(IMPORT_GFX_DIR.length()).get_basename() + ".gfx"):
-				return true
+			out[inst.resource_path.substr(IMPORT_GFX_DIR.length()).get_basename() + ".gfx"] = true
 		for k in st.get_node_property_count(i):
-			if st.get_node_property_name(i, k) == want and native.call(str(st.get_node_property_value(i, k))):
-				return true
-	return false
+			if st.get_node_property_name(i, k) == want:
+				out[str(st.get_node_property_value(i, k))] = true
+	return out.keys()
 
 # Liegt n in einer anderen GFX (Datei-Knoten gfx_data_node.gd bzw. GFX mit Pfad zwischen n und root)?
 static func _inside_gfx(n: Node, root: Node) -> bool:

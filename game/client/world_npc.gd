@@ -81,6 +81,7 @@ var id = 0
 var tid = 0
 var level = 0
 var model: Node3D
+var _adopt_later = false # adopt() kommt noch (npc_models.gd)
 var anim: AnimationPlayer
 var fig = null # GPU-Figur (angelica_gpu_anim.gd Figure) oder null: Godots AnimationPlayer spielt
 var label: Label3D
@@ -144,8 +145,10 @@ func setup(entry: Array, info: Dictionary, scene: PackedScene, display_name: Str
 	else:
 		_play(_stand())
 
-# Modell nachreichen (zur Laufzeit gebaut); null = Platzhalter
-func set_model(scene: PackedScene, scale_factor: float) -> void:
+# Modell nachreichen (zur Laufzeit gebaut); null = Platzhalter. node: schon instanziertes Modell der Szene (npc_models.gd) -
+# dann ruft der Aufrufer danach adopt()
+func set_model(scene: PackedScene, scale_factor: float, node: Node3D = null) -> void:
+	_adopt_later = node != null
 	_wake()
 	if model != null:
 		model.queue_free()
@@ -153,7 +156,7 @@ func set_model(scene: PackedScene, scale_factor: float) -> void:
 		anim = null
 		fig = null
 	if scene != null:
-		_attach(scene.instantiate(), scale_factor, scene)
+		_attach(node if node != null else scene.instantiate(), scale_factor, scene)
 	else:
 		_attach(_placeholder(), 1.0)
 	model.rotation.y = _dir
@@ -183,7 +186,7 @@ func _attach(node: Node3D, scale_factor: float, key = null) -> void:
 	else:
 		_loops = {}
 	_view = AnimView.attach(self, model, anim, _view)
-	if key != null and is_inside_tree():
+	if key != null and is_inside_tree() and not _adopt_later:
 		_adopt()
 	# Effekte des Modells (CoGfx) laufen endlos: Freilauf ohne Takt je Bild (gfx_data_node.gd)
 	for h in model.find_children("*", "Node3D", true, false):
@@ -199,6 +202,12 @@ func _attach(node: Node3D, scale_factor: float, key = null) -> void:
 
 # erst hier ist auch das Modell im Baum (in _enter_tree der Figur noch nicht)
 func _ready() -> void:
+	if _gpu_key != null and fig == null:
+		_adopt()
+
+# Modell aus set_model(..., node) an die GPU-Animation geben (eigener Schritt: bis 77 ms beim ersten eines Typs vor H5, jetzt ~2)
+func adopt() -> void:
+	_adopt_later = false
 	if _gpu_key != null and fig == null:
 		_adopt()
 
@@ -377,7 +386,7 @@ func _len(act: String) -> float:
 # Laufende Aktion ("" = keine) und ob act noch läuft (Tests; endliche sind nach ihren Durchläufen zu Ende)
 func act_now() -> String:
 	if fig != null:
-		return fig.current if fig.is_playing() else ""
+		return fig.chosen() if fig.is_playing() else ""
 	return str(anim.current_animation) if anim != null else ""
 
 # Sekunden in der laufenden Aktion (Tests)

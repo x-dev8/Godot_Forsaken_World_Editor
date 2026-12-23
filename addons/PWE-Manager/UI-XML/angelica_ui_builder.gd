@@ -666,20 +666,20 @@ func _texture(r: Dictionary) -> Texture2D:
 	return tex
 
 # Bilder ohne Alpha: Magenta wird durchsichtig (A2DSprite::Init mit AUI_COLORKEY)
+const MAGENTA = -65281 # Bytes FF 00 FF FF als int32
 func _color_key(img: Image) -> Image:
 	if img.detect_alpha() != Image.ALPHA_NONE:
 		return img
 	img.convert(Image.FORMAT_RGBA8)
-	var data = img.get_data()
-	var changed = false
-	for i in range(0, data.size(), 4):
-		if data[i] == 255 and data[i + 1] == 0 and data[i + 2] == 255:
-			data[i] = 0
-			data[i + 2] = 0
-			data[i + 3] = 0
-			changed = true
-	if changed:
-		img.set_data(img.get_width(), img.get_height(), false, Image.FORMAT_RGBA8, data)
+	# ganze Pixel suchen (find läuft in der Engine): eine Schleife über jedes Byte dauerte bei einem Kartenbild gut 20 ms
+	var data = img.get_data().to_int32_array()
+	var i = data.find(MAGENTA)
+	if i < 0:
+		return img
+	while i >= 0:
+		data[i] = 0
+		i = data.find(MAGENTA, i + 1)
+	img.set_data(img.get_width(), img.get_height(), false, Image.FORMAT_RGBA8, data.to_byte_array())
 	return img
 
 

@@ -78,6 +78,90 @@ var limited = {} # Quest (oberste Ebene) -> true: mit Höchstzahl (max_fin), erl
 var need_buffs = {} # Quest -> [[Effekt, Mindest-Stufe, muss haben]] zur Vergabe (SERVER_QUESTS, Wunsch des Spielers B20)
 
 
+var _reader = null # zweiter Leser derselben tasks.data, gehört dem Lese-Thread (ready_for)
+var _read_thread: Thread = null
+var _read_sem = Semaphore.new()
+var _read_lock = Mutex.new() # _read_ids, _read_got, _read_quit
+var _read_ids: Array = [] # Auftrag des Lese-Threads (leer = keiner)
+var _read_got = null # sein Ergebnis [{ID -> Quest}, {ID -> _usable}] (null = noch keins)
+var _read_quit = false
+var _tried = {} # Quest -> true: im Hintergrund schon versucht; fehlt sie danach, liest sie der Hauptthread (get_task)
+var _buff_npcs = {} # NPC -> hängt sein Symbol von Statuseffekten ab? (uses_buffs)
+var _usable = {} # Quest -> true, wenn der Server alle ihre Bedingungen kennt (tasks.unsupported leer)
+
+
+# Sind die Quests dieses NPCs gelesen? Sonst liest sie der Lese-Thread (ein Auftrag nach dem anderen): später wieder fragen.
+# Eine Quest kostet beim ersten Lesen 0,2 ms, dazu ihre Teildatei ~2,6 ms - ein NPC mit vielen Quests bis 27 ms (H5).
+# Ein eigener Thread, NICHT der WorkerThreadPool: dort lieferte ResourceLoader.load (umgewandelte Teildateien) beim Laufen ab
+# einem Moment immer null und behielt jedes Mal die 4 MB - 1 GB je Sekunde
+func ready_for(tid: int) -> bool:
+	_take_read()
+	if not _read_ids.is_empty():
+		return false # der Lese-Thread ist beschäftigt
+	var ids = _unread(tid)
+	if ids.is_empty():
+		return true
+	if _reader == null:
+		_reader = tasks.get_script().new()
+		for k in ["path", "version", "count", "pack_count", "export_time", "index", "_schema", "_fx", "_ad", "_sizes", "_v", "_files"]:
+			_reader.set(k, tasks.get(k)) # nur gelesen
+		_read_thread = Thread.new()
+		_read_thread.start(_read_run)
+	ids.sort_custom(func(a, b): return tasks.index[a][0] < tasks.index[b][0]) # je Teildatei einmal lesen
+	for id in ids:
+		_tried[id] = true
+	_read_lock.lock()
+	_read_ids = ids
+	_read_lock.unlock()
+	_read_sem.post()
+	return false
+
+func _unread(tid: int) -> Array:
+	var sv = services(tid)
+	return (sv[0] + sv[1]).filter(func(id): return not tasks.tasks.has(id) and tasks.index.has(id) and not _tried.has(id))
+
+# Lese-Thread
+func _read_run() -> void:
+	while true:
+		_read_sem.wait()
+		_read_lock.lock()
+		var ids = _read_ids
+		var stop = _read_quit
+		_read_lock.unlock()
+		if stop:
+			return
+		var ok = {}
+		for id in ids: # auch die Bedingungen hier prüfen: 0,07 ms je Quest, ein NPC hat bis 256
+			var t = _reader.get_task(id)
+			if not t.is_empty():
+				ok[id] = _reader.unsupported(t).is_empty()
+		var got = [_reader.tasks, ok]
+		_reader.tasks = {}
+		_read_lock.lock()
+		_read_got = got
+		_read_lock.unlock()
+
+# Ergebnis übernehmen (Hauptthread)
+func _take_read() -> void:
+	_read_lock.lock()
+	var got = _read_got
+	_read_got = null
+	if got != null:
+		_read_ids = []
+	_read_lock.unlock()
+	if got != null:
+		tasks.tasks.merge(got[0])
+		_usable.merge(got[1])
+
+func close() -> void:
+	if _read_thread != null:
+		_read_lock.lock()
+		_read_quit = true
+		_read_lock.unlock()
+		_read_sem.post()
+		_read_thread.wait_to_finish()
+		_read_thread = null
+
 # Im Thread: tasks.data der Sprache indizieren -> "" oder Fehlertext
 func open(data_root: String, language: String) -> String:
 	var files = load(FILES).new(data_root)
@@ -99,6 +183,7 @@ func _read_server() -> void:
 	levels = {}
 	limited = {}
 	need_buffs = {}
+	_buff_npcs = {}
 	var d = JSON.parse_string(FileAccess.get_file_as_string(SERVER_QUESTS)) if FileAccess.file_exists(SERVER_QUESTS) else null
 	if not d is Dictionary:
 		warnings.append("Quest-Stufen fehlen (%s), Mindeststufen unbekannt" % SERVER_QUESTS)
@@ -198,7 +283,11 @@ func can_show(id: int) -> bool:
 # Bedingungen, die Annehmen und Anzeigen gemeinsam haben (CanShowTask prüft sie immer)
 func _base_ok(id: int) -> bool:
 	var t = task(id)
-	if t.is_empty() or t["parent"] != 0 or active.has(id) or not tasks.unsupported(t).is_empty():
+	if t.is_empty() or t["parent"] != 0 or active.has(id):
+		return false
+	if not _usable.has(id):
+		_usable[id] = tasks.unsupported(t).is_empty()
+	if not _usable[id]:
 		return false
 	if done.has(id) and not t["can_redo"]:
 		return false
@@ -410,6 +499,22 @@ func head_icon(tid: int) -> String:
 	if kind == 0:
 		return ""
 	return icons.get([kind, top_topic], icons.get([kind, 0], ""))
+
+# Hängt das Symbol dieses NPCs von eigenen Statuseffekten ab (need_buffs, m_PremBuff, m_FinBuff seiner Quests)?
+func uses_buffs(tid: int) -> bool:
+	if _buff_npcs.has(tid):
+		return _buff_npcs[tid]
+	if not ready_for(tid): # Quests noch nicht gelesen: lieber neu rechnen
+		return true
+	var sv = services(tid)
+	var yes = false
+	for id in sv[0] + sv[1]:
+		var t = task(id)
+		if need_buffs.has(id) or (not t.is_empty() and (int(tasks.field(t, "m_ulPremBuffCnt")) > 0 or int(tasks.field(t, "m_ulFinBuffCnt")) > 0)):
+			yes = true
+			break
+	_buff_npcs[tid] = yes
+	return yes
 
 func icon_atlas(icon_name: String) -> AtlasTexture:
 	var r = icon_rects.get(icon_name.to_lower())
