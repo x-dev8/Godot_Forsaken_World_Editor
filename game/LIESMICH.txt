@@ -108,6 +108,8 @@ Aufbau
                           in der Sprache des Clients, Modelle aus dem Map-Import)
   client/world_npc.gd     NPC / Monster in der Welt: Modell, Name, Stehen / Leerlauf / Gehen; Animation auf der GPU
                           (addons/PWE-Manager/ECM/angelica_gpu_anim.gd, Performance-Fahrplan 4 W5), sonst AnimationPlayer
+  client/npc_models.gd    lädt und baut die Modelle neuer NPCs / Monster nach und nach (1 ms je Bild; die Figur steht mit
+                          Namen schon da), dazu die Quest-Symbole (Performance-Fahrplan 4 H5)
   client/anim_view.gd     Animationen mit AnimationPlayer (fremde Figuren, NPCs ohne GPU-Animation) wie das Original: im Bild
                           jedes Bild, außerhalb ruhen sie (VisibleOnScreenEnabler3D je Figur, kein Abstands-LOD; W7)
   client/client.gd        einfaches Anmelde-Fenster, wenn keine Spieldaten da sind

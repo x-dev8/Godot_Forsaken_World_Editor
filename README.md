@@ -155,6 +155,14 @@ an editor plugin that reads the original game data, plus a playable client/serve
   of 29.5 ms per frame with Vulkan and 0.45 instead of 42 ms with OpenGL, with 27 instead of 1,256 draw calls. The look is
   unchanged. 32 effects that attach a complete game model (torches, some wings) still use nodes. The patcher prepares the
   graphics once more.
+- Walking through crowded places stutters much less. On a walk through Port Kalaires the frame time graph (F11) now shows
+  about 100 instead of 190 red spikes per minute with Vulkan, and the longest frame takes 25 instead of 65 ms. OpenGL gains
+  less (116 instead of 135 spikes). New NPCs and monsters appear with their name at once and get their model a few frames later, built
+  in small steps like the original's loading thread; their animations and quests are read in the background. Map tiles are
+  attached in smaller pieces, adjusted to the frame rate. Models that still contain old effect nodes (mounts, some
+  trainers) can still cause a short spike.
+- Clicking on the area map or the minimap no longer causes a spike (5 instead of 14 to 18 ms), nor does drinking a health or
+  mana potion (3 to 5.5 instead of 5 to 11 ms). Opening the area map for the first time takes 10 instead of 40 ms.
 - Needs a new **EXPORT** (the effect packs have a new version).
 
 **Settings**
