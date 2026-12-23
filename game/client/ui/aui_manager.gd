@@ -23,6 +23,9 @@ extends Control
 # auch der Tastatur-Fokus: ein DEFAULT_-Feld, das sich beim Zeigen seines Dialogs verzögert den Fokus
 # holt, schluckte sonst Enter für das Meldungsfenster - es bekommt ihn erst nach dem Schließen).
 # Esc / Enter gehen an das oberste Meldungsfenster bzw. den obersten Dialog (aui_dialog.gd).
+# Muster (Performance-Fahrplan 4 S7): jeder gebaute Dialog bleibt gepackt liegen (_packs), auch über den Weltwechsel. Die 48 Dialoge
+# des HUD zu lesen und zu bauen kostete jedes Mal ~370 ms, aus dem Muster ~35 ms; prepare() baut eines auf Vorrat (hud.gd
+# warm_dialogs in der Figurenauswahl). Bilder und Schriften teilen sich alle Manager.
 # ====================================================
 
 const Dialog = preload("aui_dialog.gd")
@@ -42,6 +45,11 @@ const SIZE_MIN = 0.5 # Grenzen von size_factor
 const SIZE_MAX = 1.5
 
 enum {MB_OK, MB_OKCANCEL, MB_YESNO}
+
+static var _packs = {} # Sprache|Dialog-Datei (klein) -> PackedScene des gebauten Inhalts
+static var _props = {} # Klasse -> Eigenschaften mit einem Objekt (_object_props)
+static var _textures = {} # Bilder und Schriften aller Manager (angelica_ui_builder.gd)
+static var _fonts = {}
 
 var ui # angelica_ui.gd
 var builder # angelica_ui_builder.gd
@@ -110,6 +118,8 @@ func setup(data_root: String, lang: String) -> String:
 	ui = load(UI).new(data_root, lang)
 	builder = load(UI_BUILDER).new(ui)
 	builder.save_files = false
+	builder._textures = _textures
+	builder._fonts = _fonts
 	_msg_strings = ui.read_string_table("MsgBox.stf")
 	return ""
 
@@ -161,15 +171,76 @@ func dialog(file_name: String) -> Dialog:
 	var key = file_name.get_file().to_lower()
 	if _by_file.has(key):
 		return _by_file[key]
-	var d = ui.read_dialog(file_name)
-	if d.is_empty():
+	var content = _content(file_name)
+	if content == null:
 		_warn("Dialog %s nicht gefunden" % file_name)
 		return null
-	var dlg = _wrap(builder.build_dialog(d))
+	var dlg = _wrap(content)
 	dlg.layout_pos = _layout.get(key, Vector2i(-1, -1))
 	_by_file[key] = dlg
 	_place(dlg)
 	return dlg
+
+# Inhalt eines Dialogs: aus dem Muster, beim ersten Mal gebaut und als Muster gepackt (null = Datei fehlt)
+func _content(file_name: String) -> Control:
+	var key = _pack_key(file_name)
+	if _packs.has(key):
+		return _packs[key].instantiate()
+	var d = ui.read_dialog(file_name)
+	if d.is_empty():
+		return null
+	var c: Control = builder.build_dialog(d)
+	_packs[key] = _pack(c)
+	return c
+
+func _pack_key(file_name: String) -> String:
+	return language + "|" + file_name.to_lower()
+
+# Muster auf Vorrat bauen; false = gab es schon
+func prepare(file_name: String) -> bool:
+	if _packs.has(_pack_key(file_name)):
+		return false
+	var c = _content(file_name)
+	if c != null:
+		c.free()
+	return c != null
+
+static func _pack(c: Control) -> PackedScene:
+	var nodes = [c]
+	_own_children(c, nodes)
+	for n in nodes:
+		if n != c:
+			n.owner = c
+		for prop in _object_props(n):
+			var r = n.get(prop)
+			# je Dialog eigene: das HUD ändert sie, Knopf-Gruppen dürfen nicht über zwei Dialoge gehen
+			if r is StyleBox or r is ButtonGroup or r is AtlasTexture or r is Material or r is LabelSettings:
+				r.resource_local_to_scene = true
+	var p = PackedScene.new()
+	p.pack(c)
+	for n in nodes:
+		n.owner = null
+	return p
+
+# Eigenschaften, die ein Objekt halten - je Klasse einmal gesucht (alle Listen abzufragen kostete ~0,5 s für das HUD)
+static func _object_props(n: Node) -> PackedStringArray:
+	var key = n.get_class()
+	if not _props.has(key):
+		var names = PackedStringArray()
+		for p in n.get_property_list():
+			if p["type"] == TYPE_OBJECT and p["name"] != "script":
+				names.append(p["name"])
+		_props[key] = names
+	return _props[key]
+
+# ohne die internen Kinder (Rollbalken, Auswahllisten) und den Timer eines Tree: die macht Godot beim Erzeugen selbst, gepackt
+# gäbe es sie doppelt
+static func _own_children(n: Node, out: Array) -> void:
+	if n is Tree:
+		return
+	for c in n.get_children():
+		out.append(c)
+		_own_children(c, out)
 
 func show_dialog(dlg: Dialog) -> void:
 	if dlg == null:

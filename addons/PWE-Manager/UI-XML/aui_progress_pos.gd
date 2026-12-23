@@ -7,9 +7,10 @@ extends TextureRect
 # seine Größe, auch wenn der Balken gestreckt wird.
 # ====================================================
 
-var margin = Rect2() # FillMarginLeft / Top als position, FillMarginRight / Bottom als size
-var vertical = false
-var reverse = false
+# gespeichert, damit sie in einem gepackten Dialog erhalten bleiben (aui_manager.gd _packs)
+@export_storage var margin = Rect2() # FillMarginLeft / Top als position, FillMarginRight / Bottom als size
+@export_storage var vertical = false
+@export_storage var reverse = false
 
 
 func _ready() -> void:

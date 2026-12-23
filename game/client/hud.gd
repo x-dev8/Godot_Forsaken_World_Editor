@@ -520,9 +520,15 @@ class CoolOverlay extends Control:
 	func _ready() -> void:
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 		clip_contents = true
+		set_process(is_visible_in_tree())
+	# in einem geschlossenen Fenster steht die Uhr (135 Plätze, die meisten im K-Fenster)
+	func _notification(what: int) -> void:
+		if what == NOTIFICATION_VISIBILITY_CHANGED and is_inside_tree():
+			_t = REFRESH
+			set_process(is_visible_in_tree())
 	func _process(delta: float) -> void:
 		_t += delta
-		if _t < REFRESH or not is_visible_in_tree():
+		if _t < REFRESH:
 			return
 		_t = 0.0
 		var id = int(get_parent().get_meta("skill", 0))
@@ -830,9 +836,7 @@ func setup(data_root: String, p_language: String, p_skin: int, p_map: String, wo
 		skin = 3 - skin
 		if aui.load_layout("%dgameui" % skin) == 0:
 			return "Dialog-Liste gameui fehlt"
-	for short in SHOWN + TARGETS.values() + [MENU, NPC, QUEST, QUEST_DES, INVENTORY, CHARACTER, PROGRESS, REVIVE, SKILLS, NEW_SKILLS,
-			BASE_SKILLS, TALENT_HINT, LVUP, DESTROY, CHARACTER_DETAIL, QUEST_OPTION, QUEST_MINION_OPTION, SETTINGS, SETTINGS_VIDEO,
-			MIDMAP, TRANSFER, ZONE] + BAR_DIALOGS.slice(2) + ClassBars.DIALOGS:
+	for short in _dialog_shorts():
 		var d = aui.dialog(_dialog_file(short))
 		if d == null:
 			warnings.append("Dialog %s fehlt" % _dialog_file(short))
@@ -881,6 +885,26 @@ func dlg(short: String):
 	return dialogs.get(short)
 
 # Datei eines Dialogs: <Skin><Name>.xml; fehlt sie (SKINLESS), die des anderen Skins bzw. die ohne Ziffer
+static func _dialog_shorts() -> Array:
+	return SHOWN + TARGETS.values() + [MENU, NPC, QUEST, QUEST_DES, INVENTORY, CHARACTER, PROGRESS, REVIVE, SKILLS, NEW_SKILLS,
+		BASE_SKILLS, TALENT_HINT, LVUP, DESTROY, CHARACTER_DETAIL, QUEST_OPTION, QUEST_MINION_OPTION, SETTINGS, SETTINGS_VIDEO,
+		MIDMAP, TRANSFER, ZONE] + BAR_DIALOGS.slice(2) + ClassBars.DIALOGS
+
+# Die Dialoge des HUD auf Vorrat bauen, je Bild einen (login_screen.gd in der Figurenauswahl): so ist auch das erste Betreten
+# schneller. go_on: () -> bool, false bricht ab (der Rest entsteht dann wie bisher beim Betreten)
+static func warm_dialogs(tree: SceneTree, data_root: String, p_language: String, p_skin: int, go_on: Callable) -> void:
+	var h = new()
+	h.aui = AuiManager.new()
+	if h.aui.setup(data_root, p_language) == "":
+		h.skin = p_skin if h.aui.load_layout("%dgameui" % p_skin) != 0 else 3 - p_skin
+		for short in _dialog_shorts():
+			if not go_on.call():
+				break
+			if h.aui.prepare(h._dialog_file(short)):
+				await tree.process_frame
+	h.aui.free()
+	h.free()
+
 func _dialog_file(short: String) -> String:
 	var base: String = SKINLESS.get(short, short)
 	if SKINLESS.has(short):
