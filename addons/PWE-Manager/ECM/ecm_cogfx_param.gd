@@ -9,9 +9,12 @@ extends Node
 # Pos2Enable rechnet der Blitz sie ohne GFX- und KeyPoint-Matrix (UpdateVertex: matTran = Identity).
 # Hier wird sie in den Raum des Blitz-Meshes umgerechnet, dessen Shader sie dann unverändert nimmt.
 # Läuft nach der Animation (PROCESS_PRIORITY), damit der Blitz nicht einen Frame hinterherhängt;
-# auch im Editor. Den Node legt der ECM-Import unter der GFX an (ecm_cogfx.gd).
+# auch im Editor. Den Node legt der ECM-Import unter der GFX an (ecm_cogfx.gd). Im Client ersetzt ihn mit der GFX der
+# Platzhalter des Effekt-Managers (Runtime/fw_gfx_slot.gd links); hier nur noch Editor und Knoten-GFX. Die Lage der Haken
+# liefert bei GPU-Figuren die Bank - ihr Skelett steht in der Ruhelage (Blitze sonst meterweit vom Modell weg).
 # ====================================================
 
+const GpuAnim = preload("angelica_gpu_anim.gd")
 const PROCESS_PRIORITY = 100 # nach AnimationPlayer (0): Bone-Posen sind schon gesetzt
 
 ## Skelett des Modells (Hooks sind Bones darin)
@@ -40,7 +43,7 @@ func update_links() -> void:
 		var bone = _bone(sk, str(link.get("bone", "")))
 		if bone < 0:
 			continue
-		var world = sk.global_transform * sk.get_bone_global_pose(bone).origin
+		var world = sk.global_transform * GpuAnim.bone_pose(sk.get_parent(), sk, bone).origin
 		var local = mesh.global_transform.affine_inverse() * world
 		var uniform = StringName(link.get("uniform", ""))
 		if mat.get_shader_parameter(uniform) != local:

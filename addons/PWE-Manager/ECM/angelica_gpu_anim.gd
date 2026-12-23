@@ -250,6 +250,17 @@ static func bone_pose(model: Node, sk: Skeleton3D, bone: int) -> Transform3D:
 	var f = figure_of(model)
 	return f.bone_pose(bone) if f != null else sk.get_bone_global_pose(bone)
 
+# Orte mehrerer Knochen jetzt (Skelett-Raum) wie bone_pose(...).origin, für Haken ohne ihre Drehung zu rechnen (je Bild:
+# Blitz-Endpunkte, Runtime/fw_gfx_slot.gd)
+static func bone_origins(model: Node, sk: Skeleton3D, bones: PackedInt32Array) -> PackedVector3Array:
+	var f = figure_of(model)
+	if f != null:
+		return f.bone_origins(bones)
+	var out = PackedVector3Array()
+	for b in bones:
+		out.append(sk.get_bone_global_pose(b).origin)
+	return out
+
 # Diesem Knochen folgt jetzt etwas (BoneAttachment3D, Effekt am Haken über den Effekt-Manager): bei GPU-Figuren das
 # Skelett an dieser Stelle mitführen (Figure.sync_hooks)
 static func follow(model: Node, bone: int) -> void:
@@ -739,6 +750,17 @@ class Bank extends RefCounted:
 		var x1 = _xform(_hook_data, (mini(y0 + 1, last) * nb + int(hook_index[b])) * 12)
 		return x0.interpolate_with(x1, k)
 
+	# Ort eines Haken-Knochens (hook_index) in den Zeilen y0 und y1, dazwischen k
+	func hook_origin(b: int, y0: int, y1: int, k: float) -> Vector3:
+		var nb = hooks.size()
+		var i = int(hook_index[b])
+		var o = (y0 * nb + i) * 12
+		var v = Vector3(_hook_data[o + 3], _hook_data[o + 7], _hook_data[o + 11])
+		if k < 0.0001:
+			return v
+		o = (y1 * nb + i) * 12
+		return v.lerp(Vector3(_hook_data[o + 3], _hook_data[o + 7], _hook_data[o + 11]), k)
+
 	func material(src: Material, mesh: int) -> ShaderMaterial:
 		var key = [src, mesh]
 		if _mats.has(key):
@@ -868,6 +890,16 @@ class Figure extends RefCounted:
 			if x != null:
 				return x
 		return sk.get_bone_global_pose(b)
+
+	# Orte mehrerer Knochen jetzt wie bone_pose(b).origin
+	func bone_origins(bones: PackedInt32Array) -> PackedVector3Array:
+		var out = PackedVector3Array()
+		var p = row()
+		var y0 = int(floor(p))
+		var y1 = mini(y0 + 1, int(_a.x + _a.y))
+		for b in bones:
+			out.append(bank.hook_origin(b, y0, y1, p - y0) if current != "" and bank.hook_index.has(b) else bone_pose(b).origin)
+		return out
 
 	# Knochen mit BoneAttachment3D im Skelett auf die gebackene Lage setzen (Takt nur im Bild, anim_view.gd)
 	func sync_hooks() -> void:
