@@ -205,12 +205,14 @@ func _hurt_attack() -> void:
 
 func _stands() -> void:
 	var p = _npc(PRAETORIANER, true)
+	p._idle_c = 0.0 # sonst gewürfelt bis 14 s: die Leerlauf-Bewegung nach 15 s fiele manchmal in den Test
 	for i in 40:
 		_tick(p, STEP)
 	_check("Adler-Prätorianer steht mit 站立 in Schleife (spielt '%s', endlos %s)" % [p.act_now(), str(p._act_n < 0)],
 		p.act_now() == "站立" and p._act_n < 0)
 	p.free()
 	var w = _npc(MUMIE, true)
+	w._idle_c = 0.0
 	var len = w._len("站立")
 	var first = w.act_now()
 	for i in int((len + 0.5) / STEP):

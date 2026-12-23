@@ -278,6 +278,16 @@ const LTN_LIST = [
 	["策划联入/乐章激昂.gfx", true],
 	["人物/技能/刺客/buff秘术痛电弧合.gfx", true],
 ]
+# Kopien an Partikeln im Shader des Effekt-Managers (G5, copies.rs) gegen die Kind-Instanzen des Prozessor-Wegs: wie RIBBON_LIST
+const COPY_LIST = [
+	["怪物/怪物身上效果/噩梦精华.gfx", true], # Albtraum-Essenz: 5 Gitter je Kopie, Facing
+	["策划联入/魔法盾.gfx", false], # Magieschild: 325 Kopien, 3 Decals (und Partikel in Kind-Instanzen)
+	["场景/自然/沙坑.gfx", false], # 654 Decals auf dem Sand
+	["场景/浮空基地/建筑光球.gfx", true], # Ringe 140 und Gitter mit Bildfolge, Warp-Gitter
+	["怪物/技能/光明3群体.gfx", false], # Decal 101 mit Bildfolge 6 x 6
+	["怪物/怪物身上效果/塞拉西身体.gfx", true], # Decals mit RotFromView
+	["人物/技能/血袭者/浸影行径_循环.gfx", false], # Decals ohne Ende (TimeSpan -1), Farbstufen, Ringe mit Bahn
+]
 # Einträge der GFX_LIST, die mit Absicht anders laufen als die Knoten (wie das Original): Abspieler gegen Manager, die Knoten
 # nur zur Auskunft - Warp-Band (S3j) nur im gezeigten Stück, die Knoten zeichnen das ganze Netz
 # deckend und überdecken dort das andere Band
@@ -428,6 +438,10 @@ func _run() -> void:
 	for j in LTN_LIST.size():
 		if not _skip(base + j):
 			await _compare_ribbons(base + j, LTN_LIST[j][0], LTN_LIST[j][1], 0.35, GPU_MAX_MEAN, "Blitze")
+	base += LTN_LIST.size()
+	for j in COPY_LIST.size():
+		if not _skip(base + j):
+			await _compare_ribbons(base + j, COPY_LIST[j][0], COPY_LIST[j][1], 0.35, GPU_MAX_MEAN, "Kopien")
 	if bench:
 		await _bench(GFX_LIST[BENCH_GFX])
 	await _finish()
@@ -682,10 +696,14 @@ func _compare_container(idx: int, path: String, what := "Container", info := fal
 	for s in 48:
 		mgr.set_time(h, length * s / 47.0)
 		mgr.advance(0.0)
+		ref.set_time(hr, length * s / 47.0)
+		ref.advance(0.0)
 	for s in 48:
 		mgr.set_time(h, length * s / 47.0)
 		mgr.advance(0.0)
-		_collect_spheres(mgr, h, spheres)
+		ref.set_time(hr, length * s / 47.0)
+		ref.advance(0.0)
+		_collect_spheres(ref, hr, spheres) # der Prozessor-Weg hat für jede Kopie an einem Partikel eine Kind-Instanz
 		_model_spheres(mgr, h, spheres)
 	var box = AABB()
 	for k in spheres.size():

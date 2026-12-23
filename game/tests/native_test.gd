@@ -98,6 +98,8 @@ const CONTAINER_GFX = ["人物/技能/牧师/神族_冷若冰霜大冰块整体�
 # DummyEle: Kopien an den Partikeln (Facing, gebunden, ungebunden)
 const DUMMY_GFX = ["怪物/怪物身上效果/npc牧琳风舞蝴蝶.gfx", "怪物/怪物身上效果/npc精灵新手村祭祀师.gfx",
 	"人物/技能/牧师/冰封世界吟唱手上效果.gfx", "怪物/通用/睡觉z.gfx"]
+# Kopien im Shader (G5) -> die Unter-GFX braucht daneben noch Kind-Instanzen
+const SHADER_COPY_GFX = {"怪物/怪物身上效果/噩梦精华.gfx": false, "策划联入/魔法盾.gfx": true, "场景/自然/沙坑.gfx": false}
 const DummyDriver = preload("res://addons/PWE-Manager/GFX/gfx_dummy_particles.gd")
 const RIBBON_GFX = "怪物/怪物身上效果/npc威尼斯卫兵刀光1.gfx" # Band 110: Klingen-Spur (Bind 0, SegLife 500, ohne eigene Bewegung)
 const WARP_LTN_GFX = "人物/飞行/狼人_败坏之攫_锁链.gfx" # 2 Blitze 150 mit "Warp: 1" - im Original ohne Warp (normal gezeichnet)
@@ -176,6 +178,7 @@ func _run() -> void:
 		_check_g3()
 		_check_containers()
 		_check_dummies()
+		_check_copies()
 		_check_ribbons()
 		_check_s3a()
 		_check_s3b()
@@ -1236,6 +1239,9 @@ func _check_s3k() -> void:
 				shown += 1
 				var hs = m.model_nodes(k)
 				ready += 1 if hs.is_empty() or (hs[0].visible and hs[0].driver._model != null) else 0
+		if m.dummy_kids(h, 0).is_empty(): # nur Decals, Gitter, Ringe: ganz im Shader (G5, copies.rs)
+			shown = m.copy_stats()[0]
+			ready = shown
 		m.stop(h)
 		_check("S3h: Kopien an Partikeln %s: vorbereitet %s, gezeigt %d (erwartet %d, bereit %d), nach stop laufend %d" % [p, prepared, shown,
 			COPY_GFX[p], ready, m.live_count()], prepared and shown == COPY_GFX[p] and ready == shown and m.live_count() == 0)
@@ -1789,6 +1795,7 @@ func _check_dummies() -> void:
 	var m: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
 	m.add_pack(FwGfx.open_pack(built["data"]))
 	root.add_child(m)
+	m.gpu_copies = false # die Rechnung je Kopie, an Kind-Instanzen abzulesen
 	m.set_process(false)
 	for path in DUMMY_GFX:
 		var key = path.to_lower()
@@ -1859,6 +1866,62 @@ func _check_dummies() -> void:
 			and worst[2] <= 1e-4 and after == 0)
 	m.release()
 	m.free()
+
+# G5: Decals, Gitter und Ringe der Kopien im Shader (copies.rs) - gleich viele Kopien wie Kind-Instanzen, die es nur noch gibt, wo
+# die Unter-GFX mehr enthält (Partikel ...); mehrere GFX teilen sich eine Zeile je Element; nach stop ist nichts übrig
+func _check_copies() -> void:
+	var built: Dictionary = ClassDB.class_call_static(CLASS, "build_pack", _texts_with_subs(SHADER_COPY_GFX.keys()))
+	var mgrs = []
+	for on in [true, false]:
+		var m: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
+		m.gpu_copies = on
+		m.add_pack(FwGfx.open_pack(built["data"]))
+		root.add_child(m)
+		m.set_process(false)
+		mgrs.append(m)
+	for path in SHADER_COPY_GFX:
+		var key = path.to_lower()
+		var hs = [[], []]
+		var ok = true
+		for k in 2:
+			ok = FwGfx.prepare(mgrs[k], key) and ok
+			for n in 3:
+				hs[k].append(mgrs[k].play(key, Transform3D(Basis.IDENTITY, Vector3(n * 2.0, 0, 0))))
+		var other = 0
+		var top = 0
+		var usec = [0, 0]
+		var length = maxf(1500.0, float(mgrs[0].loop_length_ms(key)))
+		for s in 60:
+			for k in 2:
+				for h in hs[k]:
+					mgrs[k].set_time(h, s * length / 40.0)
+				mgrs[k].advance(0.0)
+				usec[k] += int(mgrs[k].last_update_usec())
+			var shown = 0
+			for h in hs[1]:
+				for kid in _all_dummy_kids(mgrs[1], h):
+					shown += int(mgrs[1].is_shown(kid))
+			top = maxi(top, shown)
+			other += int(shown != int(mgrs[0].copy_stats()[0]))
+		var kids = [_all_dummy_kids(mgrs[0], hs[0][0]).size(), _all_dummy_kids(mgrs[1], hs[1][0]).size()]
+		for k in 2:
+			for h in hs[k]:
+				mgrs[k].stop(h)
+			mgrs[k].advance(0.0)
+		_check("Kopien im Shader %s: vorbereitet %s, bis %d Kopien, Bilder mit anderer Zahl %d, Kind-Instanzen je GFX %d statt %d, Prozessor je Bild %d statt %d µs, nach stop %d Kopien / %d Instanzen" % [
+			path, ok, top, other, kids[0], kids[1], usec[0] / 60, usec[1] / 60, mgrs[0].copy_stats()[0], mgrs[0].live_count()],
+			ok and top > 0 and other == 0 and kids[1] > 0 and (kids[0] > 0) == bool(SHADER_COPY_GFX[path])
+			and mgrs[0].copy_stats()[0] == 0 and mgrs[0].live_count() == 0)
+	for m in mgrs:
+		m.release()
+		m.free()
+
+# Kind-Instanzen an den Partikeln aller Emitter einer Instanz
+func _all_dummy_kids(m: Node3D, h: int) -> Array:
+	var out = []
+	for n in 16:
+		out.append_array(Array(m.dummy_kids(h, n)))
+	return out
 
 # Bänder 110: Spur an einem bewegten Knoten (Lage-Geschichte), Warp-Band und Warp-Blitz nativ (S3j)
 func _check_ribbons() -> void:
