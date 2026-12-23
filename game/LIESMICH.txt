@@ -173,36 +173,31 @@ Aufbau
                           Modell aus der umgewandelten Szene); GFX, deren Textur in den Spieldaten fehlt, nativ (weiß mal Farbe
                           wie das Original); alle 1.730 Fertigkeits-GFX nativ; Modelle auf der Grafikkarte (G5): Lage, Farbe und Bild der
                           Aktion gleich dem Halter (gpu_models = false), gebackene Knochen gegen das Skelett, kein
-                          Fertigkeits-Modell mehr am Halter, keine neue Shader-Variante; ohne Server
-  tests/node_gfx.gd       baut eine GFX als Knoten-Szene (nur noch für Vergleiche in den Tests, bis Schritt K4 der GFX-Player-Skizze)
-  tests/native_compare.gd Bildvergleich Knoten-GFX <-> native Laufzeit (Performance-Fahrplan-3 N2), mit Fenster: 14 Decal-GFX
-                          (dazu ein Zielring mit MatchSurface), 7 Partikel-GFX (C2a), 3 Warp-GFX vor einem Schachbrett und
-                          2 Ring-GFX (G8a), 7 Band-GFX (110), 6 Gitter-GFX (210), 5 Kurven-Partikel-GFX (125, S3b; eine davon
-                          Knoten gegen Manager: CPU_UNSTABLE), 9 Blitz-GFX (150 / 152, S3c; ohne Ausschlag, 152 um 0,37 ms
-                          versetzt), 5 GFX mit Warp an Bändern bzw. "Warp: 1" an Blitzen (normal) vor dem Schachbrett
-                          (S3j), 6 GFX mit Warp wie das Original (Treibwind, Meditations-Treffer, Decal 101 / 100,
-                          fallendes Wasser, 3D-Partikel) vor dem Schachbrett je 6 Zeitpunkte,
-                          Rauschen mit Amplitude 0, dazu Effekt-Manager (Partikel dort auf der GPU, G3: Grenze GPU_MAX_MEAN gegen den Abspieler auf dem Prozessor); 4 Container-GFX
-                          (200) und 3 DummyEle-GFX nur über den Manager gegen die Knoten-GFX (Unter-GFX als Kind-Instanzen)
-                          = Abspieler; 7 BindEle-GFX (S3b, nativ wie das Original) nur Abspieler gegen Manager, die Knoten
-                          ohne BindEle zur Auskunft; 7 Modell-GFX (160, S3d; seit G5 auf der Grafikkarte) über den Manager gegen die Knoten (feine Texturen:
-                          Maß ist das Eigenrauschen, dieselben Knoten mit der Kamera um 0,1 Bildpunkte gedreht); 7 + 4
-                          Pixel-Shader-GFX (S3f) und 2 Pfad-GFX (S3g) über den Manager gegen die Knoten; 5 GFX mit
-                          Decals / Partikel-Emittern / Bändern auf Pfaden, das Warp-Band Nr. 54
-                          (S3j) wie das Original nur Abspieler gegen Manager, die Knoten zur Auskunft (ebenso GFX mit Bändern
-                          110, wo sie abweichen: RIBBON_WHY); 12 GFX mit Bändern, 16 mit Blitzen (mit Rauschen) und 7 mit Kopien an
-                          Partikeln (Decals, Gitter, Ringe der Unter-GFX, copies.rs) Grafikkarte gegen Prozessor (G5, auch in
-                          Bewegung, mit Prozessor-Zeit je Bild); 7 GFX der letzten
-                          Arten (180, 190, 211: S3i / S3k; Partikel ohne Textur), 1 Modell mit FacingDir, 6 GFX (122, 220, 230, Bänder an
-                          Partikeln) und 3 mit Kopien an Partikeln zur Auskunft (die Knoten zeigen sie nicht wie das
-                          Original); --ab= / --bis= nur ein Teil der Liste (mehrere Läufe nebeneinander); --bench: 300 Kopien (gebündelt gezeichnet = 300 Abspieler, C3)
-                          (Knoten, Abspieler, Manager), Bildzeit und Anlegen; in run_all
-                          als "nativbild" (nur mit Fenster: --full oder --variant=)
+                          Fertigkeits-Modell mehr am Halter, keine neue Shader-Variante; Reihenfolge, Mischen, Alpha-Test, Auflösen, Fließen
+                          und Ende der GFX aus dem Video-Vergleich (Stich der Qual, Ermorden, Feuerball, Kehlenschnitt; bis K4
+                          im Welt-Test); Vergleiche "wie die Knoten" gegen reference/values.bin; ohne Server
+  tests/native_compare.gd Bildvergleich der nativen Laufzeit mit abgelegten Bildern, mit Fenster (165 GFX in gut 2 min je Renderer).
+                          Seit K4 (2026-12-23) baut er keine Knoten-GFX mehr: tests/reference/ hält je Renderer ein Bild zu 6 Zeiten
+                          (vulkan.json / opengl.json: Kamera, Zeiten, Prüfsumme des GFX-Textes, Herkunft). Herkunft "knoten" = Bild der
+                          alten Knoten-Technik (Vorlage für das Aussehen), "nativ" = die Knoten zeigten dort etwas anderes als das
+                          Original, abgelegt ist das native Bild. Nummern 0 - 123 alle Element-Arten (Decals, Partikel, Warp vor
+                          einem Schachbrett, Ringe, Bänder, Gitter, Blitze, Container, Modelle, Pixel-Shader, Pfade), 124 - 155
+                          Grafikkarte = Prozessor (Bänder, Blitze, Kopien; auch in Bewegung), 156 - 164 Feuerball, Blitzschläger-
+                          Klinge, Drachen-Blitz, Kehlenschnitt, Stich der Qual, Ermorden, Bildblätter mit 6 Spalten. Jede GFX dazu
+                          Effekt-Manager = Abspieler. Geänderte GFX (Spieldaten, GFX_Edit): nur ein Hinweis.
+                          --ablegen: fehlende Bilder ablegen; --ablegen=neu mit --only= / --ab= / --bis=: nach einer gewollten
+                          Änderung neu ablegen (Bilder mit --shots=<Ordner> vorher ansehen); --bench: 300 Kopien (Abspieler,
+                          Manager), Bildzeit und Anlegen; in run_all als "nativbild" (nur mit Fenster: --full oder --variant=)
+  tests/reference/        Vergleichsbilder (je Renderer 130, zusammen 8 MB; .gdignore) und values.bin (Zahlen der Knoten-Technik für
+                          native_test.gd: Lichter, Container, Kopf, Modelle, Pfade)
+  tests/nodes/            node_images.gd und node_values.gd: bauen die Knoten-GFX noch, vergleichen sie mit der nativen Laufzeit und
+                          schreiben mit --ablegen die Dateien in reference/ - fallen mit K5 zusammen mit der Knoten-Technik weg
+  tests/old_import/       Stellvertreter für Knoten-GFX in Szenen alter Importe (native_test, world_test)
   tests/fx_bench.gd       Effekt-Prüfstand (Performance-Fahrplan-2 P8, kein Teil von run_all): Magier Stufe 80 bei den Wildschweinen
                           in s9 zaubert Feuerball, Eispfeil, Arktische Wut, Finsterer Schutz je 3 Mal, eine Kriegerin daneben Hieb,
                           Blitzschläger, Böser Wächter; je Zauber längstes Bild, Bilder > 33 ms, Pipeline-Übersetzungen, Nachladen,
                           Treffer (--fx_store=aus, --vsync=aus, --out=<json>); braucht einen Testserver mit debug_commands
-  tests/world_test.gd     Test der Welt mit NPCs, HUD, Quests, Autoroute, Inventar, Kampf, Fertigkeiten, Shylias Markt, Gegenständen, Quest-Popups, Quest-Würfeln mit Ort und GFX, Fertigkeiten ohne Nachladen, Einstellungen und Musik, Gebietskarte, Teleportstein, Weltwechsel, Autoroute über Teleporter (222 Prüfungen), braucht einen Server und die
+  tests/world_test.gd     Test der Welt mit NPCs, HUD, Quests, Autoroute, Inventar, Kampf, Fertigkeiten, Shylias Markt, Gegenständen, Quest-Popups, Quest-Würfeln mit Ort und GFX, Fertigkeiten ohne Nachladen, Einstellungen und Musik, Gebietskarte, Teleportstein, Weltwechsel, Autoroute über Teleporter (320 Prüfungen), braucht einen Server und die
                           importierte s9 (mit dem Map-Import ab Schritt 7, sonst fehlen die Modelle)
   tests/skill_data_test.gd  Test der Fertigkeiten-Daten (9 Prüfungen: Formeln, Effekte, Startfertigkeiten
                           gegen die Spieltexte), ohne Server

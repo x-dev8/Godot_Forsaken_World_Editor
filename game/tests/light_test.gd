@@ -26,7 +26,7 @@ const ML = preload("res://addons/PWE-Manager/ECM/angelica_model_light.gd")
 const LITMODEL = preload("res://addons/PWE-Manager/ECM/angelica_litmodel.gdshader")
 const Buildings = preload("res://addons/PWE-Manager/MAP/angelica_buildings.gd")
 const HUD = "res://game/client/hud.gd"
-const GFX_SCRIPT = "res://addons/PWE-Manager/GFX/gfx_data_node.gd"
+const GFX_SCRIPT = "res://addons/PWE-Manager/GFX/gfx_model_160.gd" # ein Skript der Effekte (angelica_model_light.gd _is_gfx)
 const PIXEL_TOLERANCE = 3
 
 var checks = 0

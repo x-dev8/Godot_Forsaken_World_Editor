@@ -38,11 +38,9 @@ extends SceneTree
 # zeigt 15396 ohne den Blut-Effekt mit grauem "!" und mit ihm gelb (B20, als Werwolf geprüft). Quest-Würfel mit Ort (B22):
 # die Giftige Bombe außerhalb ihres Orts nennt per Rechtsklick die Richtung, ohne sie zu benutzen; Richtungen an mehreren
 # Stellen, Hinweis-Modell in der Nähe, der Samen (s31) auf s9 "nicht auf dieser Karte".
-# GFX (B10): im Feuerball zeichnet das Warp-Element zuerst, der Kern zuletzt, der Warp zeigt nur das verschobene Bild;
-# der Treffer einer Sofort-Fertigkeit spielt keine gemerkte Aktion einer anderen Fertigkeit ab; das Überfall-GFX bekommt die
+# GFX (B10; Reihenfolge, Farben und Shader der Elemente prüft seit K4 native_test.gd, ihr Bild native_compare.gd): der Treffer einer Sofort-Fertigkeit spielt keine gemerkte Aktion einer anderen Fertigkeit ab; das Überfall-GFX bekommt die
 # Lage-Geschichte; das Waffenregal glitzert, solange seine Quest läuft, Sammeln spielt die Aktion der Vorlage (am Boden, Art
-# 0: nur die Schleife); Stufenaufstieg mit GFX und Klang; die Blitzschläger-Klinge tauscht U / V erst nach dem Bild der Folge,
-# der Drachen-Blitz rechnet seinen Ausschlag in Weltmaßen; GFX aus alten Importen baut der Client mit dem aktuellen Code neu
+# 0: nur die Schleife); Stufenaufstieg mit GFX und Klang; GFX aus alten Importen stellt der Client auf Platzhalter um
 # (künstlich veraltete Modell-Szene, getauschter Karten-Effekt); GFX-Shader der Map aus gemeinsamen Dateien, gleicher Text =
 # ein Objekt, Vorwärmen nur mit GL (Performance-Fahrplan P1); Gebäude-Kollision aus der beim Import gespeicherten Datei (P2b).
 # Seelenmünzen (Z4): Inventar-Zeile Lab_BindMoney / Txt_BindMoney0..3 sichtbar (Hinweis aus dem XML), Wert aufgeteilt
@@ -76,9 +74,7 @@ extends SceneTree
 # Treffer, Mana, Abklingzeit-Uhr, gleich wieder -> "noch nicht bereit", nach 3 s bereit, der Angriff startet mit der Aktion
 # und der Treffer wird an ihn gebunden); Magier-Feuerball an einer gebauten Figur (Aktion nachgebaut, Feuer in der Hand,
 # Feuerball fliegt mit elapsed sofort; mit launch zum Angriffspunkt ohne Meldung, Wirkung erst mit ihr); Aktions-GFX blenden am
-# Ende aus und laufen nur einmal (Stich der Qual ohne Neustart, Video-Fahrplan V7), Farben der Schichten wie das Original,
-# ganz durchsichtige (Unter-)GFX unsichtbar (Ring von Ermorden), Bildfolgen ab StartTime (Kehlenschnitt), Auflöse-Shader
-# 溶解*.sdr eingestellt (Lykan-Kehlenschnitt), Fließen 流动.sdr und die Modell-Arten 高光 / streamlight eingestellt;
+# Ende aus;
 # ohne Ausrüstung bei den Giftjagdhunden sterben (Win_Message4), "Wiederbeleben"
 # bringt die Figur zum Wiederbelebungspunkt.
 # NPCs und Monster: erscheinen mit Modell (importiert oder, wenn nicht, zur Laufzeit gebaut), Lady Vestry
@@ -114,9 +110,7 @@ const CustomItems = preload("../common/custom_items.gd")
 var server_dir = "" # Ordner des laufenden Test-Servers (run_all.gd --server_dir): Tageszeit von Hand
 const MirrorView = preload("../client/mirror_view.gd")
 const ModelLight = preload("res://addons/PWE-Manager/ECM/angelica_model_light.gd")
-const Gfx = preload("res://addons/PWE-Manager/GFX/gfx_data_node.gd")
-const GfxParserScript = preload("res://addons/PWE-Manager/GFX/gfx_parser.gd")
-const NodeGfx = preload("node_gfx.gd") # Knoten-GFX der Editor-Seite (bis K4) bauen
+const OLD_GFX = preload("old_import/gfx_data_node.gd") # Stellvertreter für Knoten-GFX alter Importe
 const LensFlare = preload("res://game/client/lens_flare.gd")
 const SneakFade = preload("res://game/client/sneak_fade.gd")
 const VESTRY = 14429
@@ -1512,11 +1506,8 @@ func _mage_projectile(w) -> void:
 		hit_at[0] - t0], pts.size() == 1 and str(pts[0][1]).ends_with("法系普攻3.att") and flew and fly_ms >= 580 # 600 ms - ein Bild Spielraum (Bildtakt)
 		and hit_at[0] - t0 > fly_ms and w.attack_fx.importer.written.is_empty())
 	holder.queue_free()
-	_gfx_order(w)
+	_wind_trail(w)
 
-# GFX-Reihenfolge und Warp (B10): im Feuerball 飞火球 zeichnet das Warp-Element (云团03, Warp 1) zuerst, die übrigen in der
-# Reihenfolge der Datei - der Kern (101 火球, letztes Element, Priority 0) zuletzt statt unter den Wolken; der Warp-Shader zeigt
-# nur das verschobene Bild (Formel des Originals, ohne Mip-Wahl), nie die Farbe der Textur; Partikel-Größe mit dem GFX-Maßstab
 # Alte Importe (B10 Teil 4): beim Laden neu gebaute Modelle / Karten-Effekte zählen, Warteschlange leer; dazu der Weg selbst
 # an einer künstlich veralteten Modell-Szene (Stempel entfernt: CoGfx neu, Stempel aktuell) und einem getauschten Karten-Effekt
 # Nebel und Sichtweite (Performance-Fahrplan P5-B): am Start von s9 der Standardbereich (Tag 50 - 200 m, #66b5c6), Sichtstufe 3
@@ -2139,9 +2130,15 @@ func _message_box(h):
 			return c
 	return null
 
-# Alte Importe (vor K1, nur im Projekt) mit Knoten-GFX nachgestellt: ein Modell mit CoGfx und eine Kachel mit einem Karten-Effekt -
+# Alte Importe (vor K1, nur im Projekt) mit Knoten-GFX nachgestellt (Stellvertreter old_import/): ein Modell mit CoGfx und eine Kachel mit einem Karten-Effekt -
 # der Client stellt beide beim Laden auf Platzhalter um (gfx_refresh.gd refresh_model, attack_fx.gd nativize_tree); eine neue
 # Kachel (Stempel an der Wurzel) bleibt unberührt
+static func _old_gfx(path: String) -> Node3D:
+	var n = Node3D.new()
+	n.set_script(OLD_GFX)
+	n.set_meta(&"gfx_path", path)
+	return n
+
 func _old_import(w) -> void:
 	var R = w._gfx_refresh
 	if R == null:
@@ -2168,7 +2165,7 @@ func _old_import(w) -> void:
 		for sl in slots:
 			var at = str(inst.get_path_to(sl))
 			want[at] = [sl.gfx_path, sl.transform, sl.speed, sl.alpha]
-			var node = NodeGfx.scene(imp, sl.gfx_path).instantiate()
+			var node = _old_gfx(sl.gfx_path)
 			node.name = "alt"
 			node.transform = sl.transform
 			node.Play_Speed = sl.speed
@@ -2199,7 +2196,7 @@ func _old_import(w) -> void:
 		w.refreshed_models = n0
 		break
 	var tile = Node3D.new()
-	var lamp = NodeGfx.scene(imp, w.TASK_MINE_GFX).instantiate()
+	var lamp = _old_gfx(w.TASK_MINE_GFX)
 	tile.add_child(lamp)
 	lamp.name = "Lampe"
 	lamp.set_meta("valid_time", 1)
@@ -2239,33 +2236,8 @@ static func _native_slots(root: Node, timed: bool) -> int:
 			n += 1
 	return n
 
-func _gfx_order(w) -> void:
-	var sc: PackedScene = NodeGfx.scene(w.attack_fx.importer, "人物/飞行/飞火球.gfx")
-	var n = sc.instantiate() if sc != null else null
-	var prio = {}
-	var warp_code = ""
-	var core = -999
-	var warp_prio = 999
-	var scaled = false
-	if n != null:
-		for mi in n.find_children("*", "GeometryInstance3D", true, false):
-			var m = mi.material_override as ShaderMaterial
-			var el = mi.get_parent()
-			if m == null or m.shader == null or el == null:
-				continue
-			var d = el.get("parsed_data")
-			var warp = typeof(d) == TYPE_DICTIONARY and str(d.get("Warp", "0")).strip_edges() == "1"
-			prio[str(el.name)] = m.render_priority
-			if warp:
-				warp_prio = m.render_priority
-				warp_code = m.shader.code
-			if str(el.name).ends_with("_ID_101"):
-				core = m.render_priority
-			if "g_scale" in m.shader.code:
-				scaled = true
-		n.free()
-	var others = prio.values().filter(func(v): return v != warp_prio)
-	# Lage-Geschichte (B10): das Überfall-GFX 加速 am Rücken bekommt sie für seine ungebundenen Partikel
+# Überfall-GFX 加速 am Rücken (B10): der Manager führt für ihre Bänder und ungebundenen Partikel die Lage-Geschichte
+func _wind_trail(w) -> void:
 	var wind = w.attack_fx.attach(w.player, w.player.model, "策划联入/加速.gfx", "HH_Spine")
 	var wind_ok = false
 	var wind_txt = "nicht angehängt"
@@ -2276,33 +2248,6 @@ func _gfx_order(w) -> void:
 		wind_ok = samples >= 1
 	w.attack_fx.detach(wind)
 	_check("Überfall-GFX 加速 an der Figur: %s" % wind_txt, wind_ok)
-	_check("Feuerball: Warp zeichnet zuerst (%d), Kern 101 zuletzt (%d von %s), Warp zeigt nur das verschobene Bild, Partikel mit GFX-Maßstab (%s)" % [
-		warp_prio, core, str(prio.values()), scaled], sc != null and warp_prio == Material.RENDER_PRIORITY_MIN and not others.is_empty()
-		and core == others.max() and "textureLod(screen_texture" in warp_code and not "normal_map" in warp_code and scaled)
-	# Blitzschläger-Klinge 闪电剑刀效果 (Decal 100, 闪电.dds 1 x 4 mit UVExchg): Tausch erst nach dem Bild der Folge, sonst vier
-	# Blitze nebeneinander ("Dreizack"); Drachen-Blitz 黑龙王BOOS闪电连接 (gerade, Endpunkte an Haken): Ausschlag in Weltmaßen
-	var uv_ok = false
-	var blade: PackedScene = NodeGfx.scene(w.attack_fx.importer, "人物/技能/战士/闪电剑刀效果.gfx")
-	if blade != null:
-		var bn = blade.instantiate()
-		for mi in bn.find_children("*", "GeometryInstance3D", true, false):
-			var m = mi.material_override as ShaderMaterial
-			if m != null and m.shader != null and str(mi.get_parent().name).begins_with("Element_1_0_ID_100"):
-				var c: String = m.shader.code
-				uv_ok = c.find("frame_y / f_rows") > 0 and c.find("final_uv = final_uv.yx") > c.find("frame_y / f_rows")
-		bn.free()
-	var amp_ok = false
-	var ltn: PackedScene = NodeGfx.scene(w.attack_fx.importer, "怪物/怪物身上效果/黑龙王BOOS闪电连接.gfx")
-	if ltn != null:
-		var ln = ltn.instantiate()
-		for mi in ln.find_children("Lightning_GFX", "GeometryInstance3D", true, false):
-			var m = mi.material_override as ShaderMaterial
-			amp_ok = m != null and m.shader != null and "amp /= w_scale;" in m.shader.code
-		ln.free()
-	elif not DirAccess.dir_exists_absolute(w.attack_fx.importer.data_root):
-		amp_ok = true # ohne Original-Daten (P2f6) nur, wenn die Map des Drachen mit umgewandelt ist
-	_check("Blitzschläger-Klinge: UV-Tausch nach dem Bild der Folge (%s); Drachen-Blitz mit Ausschlag in Weltmaßen (%s)" % [uv_ok, amp_ok],
-		uv_ok and amp_ok)
 
 # Fertigkeit einsetzen (Fertigkeiten-Fahrplan F2): Taste 2 (Hieb, Leiste unten Platz 2) ohne Ziel -> Meldung;
 # auf ein Wildschwein: hinlaufen, zaubern (Aktion 战士_斩击, Zauberbalken mit dem Namen), Treffer mit Zahl,
@@ -3848,20 +3793,13 @@ func _mage_fireball(w) -> void:
 	var fly_ms = Time.get_ticks_msec() - t0
 	await _until(func(): return hit_at[0] > 0, 3.0)
 	_check("Feuer in der Hand (%d Knoten / %d nativ am Haken), Feuerball fliegt nach %d ms ab (Treffer 750 ms nach Beginn), Einschlag nach %d ms" % [
-		bound.size(), natives.size(), fly_ms, hit_at[0] - t0], bound.size() + natives.size() == 1 and flew and fly_ms < 300 and hit_at[0] > t0)
+		bound.size(), natives.size(), fly_ms, hit_at[0] - t0], bound.is_empty() and natives.size() == 1 and flew and fly_ms < 300 and hit_at[0] > t0)
 	await _shot("20_fireball")
 	# Ausblenden am Ende wie QueueFadeOutGfx (Video 7, Stich der Qual): das Hand-GFX läuft nach der Aktion weiter und wird über
 	# FadeOut ms (Ereignis der .ecm) linear durchsichtig, dann ist es weg
-	if natives.size() == 1 and bound.is_empty():
+	if natives.size() == 1:
 		await _native_hand_fade(w, natives[0], hand[0], anim.get_animation(act).length)
-	else:
-		await _node_hand_fade(w, bound, anim.get_animation(act).length)
-	await _play_once(w)
-	await _gfx_colors(w)
-	await _gfx_hide(w)
 	await _fade_unbind(w)
-	await _gfx_dissolve(w)
-	await _gfx_pixel_shaders(w)
 	await _native_fx(w)
 	# Abschuss mit der Bewegung (launch beim Zaubern wie das Original, CECHostPlayer::OnMsgHstCastSkill -> PlayAttackEffect):
 	# ohne Meldung des Servers fliegt der Feuerball zum Angriffspunkt (675 ms) los; die Wirkung kommt erst mit der Meldung
@@ -3896,56 +3834,25 @@ func _native_hand_fade(w, h: int, ev: Dictionary, act_len: float) -> void:
 		fms, str(fading), a0, mid, str(not fxm.alive(h))], faded and fms >= 500 and a0 > 0.0
 		and ((fading and mid > a0 * 0.2 and mid < a0 * 0.8) or not fading) and not fxm.alive(h))
 
-func _node_hand_fade(w, bound: Array, act_len: float) -> void:
-	var ba = bound[0] if bound.size() == 1 else null
-	var gfx = ba.get_meta("fade_gfx", null) if ba != null else null
-	var a0 = float(gfx.Alpha) if gfx != null else 0.0
-	var fms = int(ba.get_meta("fade_ms", 0)) if ba != null else 0
-	var ba_ref = weakref(ba) # ein Lambda darf das freigegebene GFX nicht festhalten
-	var gfx_ref = weakref(gfx)
-	var done = [false] # einmal abgespielt (play_once): darf mitten im Ausblenden enden wie im Original
-	if gfx != null and gfx.has_signal("gfx_finished"):
-		gfx.gfx_finished.connect(func(): done[0] = true)
-	# beim Ausblenden löst fade_out die GFX vom Haken (bleibt in der Welt, unter attack_fx), der Halter am Haken ist dann weg
-	var faded = await _until_ok(func(): return gfx_ref.get_ref() != null and gfx_ref.get_ref().has_meta("fading"),
-		act_len + 1.0)
-	var in_world = gfx_ref.get_ref() != null and gfx_ref.get_ref().get_parent() == w.attack_fx
-	await create_timer(fms / 2000.0).timeout
-	var mid = float(gfx_ref.get_ref().Alpha) if gfx_ref.get_ref() != null else -1.0
-	await _until(func(): return ba_ref.get_ref() == null and gfx_ref.get_ref() == null, 2.0)
-	_check("Hand-GFX blendet nach der Aktion aus: FadeOut %d ms, in der Welt stehen gelassen %s, Alpha %.2f -> zur Hälfte %.2f (vorher fertig %s), danach weg %s" % [
-		fms, str(in_world), a0, mid, str(done[0]), str(ba_ref.get_ref() == null and gfx_ref.get_ref() == null)], faded and in_world
-		and fms >= 500 and a0 > 0.0 and ((mid > a0 * 0.2 and mid < a0 * 0.8) or done[0]) and ba_ref.get_ref() == null
-		and gfx_ref.get_ref() == null)
-
 # B30: Frost des Eispfeils (寒冰.gfx: Dummy-Container, je Partikel eine Kopie des Unter-GFX mit Modellen) an der Figur wie ein
-# Statuseffekt (attack_fx.attach): die Kopien entstehen erst mit ihren Partikeln, nach dem Ende kommen sie in den Vorrat und das
-# zweite Mal von dort (keine neuen); am Szenenbaum hängt für alle GFX-Köpfe nur ein Empfänger von node_added
+# Statuseffekt (attack_fx.attach): Kopien und Modelle auf der Grafikkarte ohne jeden Halter (S3d, G5), auch beim zweiten Mal; am
+# Szenenbaum hängt für alle GFX zusammen nur ein Empfänger von node_added
 func _frost_pool(w) -> void:
-	var D = load("res://addons/PWE-Manager/GFX/gfx_dummy_particles.gd")
-	var target = w.player # immer im Bild (außerhalb rechnen die Dummy-Partikel nicht)
+	var target = w.player # immer im Bild
 	var fxm = w.attack_fx.fx
-	var counts = []
+	var made = []
+	var handles = true
 	for rep in 2:
-		var made0 = D.copies_made
-		var reused0 = D.copies_reused
-		var models0 = fxm.models_made() if fxm != null else 0
+		var models0 = fxm.models_made()
 		var n = w.attack_fx.attach(target, target.get("model"), "策划联入/寒冰.gfx", "")
+		handles = handles and typeof(n) == TYPE_INT
 		await _frames(60)
-		counts.append([D.copies_made - made0, D.copies_reused - reused0, (fxm.models_made() - models0) if fxm != null else 0,
-			typeof(n) == TYPE_INT])
+		made.append(fxm.models_made() - models0)
 		w.attack_fx.detach(n)
 		await _frames(3)
 	var watchers = get_root().get_tree().node_added.get_connections().size()
-	if counts[0][3]:
-		# seit S3d nativ (Kopien = Kind-Instanzen des Managers), ihre Modelle seit G5 auf der Grafikkarte ohne jeden Halter
-		_check("Frost als Statuseffekt (nativ): erstes Mal %d Modell-Halter neu, zweites Mal %d neu; Knoten-Kopien %d / %d; Empfänger von node_added %d" % [
-			counts[0][2], counts[1][2], counts[0][0], counts[1][0], watchers], counts[1][2] == 0
-			and (counts[0][2] == 0 if fxm.gpu_models else counts[0][2] > 0)
-			and counts[0][0] == 0 and counts[1][0] == 0 and watchers <= 4)
-	else:
-		_check("Frost als Statuseffekt: erstes Mal %d Kopien neu, zweites Mal %d neu / %d aus dem Vorrat; Empfänger von node_added %d" % [
-			counts[0][0], counts[1][0], counts[1][1], watchers], counts[0][0] > 0 and counts[1][0] == 0 and counts[1][1] > 0 and watchers <= 4)
+	_check("Frost als Statuseffekt: Griffe des Effekt-Managers %s, erstes Mal %d Modell-Halter neu, zweites Mal %d; Empfänger von node_added %d" % [
+		handles, made[0], made[1], watchers], handles and made[1] == 0 and (made[0] == 0 if fxm.gpu_models else made[0] > 0) and watchers <= 4)
 
 # Assassine (Mensch, Klasse 3) mit der Novizen-Assassinenklinge: zwei Dolche (models[] file_model_male_l),
 # in Ruhe am Gürtel, im Kampf in beiden Händen; der linke wirbelt im ersten Normalangriff (Knochen 左武器)
@@ -4003,110 +3910,6 @@ func _key(code: Key, pressed: bool) -> void:
 	ev.pressed = pressed
 	Input.parse_input_event(ev)
 
-# Aktions- und Treffer-GFX laufen einmal (gfx_data_node.gd play_once, wie A3DGFXEx im Spiel): Stich der Qual (刺客_闷棍刀光1,
-# alle Elemente RepeatCount 1) startete nach seiner Länge neu - im Ausblenden 3 - 6 Mal derselbe Bogen. Jetzt: kein Neustart
-# (GlobalLoopTime der eigenen Material-Kopien aus), nach dem spätesten Element-Ende fertig (Signal, unsichtbar); das geteilte
-# Material der Szene bleibt unverändert (Dauer-GFX wiederholen sich weiter); Ende mit RepeatCount / RepeatDelay
-func _play_once(w) -> void:
-	var path = "人物/技能/刺客/刺客_闷棍刀光1.gfx"
-	var scene: PackedScene = NodeGfx.scene(w.attack_fx.importer, path)
-	if scene == null:
-		_check("V7 GFX %s geladen" % path, false)
-		return
-	var shared = scene.instantiate()
-	var once = scene.instantiate()
-	once.play_once = true
-	var fin = [0]
-	once.gfx_finished.connect(func(): fin[0] += 1)
-	w.add_child(shared)
-	w.add_child(once)
-	shared.set_process(false)
-	once.set_process(false)
-	shared.tick(0.0)
-	once.tick(0.0)
-	var end = float(once.end_ms())
-	var loops = []
-	var shared_loops = []
-	for g in once.find_children("*", "GeometryInstance3D", true, false):
-		var m = (g as GeometryInstance3D).material_override
-		if m is ShaderMaterial and m.get_shader_parameter("Time_Manual") != null:
-			loops.append(float(m.get_shader_parameter("GlobalLoopTime")))
-	for g in shared.find_children("*", "GeometryInstance3D", true, false):
-		var m = (g as GeometryInstance3D).material_override
-		# Unter-GFX eines Containers laufen schon immer ohne eigenen Neustart (gfx_container_200.gd NO_LOOP_MS)
-		if m is ShaderMaterial and m.get_shader_parameter("Time_Manual") != null and not str(shared.get_path_to(g)).contains("Sub_GFX"):
-			shared_loops.append(float(m.get_shader_parameter("GlobalLoopTime")))
-	var no_loop = not loops.is_empty() and loops.all(func(x): return x >= 1.0e8)
-	var shared_ok = not shared_loops.is_empty() and shared_loops.all(func(x): return x < 1.0e8)
-	var speed = maxf(0.01, float(once.actual_speed()))
-	once.tick(end / speed * 0.5)
-	var mid_vis = once.visible and not once.finished
-	once.tick(end / speed * 0.6)
-	var gone = once.finished and not once.visible and fin[0] == 1
-	once.tick(100.0)
-	shared.tick(end / speed * 1.1) # ohne play_once läuft es weiter (Editor, Map-Effekte)
-	var ends = [Gfx.element_end_ms({"StartTime": "100", "RepeatCount": "2", "RepeatDelay": "50", "_keypoints": [{"TimeSpan": "200"}, {"TimeSpan": "100"}]}),
-		Gfx.element_end_ms({"StartTime": "0", "RepeatCount": "-1", "_keypoints": [{"TimeSpan": "200"}]}),
-		Gfx.element_end_ms({"StartTime": "0", "RepeatCount": "1", "_keypoints": [{"TimeSpan": "200"}, {"TimeSpan": "-1"}]})]
-	_check("V7 einmal abspielen: Ende %.0f ms, eigene Materialien ohne Neustart %s (%d), geteilte unverändert %s, zur Hälfte sichtbar %s, danach fertig %s (Signal %d), ohne play_once weiter %s; Element-Enden %s" % [
-		end, str(no_loop), loops.size(), str(shared_ok), str(mid_vis), str(gone), fin[0], str(not shared.finished and shared.visible), str(ends)],
-		end > 1000.0 and end < INF and no_loop and shared_ok and mid_vis and gone and fin[0] == 1 and not shared.finished and shared.visible
-		and ends[0] == 100.0 + 2 * 300.0 + 50.0 and ends[1] == INF and ends[2] == INF)
-	shared.queue_free()
-	once.queue_free()
-	await _frames(2)
-
-# Farben wie das Original (Video-Fahrplan V7, Bogen von Stich der Qual): Modell-Elemente (160) zeichnen in der Reihenfolge
-# der übrigen Elemente (RenderLayer, vorher alle auf 0 - die weißen FRONT4-Schichten lagen unter den türkisen), durchsichtige
-# mit eigenem Shader (Alpha-Test AlphaCmp 84 auch beim Mischen, GFX-Licht des Originals); SrcBlend ONE addiert die Farbe ohne
-# Alpha (Src_One); Alpha-gemischte Elemente ohne den früheren Faktor 0,7
-func _gfx_colors(w) -> void:
-	var GP = load("res://addons/PWE-Manager/GFX/gfx_parser.gd")
-	var scene: PackedScene = NodeGfx.scene(w.attack_fx.importer, "人物/技能/刺客/刺客_闷棍刀光1.gfx")
-	if scene == null:
-		_check("V7 Farben: GFX geladen", false)
-		return
-	var g = scene.instantiate()
-	w.add_child(g)
-	await _frames(2)
-	var models = 0
-	var bad = []
-	for drv in g.find_children("Model_GFX", "", true, false):
-		var el = drv.get_parent()
-		var d: Dictionary = el.get("parsed_data")
-		var want_prio = GP.element_priority(el, d)
-		var alpha_cmp = str(d.get("AlphaCmp", "0")) == "1"
-		for m in drv.get("_materials"):
-			var mat = m["mat"]
-			models += 1
-			if not (mat is ShaderMaterial and mat.has_meta(&"gfx_model_shader")):
-				bad.append("%s kein eigener Shader" % el.name)
-				continue
-			if mat.render_priority != want_prio:
-				bad.append("%s Reihenfolge %d statt %d" % [el.name, mat.render_priority, want_prio])
-			var ref = float(mat.get_shader_parameter("alpha_ref"))
-			if alpha_cmp != (ref > 0.3):
-				bad.append("%s Alpha-Test %.2f" % [el.name, ref])
-			if GP.src_one(d) != (mat.get_shader_parameter("Src_One") == true):
-				bad.append("%s Src_One" % el.name)
-	var mix_damp = 0
-	var src_one_els = 0
-	for gi in g.find_children("*", "GeometryInstance3D", true, false):
-		var mat = (gi as GeometryInstance3D).material_override
-		if mat is ShaderMaterial and mat.shader != null:
-			if "tex_color.a *= 0.70" in mat.shader.code:
-				mix_damp += 1
-			if mat.get_shader_parameter("Src_One") == true:
-				src_one_els += 1
-	_check("V7 Farben: %d Modell-Materialien mit eigenem Shader, Reihenfolge, Alpha-Test und Src_One wie die Daten%s; Element-Shader mit Faktor 0,7: %d; SrcBlend ONE: %d" % [
-		models, (" - " + ", ".join(bad)) if not bad.is_empty() else "", mix_damp, src_one_els], models >= 6 and bad.is_empty() and mix_damp == 0 and src_one_els > 0)
-	g.queue_free()
-	await _frames(2)
-
-# Ende wie das Original (Video-Fahrplan V7, Ermorden / Kehlenschnitt): A3DGFXEx::Render zeichnet eine (Unter-)GFX mit Alpha
-# <= 0,05 gar nicht - der Ring (SrcBlend ONE, sieht sein Alpha nicht) verschwindet mit dem Container-Keypoint nach 175 ms statt
-# bis zum Ende der GFX zu stehen; das Ausblenden des Kopfs erreicht die Container (Alpha = Keypoint * Alpha darüber). Bildfolgen
-# zählen ab StartTime (sonst sprang der Tintenbogen von Kehlenschnitt vor seinem Ende auf das erste Bild zurück).
 # Ausblenden einer an die Figur gebundenen GFX (QueueFadeOutGfx / UpdateFadeOutGfxLst): sie bleibt in der Welt stehen und dreht
 # nicht mehr mit der Figur (Nachhall von Kehlenschnitt, Vermerk des Spielers 06.12.)
 # C1b (Performance-Fahrplan 3): steht eine GFX in den Paketen der Leiste EXPORT (X2), spielt attack_fx.gd sie über den
@@ -4231,177 +4034,6 @@ func _fade_unbind(w) -> void:
 	_check("... und ist nach dem Ausblenden weg (%s)" % str(not fx.attached(h)), not fx.attached(h))
 	model.queue_free()
 
-func _gfx_hide(w) -> void:
-	var scene: PackedScene = NodeGfx.scene(w.attack_fx.importer, "人物/技能/刺客/刺击修改_闪光子效果缩放.gfx")
-	var kehle: PackedScene = NodeGfx.scene(w.attack_fx.importer, "人物/技能/刺客/刺客技能缴喉.gfx")
-	if scene == null or kehle == null:
-		_check("V7 Ende: GFX geladen", false)
-		return
-	var g = scene.instantiate()
-	g.play_once = true
-	w.add_child(g)
-	g.set_process(false)
-	g.tick(0.0)
-	var conts = g.find_children("*", "Node3D", true, false).filter(func(n): return n.has_method("prepare_sub_gfx"))
-	for c in conts:
-		c.set_process(false)
-	var vis = func(ms: float) -> Array:
-		g.tick(ms - float(g.gfx_time()))
-		var r = []
-		for c in conts:
-			c.apply_time(c._clock_ms())
-			r.append(c.visible)
-		return r
-	var v100 = vis.call(100.0)
-	var v180 = vis.call(180.0)
-	var v400 = vis.call(400.0)
-	# Ring Lyd01: SrcBlend ONE, verschwindet trotzdem mit GFX_Alpha 0
-	var ring_ok = false
-	for gi in g.find_children("*", "GeometryInstance3D", true, false):
-		var mat = (gi as GeometryInstance3D).material_override
-		if mat is ShaderMaterial and mat.shader != null and mat.get_shader_parameter("Src_One") == true:
-			ring_ok = "GFX_Alpha > 0.0 ? 1.0 : 0.0" in mat.shader.code
-	g.queue_free()
-	# Ausblenden des Kopfs: der Container gibt Keypoint-Alpha * Kopf-Alpha weiter, unter 0,05 nichts
-	var h = scene.instantiate()
-	h.play_once = true
-	w.add_child(h)
-	h.set_process(false)
-	h.tick(0.0)
-	var c0 = h.find_children("*", "Node3D", true, false).filter(func(n): return n.has_method("prepare_sub_gfx"))[0]
-	c0.set_process(false)
-	h.tick(100.0)
-	h.Alpha = 0.5
-	h.tick(0.0)
-	c0.apply_time(c0._clock_ms())
-	var half = float(c0.get("_applied_alpha"))
-	h.Alpha = 0.04
-	h.tick(0.0)
-	c0.apply_time(c0._clock_ms())
-	var hidden = not c0.visible
-	h.queue_free()
-	# Bildfolgen spät startender Elemente ab StartTime
-	var k = kehle.instantiate()
-	w.add_child(k)
-	var late = 0
-	var late_ok = 0
-	for el in k.get_children():
-		var d = el.get("parsed_data")
-		if typeof(d) != TYPE_DICTIONARY or float(d.get("StartTime", "0")) <= 0.0 or int(d.get("TexRow", "1")) * int(d.get("TexCol", "1")) <= 1:
-			continue
-		late += 1
-		for gi in el.find_children("*", "GeometryInstance3D", true, false):
-			var mat = (gi as GeometryInstance3D).material_override
-			if mat is ShaderMaterial and mat.shader != null and "max(0.0, v_current_time - LocalStartTime) / f_interval" in mat.shader.code:
-				late_ok += 1
-				break
-	k.queue_free()
-	_check("V7 Ende: Container sichtbar bei 100 ms %s, 180 ms %s, 400 ms %s; ONE-Ring mit Alpha 0 weg %s; Kopf-Alpha 0,5 im Container %.2f, 0,04 versteckt %s; Bildfolgen ab StartTime %d / %d" % [
-		str(v100), str(v180), str(v400), str(ring_ok), half, str(hidden), late_ok, late],
-		conts.size() == 2 and v100 == [true, true] and v180 == [false, true] and v400 == [false, false] and ring_ok
-		and absf(half - 0.5) < 0.02 and hidden and late >= 4 and late_ok == late)
-	await _frames(2)
-
-# Auflöse-Shader der Elemente (Video-Fahrplan V7, Nachhall von Kehlenschnitt): 狼人_技能缴喉1.gfx (Lykan) - jedes Element mit
-# ShaderFile 溶解*.sdr und Muster hat Dis_Mode / Muster / Kurve im Material, die anderen Dis_Mode 0; Kurve von "hou"
-# (Start 0, 4 Ziele 10 / 200 / 200 / 500 ms, 1 Durchlauf, Gesamtzeit 910 ms); der Code steht in jedem GFX-Shader
-func _gfx_dissolve(w) -> void:
-	var scene: PackedScene = NodeGfx.scene(w.attack_fx.importer, "人物/技能/狼人/狼人_技能缴喉1.gfx")
-	if scene == null:
-		_check("V7 Auflösen: GFX geladen", false)
-		return
-	var g = scene.instantiate()
-	w.add_child(g)
-	var want = 0
-	var ok = 0
-	var off_ok = 0
-	var off = 0
-	var hou = Vector4(-1, -1, -1, -1)
-	var code_ok = true
-	for el in g.get_children():
-		var d = el.get("parsed_data")
-		if typeof(d) != TYPE_DICTIONARY:
-			continue
-		var mode = GfxParserScript.dissolve_mode(d)
-		for gi in el.find_children("*", "GeometryInstance3D", true, false):
-			var mat = (gi as GeometryInstance3D).material_override
-			if not (mat is ShaderMaterial) or mat.shader == null:
-				continue
-			code_ok = code_ok and "dis_pixel(" in mat.shader.code
-			var m = mat.get_shader_parameter("Dis_Mode")
-			if mode > 0:
-				want += 1
-				if m == mode and mat.get_shader_parameter("Dis_Tex") != null:
-					ok += 1
-				if str(d.get("Name", "")).strip_edges() == "hou":
-					hou = mat.get_shader_parameter("Dis_Keys")[0]
-			else:
-				off += 1
-				if m == null or int(m) == 0:
-					off_ok += 1
-			break
-	g.queue_free()
-	_check("V7 Auflösen (狼人_技能缴喉1): %d / %d Elemente mit 溶解-Shader eingestellt, %d / %d ohne aus, Kurve hou %s, Code in allen %s" % [
-		ok, want, off_ok, off, str(hou), str(code_ok)],
-		want == 10 and ok == want and off >= 2 and off_ok == off and hou.is_equal_approx(Vector4(0, 4, 1, 910)) and code_ok)
-	await _frames(2)
-
-# Weitere Pixel-Shader der Elemente (gfx_parser.gd PIXEL-SHADER DER ELEMENTE):
-#  - Fließen (流动.sdr) am Treffer von Stich-Überfall 刺击奇袭_击中效果.gfx: 4 Elemente mit Dis_Mode 5 und Muster, Spur c0.g
-#    (Dis_Keys ab 8) mit derselben Kopfzeile wie c0.r
-#  - Modell-Arten am Lykan-Schatten 暗伤模型4.gfx: 高光 = feste Stufen (Dis_Mode 7, Ops SELECTARG1 / ADDSIGNED), streamlight
-#    (Dis_Mode 9) mit c0..c4 aus dem Skript (c2 = 1 nach 0 Durchläufen, c1 läuft 0 -> 1 in 4 s: bei 2 s 0,5)
-func _gfx_pixel_shaders(w) -> void:
-	var scene: PackedScene = NodeGfx.scene(w.attack_fx.importer, "人物/击中/刺击奇袭_击中效果.gfx")
-	var fluid = 0
-	var fluid_ok = 0
-	if scene != null:
-		var g = scene.instantiate()
-		w.add_child(g)
-		for el in g.get_children():
-			var d = el.get("parsed_data")
-			if typeof(d) != TYPE_DICTIONARY or GfxParserScript.dissolve_mode(d) != 5:
-				continue
-			fluid += 1
-			for mat in _element_materials(el):
-				var keys = mat.get_shader_parameter("Dis_Keys")
-				if mat.get_shader_parameter("Dis_Mode") == 5 and mat.get_shader_parameter("Dis_Tex") != null and keys != null \
-						and keys[8].y == keys[0].y and keys[8].w == keys[0].w and keys[0].y >= 1.0:
-					fluid_ok += 1
-				break
-		g.queue_free()
-	var hl = 0
-	var hl_ok = 0
-	var sl_c = PackedVector4Array()
-	var sl_mid = -1.0
-	var model = NodeGfx.scene(w.attack_fx.importer, "人物/技能/狼人/暗伤模型4.gfx")
-	if model != null:
-		var g = model.instantiate()
-		w.add_child(g)
-		await _frames(3)
-		for el in g.get_children():
-			var d = el.get("parsed_data")
-			if typeof(d) != TYPE_DICTIONARY:
-				continue
-			var mode = GfxParserScript.dissolve_mode(d)
-			if mode != 7 and mode != 9:
-				continue
-			var mats = _element_materials(el)
-			if mode == 7:
-				hl += 1
-				if not mats.is_empty() and mats[0].get_shader_parameter("Dis_Mode") == 7 and mats[0].get_shader_parameter("Ff_Ops") == Vector4i(0x18, 0x18, 0x58, 0x58) \
-						and mats[0].get_shader_parameter("Dis_Tex") != null and "ff_op(" in mats[0].shader.code:
-					hl_ok += 1
-			elif not mats.is_empty() and mats[0].get_shader_parameter("Dis_Mode") == 9:
-				sl_c = mats[0].get_shader_parameter("Eps_C")
-				sl_mid = GfxParserScript.ps_consts_at(GfxParserScript.ps_const_blocks(d), 2000.0)[1].x
-		g.queue_free()
-	_check("Pixel-Shader: Fließen (刺击奇袭) %d / %d eingestellt, 高光 am Lykan-Schatten %d / %d, streamlight c2 %s, c1 bei 2 s %.2f" % [
-		fluid_ok, fluid, hl_ok, hl, str(sl_c[2] if sl_c.size() > 2 else null), sl_mid],
-		fluid == 4 and fluid_ok == fluid and hl == 2 and hl_ok == hl and sl_c.size() == 5 and is_equal_approx(sl_c[2].x, 1.0)
-		and absf(sl_mid - 0.5) < 0.01)
-	await _frames(2)
-
 # Gebietsname beim Betreten (Video-Fahrplan V10): nach dem Eintritt zeigt Win_Zone den Namen des obersten Gebiets am Ort
 # (precinct top_at; am Start in s9 das Ritterlager), fängt keine Maus und ist nach 5 s wieder weg - im selben Gebiet kommt
 # es nicht wieder
@@ -4434,19 +4066,6 @@ func _zone(w) -> void:
 	_check("Gebietsnamen der Map %s in %s: chinesisch geblieben %s, Ritterlager / Winterhöhen heißen %s" % [w.map_name, lang,
 		str(left), str(got.values())],
 		left.is_empty() and (w.map_name != "s9" or want_names.keys().all(func(id): return got.get(id, "") == want_names[id].get(lang, ""))))
-
-# Materialien eines Elements: material_override, sonst die Oberflächen (Modelle, gfx_model_160.gd)
-func _element_materials(el: Node) -> Array:
-	var out = []
-	for gi in el.find_children("*", "GeometryInstance3D", true, false):
-		if gi.material_override is ShaderMaterial:
-			out.append(gi.material_override)
-		elif gi is MeshInstance3D and gi.mesh != null:
-			for s in gi.mesh.get_surface_count():
-				var m = gi.get_surface_override_material(s)
-				if m is ShaderMaterial:
-					out.append(m)
-	return out
 
 # Linsenreflex der Sonne (Video-Fahrplan V8, CECSunMoon::RenderSolarFlare): Bilder der Spieldaten geladen; mittags mit einer
 # Prüfkamera 150 m über der Spielerkamera: Blick in die Sonne -> Sicht voll und Flecken im Bild, eine Wand (Ebene 1) davor -> keine

@@ -15,7 +15,7 @@ extends SceneTree
 # ====================================================
 
 const Settings = preload("../common/settings.gd")
-const NodeGfx = preload("node_gfx.gd") # Knoten-GFX der Editor-Seite (bis K4) bauen
+const FwGfx = preload("res://addons/PWE-Manager/Runtime/fw_gfx.gd")
 const Proto = preload("../common/protocol.gd")
 const LoginScreen = preload("../client/login_screen.gd")
 const PASSWORD = "geheim-123"
@@ -306,28 +306,38 @@ func _soul_orbs() -> void:
 	_check("V5 Seelen-Kugel: %d gestartet, nach 0,95 s %.2f m hoch / %.2f m neben dem Todesort, zuletzt %.2f m von der Figur, weg nach %.2f s, angekommen %d" % [
 		n, hover.y, near, last.distance_to(Vector3.UP), arrive, souls.absorbed], n == 1 and absf(hover.y - 1.0) < 0.08 and near <= 0.14
 		and last.distance_to(Vector3.UP) < 0.01 and arrive > 1.95 and arrive < 2.2 and souls.absorbed == 1)
+	# MatchSurface: die Decals liegen in der Ebene der GFX (alle vier Ecken gleich hoch), auch die zur Kamera gedrehten 101
 	var flat = []
+	var flat_ok = true
 	for i in 6:
-		var sc: PackedScene = NodeGfx.scene(fx.importer, "程序联入/目标被选中%s.gfx" % ("" if i == 0 else str(i)))
-		if sc == null:
+		var c = FwGfx.compile_path("程序联入/目标被选中%s.gfx" % ("" if i == 0 else str(i)))
+		var pl: Node3D = FwGfx.spawn(c["data"]) if c["ok"] else null
+		if pl == null:
 			flat.append("fehlt")
+			flat_ok = false
 			continue
-		var g = sc.instantiate()
+		pl.playing = false
+		fx.add_child(pl)
 		var on = 0
 		var all = 0
-		for gi in g.find_children("*", "GeometryInstance3D", true, false):
-			var m = (gi as GeometryInstance3D).material_override
-			if m is ShaderMaterial and str((m as ShaderMaterial).shader.code).contains("if (MatchSurface)"):
+		for e in pl.element_count():
+			if not int(pl.element_info(e).get("kind", 0)) in [100, 101, 102]:
+				continue
+			for f in [0.1, 0.5, 0.9]:
+				pl.time_ms = pl.length_ms() * f
+				pl.update_now()
+				var corners: PackedVector3Array = pl.element_corners(e)
+				if corners.is_empty():
+					continue
 				all += 1
-				if (m as ShaderMaterial).get_shader_parameter("MatchSurface"):
-					on += 1
+				var span = 0.0
+				for k in corners:
+					span = maxf(span, absf(k.y - corners[0].y))
+				on += int(span < 0.0001 and corners[0].distance_to(corners[2]) > 0.01)
 		flat.append("%d/%d" % [on, all])
-		g.free()
-	var flat_ok = true
-	for x in flat:
-		if x == "fehlt" or x.split("/")[0] != x.split("/")[1] or int(x.split("/")[0]) == 0:
-			flat_ok = false
-	_check("V5 Zielringe 目标被选中0 - 5: Decals mit MatchSurface %s" % str(flat), flat_ok)
+		flat_ok = flat_ok and on > 0 and on == all
+		pl.free()
+	_check("V5 Zielringe 目标被选中0 - 5: Decals mit MatchSurface flach auf dem Boden (Zeitpunkte) %s" % str(flat), flat_ok)
 	fig.queue_free()
 	souls.queue_free()
 	fx.queue_free()

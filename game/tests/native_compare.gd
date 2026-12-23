@@ -1,41 +1,40 @@
 extends SceneTree
 
 # ====================================================
-# Bildvergleich und Zeitmessung Knoten-GFX <-> native Laufzeit (Performance-Fahrplan 3, N2 Durchstich), mit Fenster:
+# Bildvergleich der nativen Laufzeit mit abgelegten Bildern (REF_DIR), mit Fenster:
 #   godot --path <Projekt> --resolution 640x400 [--rendering-method gl_compatibility] \
 #         -s res://game/tests/native_compare.gd -- [--shots=<Ordner>] [--bench] [--only=<Nr.>] [--ab=<Nr.>] [--bis=<Nr.>]
-# Je GFX aus GFX_LIST (Decals 100 / 101 / 102, alle Controller-Arten 100 - 111 der Decals, Bildfolgen, Kacheln, Spiegeln,
-# Bahnen, 2D): die Knoten-GFX wie im Editor / Client (gfx_parser.gd build_file_node + create_id_200.gd build_elements, Kopf
-# mit Time_Manual) und derselbe Text über den Übersetzer (FwGfxRuntime.compile_gfx) als FwGfxPlayer (Runtime/fw_gfx.gd
-# spawn), abwechselnd allein gezeigt, zu FRACTIONS der Laufzeit. Rauschen (CtrlType 107 / 109) ist Zufall - im Original
-# eigener Zufall je Abspielen, bei den Knoten ein Hash mit sin() auf der Grafikkarte, nativ derselbe Hash auf der CPU (bei
-# großen Argumenten rechnen die Grafikkarten sin() ungenau): diese GFX werden mit Amplitude 0 verglichen (alles außer dem
-# Zufall gleich), der Text dafür liegt in user://native_compare/. Vergleich in den Effekt-Pixeln (FwGfxRuntime.image_diff): Mittel der Abweichung und
-# Anteil der Pixel mit großer Abweichung müssen unter den Grenzen bleiben. --shots: beide Bilder je Zeitpunkt als PNG.
+#         [--ablegen | --ablegen=neu]
+# Vergleichsbilder (K4, 2026-12-23): je Renderer REF_DIR/<vulkan|opengl>.json (Kamera, Zeiten, Prüfsumme des Textes, Herkunft) und
+# je GFX ein Bogen mit den Bildern zu FRACTIONS der Laufzeit. Herkunft "knoten": das Bild der alten Knoten-GFX, die Vorlage für das
+# Aussehen (Grenzen MAX_MEAN / MAX_SHARE); "nativ": die Knoten zeigten dort etwas anderes als das Original (why), abgelegt ist das
+# native Bild vom Stand des Ablegens (Grenzen OWN_*). Die Knoten-Bilder schrieb nodes/node_images.gd (fällt mit K5 weg, die
+# Bilder bleiben). --ablegen: heutige native Bilder für GFX ohne Vergleichsbild; --ablegen=neu: auch über vorhandene (nur mit --only / --ab / --bis,
+# nach einer gewollten Änderung). Andere Grafikkarten runden anders: die Bilder stammen von der im JSON genannten.
+# Eine GFX, deren Text sich geändert hat (Spieldaten, GFX_Edit), wird nicht mit dem alten Bild verglichen (Hinweis).
+# GFX_LIST (Decals 100 / 101 / 102, alle Controller-Arten 100 - 111 der Decals, Bildfolgen, Kacheln, Spiegeln, Bahnen, 2D): der Text
+# über den Übersetzer (FwGfxRuntime.compile_gfx) als FwGfxPlayer (Runtime/fw_gfx.gd spawn). Rauschen (CtrlType 107 / 109) ist Zufall:
+# diese GFX mit Amplitude 0. Vergleich in den Effekt-Pixeln (FwGfxRuntime.image_diff): Mittel der Abweichung und Anteil der Pixel
+# mit großer Abweichung müssen unter den Grenzen bleiben. --shots: alle Bilder je Zeitpunkt als PNG.
 # C1a: dieselbe GFX zusätzlich über den Effekt-Manager (FwGfxManager, fw_gfx.gd prepare) - muss dem Abspieler gleichen
 # (MANAGER_MAX_MEAN), beide schreiben ihre Flächen mit draw.rs. G3: Partikel rechnet der Manager im Shader (gpu.rs,
 # fw_gfx.gd PARTICLE_SHADER), der Abspieler auf dem Prozessor (peval.rs) - Grenze GPU_MAX_MEAN; ebenso Gitter (G5, grid.rs).
-# --bench: BENCH_COUNT Kopien einer GFX - Anlegen (Szene instanzieren / Kompilat laden) und Bildzeit ohne V-Sync (Wanduhr,
-# Zeichnen CPU / GPU) für Knoten (Kopf schiebt die Zeit je Bild wie bei Fertigkeits-GFX), nativ (FwGfxPlayer je Kopie) und
-# über den Effekt-Manager (Instanzen ohne Knoten).
+# --bench: BENCH_COUNT Kopien einer GFX - Anlegen (Kompilat laden) und Bildzeit ohne V-Sync (Wanduhr, Zeichnen CPU / GPU), nativ
+# (FwGfxPlayer je Kopie) und über den Effekt-Manager (Instanzen ohne Knoten).
 # Warp (G8a, an Bändern S3j, wie das Original 2026-12-22): WARP_GFX vor einem Schachbrett, verglichen wird je Bild
 # |Bild - Hintergrund allein|.
-# Container 200 und DummyEle (CONTAINER_LIST): Knoten-GFX wie der Importer gegen den Manager mit allen Unter-GFX im Paket
-# (Grenzen wie Knoten <-> Abspieler); die Kamera umfasst die Kind-Instanzen mit der gelernten Reichweite ihrer Vorlagen.
-# BindEle (BIND_LIST, S3b): Abspieler gegen Manager; die Knoten ohne BindEle nur zur Auskunft.
-# Pfade an Decals / Partikel-Emittern / Bändern (PATH_EL_LIST, S3g; Bänder: RIBBON_WHY) und das Warp-Band über einem Band (NODES_INFO,
-# S3j): wie das Original - Abspieler gegen Manager, die Knoten nur zur Auskunft.
-# ART_*-Listen (S3h - S3k): die letzten Element-Arten; was die Knoten nicht wie das Original zeigen (Kopien an Partikeln, ECModel
-# 230, Physik), nur zur Auskunft. --ab / --bis: nur dieser Teil der Liste, um mehrere Läufe nebeneinander zu starten.
+# Container 200 und DummyEle (CONTAINER_LIST): der Manager mit allen Unter-GFX im Paket; dazu Grafikkarte = Prozessor (zweiter Manager
+# ohne gpu_particles). Beim Ablegen umfasst die Kamera die Kind-Instanzen mit der gelernten Reichweite ihrer Vorlagen.
+# --ab / --bis: nur dieser Teil der Liste, um mehrere Läufe nebeneinander zu starten.
 # Ende: "NATIV-BILDVERGLEICH OK" (Exit 0) oder "NATIV-BILDVERGLEICH FEHLER".
 # ====================================================
 
 const FwGfx = preload("res://addons/PWE-Manager/Runtime/fw_gfx.gd")
-const Builder = preload("res://addons/PWE-Manager/GFX/create_id_200.gd")
 const Parser = preload("res://addons/PWE-Manager/GFX/gfx_parser.gd")
 const Sources = preload("res://addons/PWE-Manager/GFX/gfx_sources.gd")
 const GfxPacks = preload("res://addons/PWE-Manager/Export/client_gfx.gd")
-const TMP = "user://native_compare"
+const REF_DIR = "res://game/tests/reference" # mit .gdignore (keine Texturen des Projekts)
+const REF_COLS = 3 # Bilder je Zeile eines Bogens
 const Renderer = preload("../client/renderer.gd")
 
 const GFX_LIST = [
@@ -120,7 +119,7 @@ const GFX_LIST = [
 const CPU_UNSTABLE = ["怪物/技能/毁灭战神_技能攻击4_刀光02.gfx"]
 # Gerade Blitze mit Pos1Enable / Pos2Enable: Anfang und Ende setzt das Spiel (in der Datei beide 0 - nichts zu sehen); für
 # den Vergleich ein Ende 2 m darüber in den Text
-const LTN_END_POS = ["怪物/怪物身上效果/宠物_漂浮鬼身体连接闪电.gfx"]
+const LTN_END_POS = ["怪物/怪物身上效果/宠物_漂浮鬼身体连接闪电.gfx", "怪物/怪物身上效果/黑龙王BOOS闪电连接.gfx"]
 # Ringe mit negativer Höhe (147 in 2.759, die Scheinwerfer der Tänze): die Knoten begrenzen den Kegel falsch und zeichnen eine Kugel
 # statt der Lichtkegel des Originals (A3DGFXRing.cpp) - Knoten nur zur Auskunft
 const RING_INFO = ["人物/通用/精灵双人舞光束组_血魔.gfx"]
@@ -132,7 +131,8 @@ const WARP_GFX = ["场景/神魔场景特效/苏科莱斯海港路灯.gfx", "场
 	"怪物/怪物身上效果/黑灵翅膀流光.gfx", "人物/击中/神版断罪者_贪婪折磨_击中花子效果.gfx",
 	"人物/技能/法师/冥想_手效果.gfx", "人物/技能/狼人/暗伤轨迹.gfx", "怪物/技能/技能攻击3_抓痕.gfx", "人物/飞行/狼人_败坏之攫_锁链.gfx",
 	"怪物/怪物身上效果/思想家亚希_身上效果.gfx", "策划联入/加速.gfx", "人物/击中/法师_冥想击中.gfx", "人物/技能/法师/飞火流星回魂身上效果.gfx",
-	"场景/神魔场景特效/狼族顶光.gfx", "场景/水/下落的水2.gfx", "人物/击中/血魔_暗影之痕_一段击中2.gfx"]
+	"场景/神魔场景特效/狼族顶光.gfx", "场景/水/下落的水2.gfx", "人物/击中/血魔_暗影之痕_一段击中2.gfx",
+	"人物/飞行/飞火球.gfx", "人物/技能/战士/闪电剑刀效果.gfx"]
 # (Überlappen sich zwei Warp-Flächen mit demselben Material, zeichnet der Manager sie gebündelt in anderer Reihenfolge als Abspieler
 # und Knoten (Tiefe) - oben liegt dann ein anderes verschobenes Bild, z.B. 普通_巨人男守护巨锤00_00_标志 / 极限狙击瞄准; daher
 # hier Warp-GFX ohne solche Überlappung.)
@@ -290,15 +290,33 @@ const COPY_LIST = [
 	["怪物/怪物身上效果/塞拉西身体.gfx", true], # Decals mit RotFromView
 	["人物/技能/血袭者/浸影行径_循环.gfx", false], # Decals ohne Ende (TimeSpan -1), Farbstufen, Ringe mit Bahn
 ]
+# K4: GFX, deren Aussehen vorher der Welt-Test an den Knoten prüfte, und die ganzzahligen Teilungen im Partikel-Shader (i_div / i_mod:
+# floor(9.0 / 3.0) kann auf der Grafikkarte 2 sein - falsches Bild am Anfang jeder Zeile einer Bildfolge mit 3 oder 6 Spalten).
+# [GFX, "" = wie GFX_LIST, sonst über den Manager wie CONTAINER_LIST, own_why, Zeiten in ms statt FRACTIONS]. Nummern nach COPY_LIST
+const DIV_WHY = "die Knoten teilen auf der Grafikkarte ungenau (falsches Bild der Folge bzw. falscher Punkt am Emitter)"
+const LATE_LIST = [
+	["人物/飞行/飞火球.gfx", "", ""], # Feuerball: Warp zuerst, Kern 101 zuletzt
+	["人物/技能/战士/闪电剑刀效果.gfx", "", ""], # Blitzschläger-Klinge: UV-Tausch nach dem Bild der Folge
+	["怪物/怪物身上效果/黑龙王BOOS闪电连接.gfx", "", ""], # Drachen-Blitz (LTN_END_POS)
+	["人物/技能/刺客/刺客技能缴喉.gfx", "", DIV_WHY], # Kehlenschnitt: Bildfolgen ab StartTime, 8 x 3 Bilder
+	["人物/技能/刺客/刺客_闷棍刀光1.gfx", "Modell", ""], # Stich der Qual: Bogen aus Modellen und Kurven-Partikeln
+	["人物/技能/狼人/狼人_技能缴喉1.gfx", "Pixel-Shader", ""], # Nachhall von Kehlenschnitt: 10 Gitter mit 溶解*.sdr
+	["人物/技能/刺客/刺击修改_闪光子效果缩放.gfx", "Container", ""], # Ermorden: Container, die mit ihrem Alpha verschwinden
+	["人物/技能/牧师/牧师_幸运赐福身体效果_神.gfx", "", DIV_WHY, [310.0, 435.0, 610.0, 725.0, 910.0, 1210.0]], # Partikel mit 6 x 6
+	# Bildern je 50 ms: Bild 6, 12, 18 und 24 (Anfang einer Zeile)
+	["人物/飞行/夺魂射击飞行子效果.gfx", "", DIV_WHY], # Emitter 123 mit Punkten der Reihe nach (IsAvgGen)
+]
 # Einträge der GFX_LIST, die mit Absicht anders laufen als die Knoten (wie das Original): Abspieler gegen Manager, die Knoten
 # nur zur Auskunft - Warp-Band (S3j) nur im gezeigten Stück, die Knoten zeichnen das ganze Netz
-# deckend und überdecken dort das andere Band
+# deckend und überdecken dort das andere Band; 41 hat ein Bildblatt mit 3 Spalten (mit 2 Spalten zeigen die Knoten dasselbe)
 const NODES_INFO = {
+	41: DIV_WHY,
 	54: "Warp nur im gezeigten Stück wie das Original, die Knoten decken das ganze Netz"}
 # GFX mit Bändern 110 dürfen von den Knoten abweichen: seit G5 (2026-12-22) laufen sie wie das Original (alle Keypoints und Farb-
 # Stufen, Deckkraft = Rest der Lebensdauer), der Knoten-Shader kennt nur Keypoint 0 mit zwei Stufen und zeigt endlose Bänder nie.
 # Ob sie stimmen, prüft native_test.gd (_check_ribbon_pieces) gegen gfx_keypoint_eval.gd
 const RIBBON_WHY = "Bänder wie das Original, die Knoten mit Keypoint 0 und zwei Farb-Stufen"
+const RING_WHY = "Ringe mit negativer Höhe wie das Original, die Knoten zeichnen eine Kugel"
 const RIBBON_INFO = ["人物/飞行/投掷飞行效果.gfx"] # in Containern / neben Modellen
 # Warp-Band 54: überdeckt sich selbst (14 Umdrehungen je s); vermutlich verschiebt jede 8-Bit-Stufe der Stärke (Prozessor-Weg) das
 # Schachbrett um Bruchteile seiner Felder
@@ -312,7 +330,10 @@ const BIG = 24 # 0-255: "große" Abweichung
 # Grenzen je Bild (Effekt-Pixel): Mittel und Anteil großer Abweichungen
 const MAX_MEAN = 4.0
 const MAX_SHARE = 0.03
-const NOISE_PX = 0.1 # Eigenrauschen feiner Modell-Texturen: Kamera um so viele Bildpunkte gedreht
+# Grenzen gegen ein abgelegtes natives Bild (dieselbe Rechnung wie damals)
+const OWN_MAX_MEAN = 1.0
+const OWN_MAX_SHARE = 0.01
+const NOISE_PX = 0.1 # Eigenrauschen feiner Modell-Texturen: beim Ablegen dieselbe Knoten-GFX, Kamera um so viele Bildpunkte gedreht
 const MANAGER_MAX_MEAN = 0.01
 const GPU_MAX_MEAN = 1.0 # G3: Partikel im Shader des Managers gegen dieselbe Rechnung auf dem Prozessor (Abspieler; Warp-Partikel ~0,7: der Prozessor-Weg verschiebt mit 8-Bit-Farbe)
 const BENCH_GFX = 7 # 冲击_曝光 (6 Decals)
@@ -321,6 +342,8 @@ const BENCH_FRAMES = 120
 
 var shots = ""
 var bench = false
+var keep = "" # --ablegen: "neue" (nur fehlende), "alle"
+var _index = {} # Vergleichsbilder dieses Renderers (JSON)
 var only = -1
 var from = 0 # --ab / --bis: nur dieser Bereich (mehrere Läufe nebeneinander)
 var to = 1 << 30
@@ -337,6 +360,8 @@ func _initialize() -> void:
 			shots = a.substr(8)
 		elif a == "--bench":
 			bench = true
+		elif a.begins_with("--ablegen"):
+			keep = "alle" if a.ends_with("=neu") else "neue"
 		elif a.begins_with("--only="):
 			only = int(a.substr(7))
 		elif a.begins_with("--ab="):
@@ -355,7 +380,12 @@ func _check(text: String, ok: bool) -> void:
 	print(("  OK     " if ok else "  FEHLER ") + text)
 
 func _run() -> void:
-	print("Bildvergleich Knoten <-> nativ (%s)" % tag)
+	_index = _read_index()
+	print("Bildvergleich nativ <-> abgelegte Bilder (%s): %d GFX, von %s, %s" % [tag, _index.get("gfx", {}).size(), _index.get("gpu", "-"), _index.get("date", "-")])
+	if keep == "alle" and only < 0 and from == 0 and to == 1 << 30:
+		_check("--ablegen=neu nur mit --only oder --ab / --bis (überschreibt Vergleichsbilder)", false)
+		await _finish()
+		return
 	if not FwGfx.available():
 		_check("native Laufzeit geladen", false)
 		await _finish()
@@ -376,23 +406,23 @@ func _run() -> void:
 		if _skip(i):
 			continue
 		if NODES_INFO.has(i):
-			await _compare(i, GFX_LIST[i], true, NODES_INFO[i])
+			await _compare(i, GFX_LIST[i], NODES_INFO[i])
 		else:
 			await _compare(i, GFX_LIST[i])
 	for j in CONTAINER_LIST.size():
 		if _skip(GFX_LIST.size() + j):
 			continue
-		await _compare_container(GFX_LIST.size() + j, CONTAINER_LIST[j], "Container", CONTAINER_LIST[j] in RING_INFO)
+		await _compare_container(GFX_LIST.size() + j, CONTAINER_LIST[j], "Container", RING_WHY if CONTAINER_LIST[j] in RING_INFO else "")
 	for j in BIND_LIST.size():
 		var n = GFX_LIST.size() + CONTAINER_LIST.size() + j
 		if _skip(n):
 			continue
-		await _compare(n, BIND_LIST[j], true)
+		await _compare(n, BIND_LIST[j], "BindEle wie das Original, die Knoten ohne BindEle")
 	for j in MODEL_LIST.size():
 		var n = GFX_LIST.size() + CONTAINER_LIST.size() + BIND_LIST.size() + j
 		if _skip(n):
 			continue
-		await _compare_container(n, MODEL_LIST[j], "Modell", MODEL_LIST[j] in RIBBON_INFO)
+		await _compare_container(n, MODEL_LIST[j], "Modell", RIBBON_WHY if MODEL_LIST[j] in RIBBON_INFO else "")
 	for j in DISSOLVE_LIST.size():
 		var n = GFX_LIST.size() + CONTAINER_LIST.size() + BIND_LIST.size() + MODEL_LIST.size() + j
 		if _skip(n):
@@ -418,7 +448,7 @@ func _run() -> void:
 		var n = base + PATH_LIST.size() + PATH_MODEL_LIST.size() + j
 		if _skip(n):
 			continue
-		await _compare(n, PATH_EL_LIST[j], true, "Pfad wie das Original, die Knoten mit geradem Versatz")
+		await _compare(n, PATH_EL_LIST[j], "Pfad wie das Original, die Knoten mit geradem Versatz")
 	base += PATH_LIST.size() + PATH_MODEL_LIST.size() + PATH_EL_LIST.size()
 	for j in ART_LIST.size() + ART_MODEL_LIST.size() + ART_INFO_LIST.size() + ART_COPY_LIST.size():
 		if _skip(base + j):
@@ -430,9 +460,9 @@ func _run() -> void:
 			await _compare_container(base + j, ART_MODEL_LIST[k], "Modell")
 		elif k < ART_MODEL_LIST.size() + ART_INFO_LIST.size():
 			var it = ART_INFO_LIST[k - ART_MODEL_LIST.size()]
-			await _compare(base + j, it[0], true, it[1])
+			await _compare(base + j, it[0], it[1])
 		else:
-			await _compare_container(base + j, ART_COPY_LIST[k - ART_MODEL_LIST.size() - ART_INFO_LIST.size()], "Modell", true)
+			await _compare_container(base + j, ART_COPY_LIST[k - ART_MODEL_LIST.size() - ART_INFO_LIST.size()], "Modell", "Kopien an Partikeln und ECModels, die Knoten zeigen sie nicht")
 	base += ART_LIST.size() + ART_MODEL_LIST.size() + ART_INFO_LIST.size() + ART_COPY_LIST.size()
 	for j in RIBBON_LIST.size():
 		if not _skip(base + j):
@@ -445,6 +475,14 @@ func _run() -> void:
 	for j in COPY_LIST.size():
 		if not _skip(base + j):
 			await _compare_ribbons(base + j, COPY_LIST[j][0], COPY_LIST[j][1], 0.35, GPU_MAX_MEAN, "Kopien")
+	base += COPY_LIST.size()
+	for j in LATE_LIST.size():
+		if _skip(base + j):
+			continue
+		if LATE_LIST[j][1] == "":
+			await _compare(base + j, LATE_LIST[j][0], LATE_LIST[j][2], LATE_LIST[j][3] if LATE_LIST[j].size() > 3 else [])
+		else:
+			await _compare_container.callv([base + j] + LATE_LIST[j])
 	if bench:
 		await _bench(GFX_LIST[BENCH_GFX])
 	await _finish()
@@ -471,19 +509,89 @@ func _shot() -> Image:
 	await _frames(2)
 	return root.get_texture().get_image()
 
-func _build_node(path: String) -> Node3D:
-	var b = Builder.new()
-	var node: Node3D = b.build_sub_gfx(path)
-	b.free()
-	return node
 
-# Knoten-GFX aus einer Textdatei (UTF-8) wie build_sub_gfx
-func _build_node_file(file: String) -> Node3D:
-	var node: Node3D = Parser.new().build_file_node(file, "Sub_GFX")
-	var b = Builder.new()
-	b.build_elements(node)
-	b.free()
-	return node
+# ====================================================
+# VERGLEICHSBILDER
+# ====================================================
+static func _place(m: Node3D, key: String) -> Transform3D: # Größe der GFX-Datei (DedaultScale), Ursprung
+	return Transform3D(Basis.from_scale(Vector3.ONE * float(m.default_scale(key))), Vector3.ZERO)
+
+func _read_index() -> Dictionary:
+	var file = REF_DIR.path_join(tag + ".json")
+	var d = JSON.parse_string(FileAccess.get_file_as_string(file)) if FileAccess.file_exists(file) else null
+	return d if d is Dictionary else {}
+
+# Abgelegte Bilder -> {from, why, camera, times, text, noise, images} oder {} (keine; --ablegen=neu: werden ersetzt)
+func _reference(ctx: Dictionary) -> Dictionary:
+	var d = _index.get("gfx", {}).get(ctx["key"])
+	if not d is Dictionary or keep == "alle":
+		return {}
+	var sheet = Image.new()
+	var err = sheet.load_webp_from_buffer(FileAccess.get_file_as_bytes(REF_DIR.path_join(tag).path_join(str(d["file"]))))
+	if err != OK:
+		print("    Bogen %s nicht lesbar (%s)" % [d["file"], error_string(err)])
+		return {}
+	var c: Array = d["camera"]
+	var out = {"from": d["from"], "why": d["why"], "text": d["text"], "noise": d["noise"], "times": d["times"], "images": [],
+		"camera": Transform3D(Basis(Vector3(c[0], c[1], c[2]), Vector3(c[3], c[4], c[5]), Vector3(c[6], c[7], c[8])), Vector3(c[9], c[10], c[11]))}
+	var w = int(d["size"][0])
+	var h = int(d["size"][1])
+	for k in out["times"].size():
+		out["images"].append(sheet.get_region(Rect2i(k % REF_COLS * w, k / REF_COLS * h, w, h)))
+	return out
+
+# Vergleichsbilder herstellen, wenn es keine gibt (nodes/node_images.gd: aus den Knoten)
+func _make_reference(_ctx: Dictionary, _bg: Image) -> Dictionary:
+	return {}
+
+# Nach dem Vergleich: ref = womit verglichen wurde ({} = nichts), shown = die nativen Bilder -> abgelegt?
+func _keep_reference(ctx: Dictionary, ref: Dictionary, shown: Array, why: String) -> bool:
+	if keep == "" or not ref.is_empty():
+		return false
+	_store(ctx, shown, "nativ", why, [])
+	return true
+
+func _store(ctx: Dictionary, images: Array, origin: String, why: String, noise: Array) -> void:
+	var w: int = images[0].get_width()
+	var h: int = images[0].get_height()
+	var sheet = Image.create(w * REF_COLS, h * ceili(images.size() / float(REF_COLS)), false, Image.FORMAT_RGB8)
+	for k in images.size():
+		var i: Image = images[k].duplicate()
+		i.convert(Image.FORMAT_RGB8)
+		sheet.blit_rect(i, Rect2i(0, 0, w, h), Vector2i(k % REF_COLS * w, k / REF_COLS * h))
+	DirAccess.make_dir_recursive_absolute(REF_DIR.path_join(tag))
+	var file = str(ctx["key"]).md5_text().left(12) + ".webp"
+	var err = sheet.save_webp(REF_DIR.path_join(tag).path_join(file), false)
+	var x = cam.transform
+	_index = _read_index() # ein anderer Teil-Lauf kann inzwischen geschrieben haben
+	_index["gpu"] = RenderingServer.get_video_adapter_name()
+	_index["date"] = Time.get_date_string_from_system()
+	if not _index.has("gfx"):
+		_index["gfx"] = {}
+	_index["gfx"][ctx["key"]] = {"nr": ctx["idx"], "file": file, "from": origin, "why": why, "text": str(ctx["text"]).md5_text(), "size": [w, h],
+		"times": ctx["times"], "noise": noise, "camera": [x.basis.x.x, x.basis.x.y, x.basis.x.z, x.basis.y.x, x.basis.y.y, x.basis.y.z,
+		x.basis.z.x, x.basis.z.y, x.basis.z.z, x.origin.x, x.origin.y, x.origin.z]}
+	var f = FileAccess.open(REF_DIR.path_join(tag + ".json"), FileAccess.WRITE)
+	f.store_string(JSON.stringify(_index, "\t", true, true))
+	f.close()
+	if err != OK:
+		_check("Bogen %s geschrieben (%s)" % [file, error_string(err)], false)
+
+# Passt das abgelegte Bild noch zur GFX? Sonst Hinweis und nicht vergleichen
+func _outdated(ctx: Dictionary, ref: Dictionary) -> bool:
+	if ref.is_empty() or str(ref["text"]) == str(ctx["text"]).md5_text():
+		return false
+	var edited = Sources.edited_gfx(str(ctx["path"]).get_slice("#", 0)) != ""
+	print("  Hinweis %d %s: %s, nicht mit dem abgelegten Bild verglichen" % [ctx["idx"], ctx["path"], "in GFX_Edit geändert" if edited else "Spieldaten geändert"])
+	return true
+
+static func _diff(a: Image, b: Image) -> PackedFloat64Array: # [Mittel, Anteil groß, größte, Effekt-Pixel]
+	if a.get_size() != b.get_size():
+		return PackedFloat64Array([INF, 1.0, 255.0, 0.0])
+	if a.get_format() != b.get_format():
+		a = a.duplicate()
+		a.convert(b.get_format())
+	return ClassDB.class_call_static("FwGfxRuntime", "image_diff", a.get_data(), b.get_data(), FLOOR, BIG)
 
 # Text der GFX; mit Rauschen (107 / 109) Amplitude 0 -> [Text, Rauschen entfernt]
 func _source(path: String) -> Array:
@@ -528,40 +636,38 @@ func _frame_camera(native: Node3D, length: float) -> void:
 	cam.position = c + Vector3(0.0, 0.35, 1.0).normalized() * dist
 	cam.look_at(c)
 
-func _compare(idx: int, path: String, bound := false, why := "BindEle wie das Original, die Knoten ohne BindEle") -> void:
+# own_why: warum die Knoten dort nichts taugen (Vergleichsbild = natives Bild), "" = Knoten sind die Vorlage
+func _compare(idx: int, path: String, own_why := "", at_ms := []) -> void:
 	var src = _source(path)
 	var c = FwGfx.compile_text(src[0])
 	if not c["ok"]:
 		_check("%d %s: übersetzbar %s" % [idx, path, str(c["problems"])], false)
 		return
 	var native = FwGfx.spawn(c["data"])
-	var node: Node3D
-	if src[1]:
-		DirAccess.make_dir_recursive_absolute(TMP)
-		var tmp = TMP.path_join("gfx_%02d.gfx" % idx)
-		var f = FileAccess.open(tmp, FileAccess.WRITE)
-		f.store_string(src[0])
-		f.close()
-		node = _build_node_file(tmp)
-	else:
-		node = _build_node(path)
-	if native == null or node == null:
-		_check("%d %s: angelegt (nativ %s, Knoten %s)" % [idx, path, native != null, node != null], false)
+	if native == null:
+		_check("%d %s: angelegt" % [idx, path], false)
 		return
 	native.playing = false
 	root.add_child(native)
-	node.Time_Manual = true
-	root.add_child(node)
 	var length = native.length_ms()
 	_frame_camera(native, length)
+	# 152: nicht genau auf einem Vielfachen der Zeit je Punkt (ganze ms) - dort rechnete die Grafikkarte der Knoten x / y knapp
+	# darunter und zeigte einen Punkt weniger als das Original (und die native Laufzeit); 180: ebenso auf einem Vielfachen von 40 ms
+	var t_shift = 0.37 if src[0].contains("GFXELEMENTID: 152") or src[0].contains("GFXELEMENTID: 180") else 0.0
+	var ctx = {"key": "einzeln|" + path, "idx": idx, "path": path, "text": src[0], "own_text": src[1], "what": "", "own_why": own_why,
+		"times": at_ms if not at_ms.is_empty() else FRACTIONS.map(func(f): return length * f + t_shift)}
+	var ref = _reference(ctx)
+	var outdated = _outdated(ctx, ref)
+	if not ref.is_empty() and not outdated:
+		cam.transform = ref["camera"]
+		ctx["times"] = ref["times"]
 	var bg: Image = null
 	var board = _board(native) if path in WARP_GFX else null
+	native.visible = false
 	if board != null:
-		native.visible = false
-		node.visible = false
 		bg = await _shot()
-		native.visible = true
-		node.visible = true
+	if ref.is_empty():
+		ref = await _make_reference(ctx, bg)
 	# Effekt-Manager: dieselbe Übersetzung als Paket mit einem Eintrag
 	var mgr: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
 	mgr.add_pack(FwGfx.open_pack(c["data"]))
@@ -578,103 +684,97 @@ func _compare(idx: int, path: String, bound := false, why := "BindEle wie das Or
 	var pixels = 0
 	var native_pixels = 0
 	var mgr_mean = 0.0 if h >= 0 else INF
-	var direct = path in CPU_UNSTABLE and h >= 0 and bool(mgr.gpu_particles) # Knoten gegen Manager statt gegen den Abspieler
-	# 152: nicht genau auf einem Vielfachen der Zeit je Punkt (ganze ms) - dort rechnet die Grafikkarte der Knoten x / y knapp
-	# darunter und zeigt einen Punkt weniger als das Original (und die native Laufzeit); 180: ebenso auf einem Vielfachen von 40 ms
-	var t_shift = 0.37 if src[0].contains("GFXELEMENTID: 152") or src[0].contains("GFXELEMENTID: 180") else 0.0
-	for f in FRACTIONS:
-		var t = length * f + t_shift
-		node.Time_Ms = t
-		node.tick(0.0)
+	var direct = path in CPU_UNSTABLE and h >= 0 and bool(mgr.gpu_particles) # Vergleichsbild gegen Manager statt gegen den Abspieler
+	var limit = [MAX_MEAN, MAX_SHARE] if ref.get("from", "") != "nativ" else [OWN_MAX_MEAN, OWN_MAX_SHARE]
+	var shown = []
+	for k in ctx["times"].size():
+		var t = float(ctx["times"][k])
+		var a: Image = ref["images"][k] if not ref.is_empty() and not outdated else null
 		native.time_ms = t
 		native.update_now()
-		native.visible = false
-		node.visible = true
-		var a = await _shot()
-		node.visible = false
 		native.visible = true
 		var b = await _shot()
-		var m_shot: Image = null
+		native.visible = false
 		if bg != null:
-			a = _changed(a, bg)
 			b = _changed(b, bg)
 		if h >= 0:
-			native.visible = false
 			mgr.set_time(h, t)
 			mgr.set_alpha(h, 1.0)
 			mgr.advance(0.0)
 			var m_img = await _shot()
 			if bg != null:
 				m_img = _changed(m_img, bg)
-			m_shot = m_img # wie Knoten und Abspieler: mit Schachbrett nur die Änderung
 			mgr.set_alpha(h, 0.0)
 			mgr.advance(0.0)
-			native.visible = true
-			var dm: PackedFloat64Array = ClassDB.class_call_static("FwGfxRuntime", "image_diff",
-				(a if direct else b).get_data(), m_img.get_data(), FLOOR, BIG)
-			mgr_mean = maxf(mgr_mean, dm[0])
+			if shots != "":
+				m_img.save_png(shots.path_join("%s_%02d_%d_manager.png" % [tag, idx, k]))
 			if direct:
 				b = m_img
-		var d: PackedFloat64Array = ClassDB.class_call_static("FwGfxRuntime", "image_diff", a.get_data(), b.get_data(), FLOOR, BIG)
+			if not direct or (a != null and not (own_why != "" and ref["from"] == "gerade")): # Knoten nicht die Vorlage: nichts zu messen
+				mgr_mean = maxf(mgr_mean, _diff(a if direct else b, m_img)[0])
+		shown.append(b)
+		native_pixels += int(_diff(b, b)[3])
+		if shots != "":
+			b.save_png(shots.path_join("%s_%02d_%d_nativ.png" % [tag, idx, k]))
+		if a == null:
+			continue
+		if shots != "":
+			a.save_png(shots.path_join("%s_%02d_%d_abgelegt.png" % [tag, idx, k]))
+		var d = _diff(a, b)
 		worst_mean = maxf(worst_mean, d[0])
 		worst_share = maxf(worst_share, d[1])
 		pixels += int(d[3])
-		native_pixels += int(ClassDB.class_call_static("FwGfxRuntime", "image_diff", b.get_data(), b.get_data(), FLOOR, BIG)[3])
-		if shots != "":
-			var stem = shots.path_join("%s_%02d_%03d" % [tag, idx, int(f * 100)])
-			a.save_png(stem + "_knoten.png")
-			b.save_png(stem + "_nativ.png")
-			if m_shot != null:
-				m_shot.save_png(stem + "_manager.png")
-		if (d[0] > MAX_MEAN or d[1] > MAX_SHARE) and not bound:
+		if (d[0] > limit[0] or d[1] > limit[1]) and own_why == "":
 			print("    t = %.0f ms: Mittel %.2f, große Abweichung %.1f %%, größte %d, Effekt-Pixel %d" % [t, d[0], d[1] * 100.0, int(d[2]), int(d[3])])
 	var ribbons = range(native.element_count()).any(func(e): return int(native.element_info(e).get("kind", 0)) == 110)
-	if ribbons and not bound and (worst_mean > MAX_MEAN or worst_share > MAX_SHARE):
-		bound = true
-		why = RIBBON_WHY
-	if bound:
-		_check("%d %s (%d Elemente, %.0f ms, %s): nativ sichtbar (%d Effekt-Pixel), zu den Knoten Mittel %.2f" % [
-			idx, path, native.element_count(), length, why, native_pixels, worst_mean], native_pixels > 0)
-	else:
-		_check("%d %s (%d Elemente, %.0f ms%s%s): Abweichung Mittel bis %.2f, groß bis %.2f %%, Effekt-Pixel %d" % [idx, path,
-			native.element_count(), length, ", ohne Rauschen" if src[1] else "", ", gegen den Manager" if direct else "", worst_mean,
-			worst_share * 100.0, pixels],
-			worst_mean <= MAX_MEAN and worst_share <= MAX_SHARE and pixels > 0)
+	if own_why == "" and ref.get("from", "") == "gerade" and ribbons and (worst_mean > MAX_MEAN or worst_share > MAX_SHARE):
+		own_why = RIBBON_WHY
+	var head = "%d %s (%d Elemente, %.0f ms%s%s)" % [idx, path, native.element_count(), length, ", ohne Rauschen" if src[1] else "",
+		", gegen den Manager" if direct else ""]
+	_result(ctx, ref, outdated, shown, own_why, head, worst_mean, worst_share, pixels, native_pixels)
 	var gpu_parts = false
 	for e in native.element_count():
 		var info = native.element_info(e)
 		gpu_parts = gpu_parts or int(info.get("kind", 0)) in [120, 121, 122, 123, 124, 125] or bool(info.get("gpu", false)) # G3, G5
 	gpu_parts = gpu_parts and bool(mgr.gpu_particles)
-	_check("%d Effekt-Manager = %s%s: Abweichung Mittel bis %.3f" % [idx, "Knoten" if direct else "Abspieler",
+	_check("%d Effekt-Manager = %s%s: Abweichung Mittel bis %.3f" % [idx, "abgelegtes Bild" if direct else "Abspieler",
 		" (Partikel / Bänder / Gitter / Ringe / Blitze auf der GPU)" if gpu_parts else "", mgr_mean],
 		mgr_mean <= float(MANAGER_LIMIT.get(idx, GPU_MAX_MEAN if gpu_parts else MANAGER_MAX_MEAN)))
 	native.queue_free()
-	node.queue_free()
 	mgr.queue_free()
 	if board != null:
 		board.queue_free()
 	await _frames(1)
 
-# Container: Knoten (wie der Importer: oberste GFX nicht in der Verschachtelung) gegen den Manager
-# info: die Knoten zeigen dort mit Absicht etwas anderes - nur prüfen, dass der Manager etwas zeigt
-func _compare_container(idx: int, path: String, what := "Container", info := false) -> void:
+# Ergebnis gegen das Vergleichsbild melden und (--ablegen, nodes/node_images.gd) ablegen
+func _result(ctx: Dictionary, ref: Dictionary, outdated: bool, shown: Array, own_why: String, head: String, mean: float, share: float,
+		pixels: int, native_pixels: int) -> void:
+	var kept = _keep_reference(ctx, ref, shown, own_why)
+	if ref.is_empty():
+		_check("%s: %s, %d Effekt-Pixel" % [head, "Bild abgelegt" if kept else "kein Vergleichsbild (--ablegen)", native_pixels], kept and native_pixels > 0)
+	elif outdated:
+		_check("%s: sichtbar, %d Effekt-Pixel" % [head, native_pixels], native_pixels > 0)
+	elif ref["from"] == "gerade" and own_why != "": # Knoten nur zur Auskunft (beim Ablegen)
+		_check("%s, %s: nativ sichtbar (%d Effekt-Pixel), zu den Knoten Mittel %.2f" % [head, own_why, native_pixels, mean], native_pixels > 0)
+	else:
+		var own = ref["from"] == "nativ"
+		_check("%s: Abweichung vom %s Mittel bis %.2f, groß bis %.2f %%, Effekt-Pixel %d" % [head, "abgelegten nativen Bild" if own else "Knoten-Bild",
+			mean, share * 100.0, pixels], mean <= (OWN_MAX_MEAN if own else MAX_MEAN) and share <= (OWN_MAX_SHARE if own else MAX_SHARE) and pixels > 0)
+
+# Container, Modelle, Pixel-Shader: nur der Manager zeigt sie; own_why wie bei _compare
+func _compare_container(idx: int, path: String, what := "Container", own_why := "") -> void:
 	var built = _pack_of(path)
-	var node = _build_node_file(Sources.gfx_file(path))
 	var mgr: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
 	mgr.add_pack(FwGfx.open_pack(built["data"]))
 	root.add_child(mgr)
 	mgr.set_process(false)
 	var key = path.to_lower()
 	var ok = FwGfx.prepare(mgr, key)
-	if node == null or not ok:
-		_check("%d %s: angelegt (Knoten %s, Manager vorbereitet %s, %d GFX im Paket)" % [idx, path, node != null, ok,
-			built["count"]], false)
-		if node != null:
-			node.free()
+	if not ok:
+		_check("%d %s: im Manager vorbereitet (%d GFX im Paket)" % [idx, path, built["count"]], false)
 		mgr.queue_free()
 		return
-	node.Time_Manual = true
-	root.add_child(node)
+	var place = _place(mgr, key)
 	# derselbe Manager ohne die Grafikkarten-Rechnung (G3 / G5): Partikel und Gitter samt aller Kopien müssen gleich aussehen
 	var ref: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
 	ref.gpu_particles = false
@@ -682,17 +782,14 @@ func _compare_container(idx: int, path: String, what := "Container", info := fal
 	root.add_child(ref)
 	ref.set_process(false)
 	FwGfx.prepare(ref, key)
-	var hr = ref.play(key, node.transform)
+	var hr = ref.play(key, place)
 	var ref_mean = 0.0
 	var light: DirectionalLight3D = null
-	if what == "Modell":
-		# Modell-Treiber erst eingehängt neu aufbauen wie eine geladene Knoten-Szene (frisch gebaut legt create_id_160.gd die
-		# Materialien an, bevor der Treiber am Element hängt: Zeichenrang 0); Licht für die beleuchteten Modell-Materialien
-		_rebuild_models(node)
+	if what == "Modell": # Licht für die beleuchteten Modell-Materialien
 		light = DirectionalLight3D.new()
 		light.rotation = Vector3(-0.8, 0.6, 0.0)
 		root.add_child(light)
-	var h = mgr.play(key, node.transform)
+	var h = mgr.play(key, place)
 	var length = maxf(1000.0, float(mgr.loop_length_ms(key)) * float(mgr.file_speed(key)))
 	# Kamera: erst weit weg, die Reichweiten lernen (jede Zeit einmal gerechnet), dann alle Kind-Instanzen umfassen
 	cam.position = Vector3(0.0, 2.0, 30.0)
@@ -720,26 +817,35 @@ func _compare_container(idx: int, path: String, what := "Container", info := fal
 	var dist = r / tan(deg_to_rad(cam.fov * 0.5)) * 1.1
 	cam.position = c + Vector3(0.0, 0.35, 1.0).normalized() * dist
 	cam.look_at(c)
+	var ctx = {"key": "ganz|" + path, "idx": idx, "path": path, "text": built["texts"], "own_text": false, "what": what, "own_why": own_why, "place": place,
+		"times": FRACTIONS.map(func(f): return length * f)}
+	var pic = _reference(ctx)
+	var outdated = _outdated(ctx, pic)
+	if not pic.is_empty() and not outdated:
+		cam.transform = pic["camera"]
+		ctx["times"] = pic["times"]
+	mgr.set_alpha(h, 0.0)
+	mgr.advance(0.0)
+	ref.set_alpha(hr, 0.0)
+	ref.advance(0.0)
+	if pic.is_empty():
+		pic = await _make_reference(ctx, null)
+	var limit = [MAX_MEAN, MAX_SHARE] if pic.get("from", "") != "nativ" else [OWN_MAX_MEAN, OWN_MAX_SHARE]
 	var worst_mean = 0.0
 	var worst_share = 0.0
 	var pixels = 0
 	var shown_pixels = 0
+	var shown = []
 	var noisy = 0 # Zeiten im Eigenrauschen der Textur
-	for f in FRACTIONS:
-		var t = length * f
-		node.Time_Ms = t
-		node.tick(0.0)
-		node.visible = true
+	for k in ctx["times"].size():
+		var t = float(ctx["times"][k])
+		var a: Image = pic["images"][k] if not pic.is_empty() and not outdated else null
 		mgr.set_time(h, t)
-		mgr.set_alpha(h, 0.0)
+		mgr.set_alpha(h, 1.0)
 		mgr.advance(0.0)
 		ref.set_time(hr, t)
 		ref.set_alpha(hr, 0.0)
 		ref.advance(0.0)
-		var a = await _shot()
-		node.visible = false
-		mgr.set_alpha(h, 1.0)
-		mgr.advance(0.0)
 		if path in OWN_CLOCK: # der Halter reicht Zeit und Alpha erst im nächsten Bild an die GFX am Modell weiter
 			for i in 20:
 				await process_frame
@@ -756,22 +862,24 @@ func _compare_container(idx: int, path: String, what := "Container", info := fal
 				await process_frame
 				ref.advance(0.05)
 		var on_cpu = await _shot()
-		ref_mean = maxf(ref_mean, ClassDB.class_call_static("FwGfxRuntime", "image_diff", on_cpu.get_data(), b.get_data(), FLOOR, BIG)[0])
-		var d: PackedFloat64Array = ClassDB.class_call_static("FwGfxRuntime", "image_diff", a.get_data(), b.get_data(), FLOOR, BIG)
-		if what == "Modell" and (d[0] > MAX_MEAN or d[1] > MAX_SHARE):
+		ref.set_alpha(hr, 0.0)
+		ref.advance(0.0)
+		shown.append(b)
+		shown_pixels += int(_diff(b, b)[3])
+		ref_mean = maxf(ref_mean, _diff(on_cpu, b)[0])
+		if shots != "":
+			var stem = shots.path_join("%s_%02d_%d" % [tag, idx, k])
+			b.save_png(stem + "_manager.png")
+			on_cpu.save_png(stem + "_prozessor.png")
+			if a != null:
+				a.save_png(stem + "_abgelegt.png")
+		if a == null:
+			continue
+		var d = _diff(a, b)
+		if k < pic["noise"].size() and (d[0] > MAX_MEAN or d[1] > MAX_SHARE):
 			# Modelle auf der Grafikkarte (G5): ihre Ecken liegen um Bruchteile eines Bildpunkts anders. Feine Texturen ohne
-			# Mipmaps flimmern dabei - Maß ist das Eigenrauschen: dieselbe Knoten-GFX, die Kamera um NOISE_PX gedreht
-			node.visible = true
-			mgr.set_alpha(h, 0.0)
-			mgr.advance(0.0)
-			ref.set_alpha(hr, 0.0)
-			ref.advance(0.0)
-			var aim = cam.transform
-			cam.rotate_object_local(Vector3.UP, deg_to_rad(cam.fov) / root.size.y * NOISE_PX)
-			var turned = await _shot()
-			cam.transform = aim
-			node.visible = false
-			var own: PackedFloat64Array = ClassDB.class_call_static("FwGfxRuntime", "image_diff", a.get_data(), turned.get_data(), FLOOR, BIG)
+			# Mipmaps flimmern dabei - Maß ist das Eigenrauschen: dieselbe Knoten-GFX, die Kamera um NOISE_PX gedreht (mit abgelegt)
+			var own: Array = pic["noise"][k]
 			print("    t = %.0f ms: Mittel %.2f / %.1f %%, Eigenrauschen bei %.1f Bildpunkten %.2f / %.1f %%" % [t, d[0], d[1] * 100.0, NOISE_PX, own[0], own[1] * 100.0])
 			if d[0] <= own[0] and d[1] <= own[1]:
 				noisy += 1
@@ -780,20 +888,12 @@ func _compare_container(idx: int, path: String, what := "Container", info := fal
 		worst_mean = maxf(worst_mean, d[0])
 		worst_share = maxf(worst_share, d[1])
 		pixels += int(d[3])
-		if shots != "":
-			var stem = shots.path_join("%s_%02d_%03d" % [tag, idx, int(f * 100)])
-			a.save_png(stem + "_knoten.png")
-			b.save_png(stem + "_manager.png")
-			on_cpu.save_png(stem + "_prozessor.png")
-		shown_pixels += int(ClassDB.class_call_static("FwGfxRuntime", "image_diff", b.get_data(), b.get_data(), FLOOR, BIG)[3])
-		if (d[0] > MAX_MEAN or d[1] > MAX_SHARE) and not info:
+		if (d[0] > limit[0] or d[1] > limit[1]) and own_why == "":
 			print("    t = %.0f ms: Mittel %.2f, große Abweichung %.1f %%, größte %d, Effekt-Pixel %d" % [t, d[0], d[1] * 100.0, int(d[2]), int(d[3])])
-	_check("%d %s (%s, %d GFX im Paket, %.0f ms): Knoten <-> Manager Abweichung Mittel bis %.2f, groß bis %.2f %%, Effekt-Pixel %d%s" % [
-		idx, path, what, built["count"], length, worst_mean, worst_share * 100.0, pixels, ", %d Zeiten im Eigenrauschen" % noisy if noisy > 0 else ""],
-		(info and shown_pixels > 0) or (not info and worst_mean <= MAX_MEAN and worst_share <= MAX_SHARE and pixels > 0))
+	_result(ctx, pic, outdated, shown, own_why, "%d %s (%s, %d GFX im Paket, %.0f ms%s)" % [idx, path, what, built["count"], length,
+		", %d Zeiten im Eigenrauschen" % noisy if noisy > 0 else ""], worst_mean, worst_share, pixels, shown_pixels)
 	_check("%d Grafikkarte = Prozessor%s: Abweichung Mittel bis %.3f" % [idx, " (Auskunft)" if what == "Modell" or path in REF_INFO else "",
 		ref_mean], ref_mean <= GPU_MAX_MEAN or what == "Modell" or path in REF_INFO)
-	node.queue_free()
 	mgr.queue_free()
 	ref.queue_free()
 	if light != null:
@@ -811,7 +911,11 @@ func _pack_of(path: String) -> Dictionary:
 			continue
 		texts[key] = GfxPacks.new().with_data("\n".join(Parser._decoder().read_lines(Sources.gfx_file(p))), Sources.gfx_file(p), Sources.importer())
 		todo.append_array(Array(ClassDB.class_call_static("FwGfxRuntime", "compile_gfx", texts[key])["subs"]))
-	return ClassDB.class_call_static("FwGfxRuntime", "build_pack", texts)
+	var out: Dictionary = ClassDB.class_call_static("FwGfxRuntime", "build_pack", texts)
+	var keys = texts.keys()
+	keys.sort()
+	out["texts"] = "\n".join(keys.map(func(k): return k + "\n" + texts[k])) # für die Prüfsumme des Vergleichsbilds
+	return out
 
 # G5: Bänder (what: Blitze) im Shader = auf dem Prozessor, Bild für Bild; moving: die GFX fährt und dreht sich (Lage-Geschichte)
 func _compare_ribbons(idx: int, path: String, moving: bool, zoom := 0.35, limit := GPU_MAX_MEAN, what := "Bänder") -> void:
@@ -894,12 +998,6 @@ func _compare_ribbons(idx: int, path: String, moving: bool, zoom := 0.35, limit 
 	for m in mgrs:
 		m.queue_free()
 	await _frames(1)
-
-func _rebuild_models(n: Node) -> void:
-	if n.has_method("rebuild_model") and n.get("Model_Resource") != null:
-		n.rebuild_model()
-	for c in n.get_children():
-		_rebuild_models(c)
 
 # Modelle 160 der Instanz h: Kugeln um sie bzw. um die sichtbaren Netze ihrer Halter (die Reichweite lernt der Manager nur aus
 # Vierecken)
@@ -999,29 +1097,12 @@ func _bench(path: String) -> void:
 	cam.position = Vector3(0.0, 25.0, 30.0)
 	cam.look_at(Vector3(0.0, 0.0, -20.0))
 	var base = await _measure()
-	# Knoten: wie eine umgewandelte GFX-Szene (P2f2) instanzieren
-	var proto = _build_node(path)
-	_own(proto, proto)
-	var packed = PackedScene.new()
-	packed.pack(proto)
-	proto.free()
-	var holder = Node3D.new()
-	root.add_child(holder)
-	var t0 = Time.get_ticks_usec()
-	for i in BENCH_COUNT:
-		var n: Node3D = packed.instantiate()
-		_grid(n, i)
-		holder.add_child(n)
-	var t_node_make = (Time.get_ticks_usec() - t0) / 1000.0
-	var m_node = await _measure()
-	holder.queue_free()
-	await _frames(2)
 	# nativ: einmal übersetzen, Kompilat je Kopie laden
 	var c = FwGfx.compile_path(path)
 	FwGfx.spawn(c["data"]).free() # Texturen, Shader und Materialien einmal vorab (wie der Effekt-Vorrat)
-	holder = Node3D.new()
+	var holder = Node3D.new()
 	root.add_child(holder)
-	t0 = Time.get_ticks_usec()
+	var t0 = Time.get_ticks_usec()
 	var players = []
 	for i in BENCH_COUNT:
 		var p = FwGfx.spawn(c["data"])
@@ -1078,7 +1159,6 @@ func _bench(path: String) -> void:
 	mgr.queue_free()
 	await _frames(2)
 	print("  leer:   Bild %.2f ms, Zeichnen CPU %.2f ms, GPU %.2f ms" % base)
-	print("  Knoten: anlegen %.1f ms, Bild %.2f ms, Zeichnen CPU %.2f ms, GPU %.2f ms" % [t_node_make, m_node[0], m_node[1], m_node[2]])
 	print("  nativ:  anlegen %.1f ms, Bild %.2f ms (davon Rechnen + Puffer %.2f ms), Zeichnen CPU %.2f ms, GPU %.2f ms" % [
 		t_native_make, m_native[0], upd / 1000.0, m_native[1], m_native[2]])
 	print("  Manager: abspielen %.1f ms (%d Netze nachgelegt), Bild %.2f ms (davon Rechnen + Puffer %.2f ms), Zeichnen CPU %.2f ms, GPU %.2f ms" % [
@@ -1088,8 +1168,3 @@ func _bench(path: String) -> void:
 	_check("Manager zeichnet alle %d Kopien in %d Aufrufen (C3): Abweichung zu den Abspielern Mittel %.3f, groß %.2f %%, Effekt-Pixel %d" % [
 		BENCH_COUNT, draws, dm[0], dm[1] * 100.0, int(dm[3])], draws > 0 and draws <= 8 and dm[0] <= MAX_MEAN and dm[1] <= MAX_SHARE
 		and dm[3] > 0)
-
-func _own(n: Node, owner: Node) -> void:
-	for ch in n.get_children():
-		ch.owner = owner
-		_own(ch, owner)

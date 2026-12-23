@@ -9,15 +9,15 @@ extends SceneTree
 # frische Datenbank) mit Bot, Login-, Figuren- und Welt-Test; Server neu starten, Bot
 # --expect-existing (Konten und Figuren bleiben); Neustart-, Wiederverbinden- und Lasttest (je mit
 # eigenem Server). --full: Login-, Figuren-, Welt- und Wiederverbinden-Test zusätzlich mit Vulkan
-# und GL (Fenster) sowie auf Englisch und Französisch, Licht und der Bildvergleich Knoten-GFX <-> native Laufzeit
-# (nativbild) mit Fenster - die ganze Test-Routine, gut 1 h.
+# und GL (Fenster) sowie auf Englisch und Französisch, Licht und der Bildvergleich der nativen Laufzeit mit
+# abgelegten Bildern (nativbild) mit Fenster - die ganze Test-Routine, gut 1 h.
 # --only: nur diese Tests (npc, fertigkeiten, statuseffekte, quests, gegenstaende, kollision, licht, animation, grafik, nativ, nativbild, bot, login, figuren, welt, lauf, neustart,
 # wiederverbinden, last, klassen: Startfertigkeiten aller Klassen und Stadtportal mit eigenem Server). lauf: Lauf-Test über s9 (B12,
 # ohne Fenster) mit WALK_FRAME_LIMIT als Grenze für das längste Bild - fängt Hänger des Hauptthreads (z.B. Wegsuchen am Stück);
 # danach Weltwechsel nach s31 und zurück (P5-A: die alte Welt muss frei werden).
 # Jede Ausgabe (auch die der Server) wird nach "SCRIPT ERROR", "SHADER ERROR" und "ERROR:"
 # durchsucht; ein Fund zählt als Fehler, auch wenn der Test selbst OK meldet (außer "ERROR:" aus dem Dummy-Renderer ohne
-# Fenster, Ort servers/rendering/dummy/). Welt- und
+# Fenster, Ort servers/rendering/dummy/, und der Meldung über Skripte, die sich gegenseitig laden, beim Beenden). Welt- und
 # Wiederverbinden-Test brauchen die importierte s9 (sonst übersprungen).
 # Ausgaben: user://test_server/alle/<Test>.log, Fortschritt in lauf.log (liest die Leiste SERVER),
 # Tabelle am Ende in bericht.txt. user://settings.cfg (Login-Test merkt sich Konten) wird danach
@@ -144,7 +144,7 @@ func _run() -> void:
 		await _test("animation", v, [])
 	await _test("grafik", "ohne Fenster", []) # Renderer-Wahl beim Start (Vulkan-Wächter, gemerkte Wahl, Effekt-Vorrat)
 	await _test("nativ", "ohne Fenster", []) # native Laufzeit (Rust / gdext) geladen und schneller als GDScript, Übersetzer
-	for v in variants: # Bildvergleich Knoten-GFX <-> native Laufzeit (N2), nur mit Fenster (--full oder --variant=)
+	for v in variants: # Bildvergleich der nativen Laufzeit mit abgelegten Bildern, nur mit Fenster (--full oder --variant=)
 		if v != "ohne Fenster":
 			await _test("nativbild", v, [])
 
@@ -256,6 +256,8 @@ func _errors(text: String) -> Array:
 	var lines = text.split("\n")
 	for i in lines.size():
 		var line = lines[i]
+		if line.contains("resources still in use at exit"): # create_id_*.gd laden sich gegenseitig: Godot gibt sie beim Beenden nicht frei
+			continue
 		for mark in ERROR_MARKS:
 			if line.contains(mark):
 				# Meldungen des Dummy-Renderers ohne Fenster (Ort servers/rendering/dummy/...: er verfolgt z.B. nicht, dass das

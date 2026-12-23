@@ -12,8 +12,8 @@ extends SceneTree
 # der Datei, und der GDScript-Leser, nach dem die Knoten-GFX gebaut werden (_parse_full_gfx_file_chunked), sieht dieselben
 # Elemente, Keypoints, CtrlMethods, Affektoren und Werte.
 # E2 (Schreiber): Modell -> Text (gfx_parser.gd write_model) gibt für alle Fertigkeits-GFX den Dateitext zurück; dasselbe über
-# die Knoten-GFX (build_file_node -> model_from_nodes) ohne Änderung; Änderungen im Inspektor (Kopf, Element, Keypoint,
-# CtrlMethod, neuer Wert) landen genau in ihren Zeilen; eine gespeicherte Fassung in res://GFX_Edit überlagert das Original
+# das Dokument der Leiste GFX-Player (GFX-Player/gfx_doc.gd) ohne Änderung; Änderungen (Kopf, Element, Keypoint, CtrlMethod)
+# landen genau in ihren Zeilen; eine gespeicherte Fassung in res://GFX_Edit überlagert das Original
 # (gfx_sources.gd gfx_file, Übersetzer, Pfad der umgewandelten Szene) und wird danach wieder entfernt.
 # X1 (Paket): build_pack nimmt die nativen GFX auf und nennt die übrigen mit Grund; FwGfxPack findet sie per Pfad (Groß / klein,
 # \ /), der Abspieler lädt aus dem Paket; eine andere Formatversion wird mit Meldung abgelehnt, eine andere Prüfsumme des
@@ -25,8 +25,8 @@ extends SceneTree
 # reserve sichert Platz, alle Instanzen in so vielen Zeichenaufrufen wie Bündel), alter Griff
 # ungültig nach Wiederverwendung des Platzes, einmal abgespielt endet, Bindung an Knoten und Knochen folgt, Knoten weg ->
 # Ende, Ausblenden bleibt stehen und endet, Lebensdauer mit und ohne Ausblenden. C1c: Länge eines Durchlaufs wie die
-# Knoten-GFX, unsichtbarer gebundener Knoten -> nicht gezeichnet (Zeit läuft weiter). C1d: Platzhalter statt nativer GFX in
-# Baum und Szene (Name, Lage, Metas, Tempo, Alpha), spielt im Baum, endet ausgehängt.
+# Knoten-GFX, unsichtbarer gebundener Knoten -> nicht gezeichnet (Zeit läuft weiter). C1d: ein Platzhalter
+# spielt im Baum, endet ausgehängt; Szenen mit Platzhaltern.
 # G8a (Karten-Effekte ganz nativ): Warp-Elemente und Kamerawackeln ohne Dauer übersetzt; Lichter 130 (Kerzenflamme mit Farb-
 # und Scale-Rauschen) gleichen dem Knoten-Licht (gfx_light_130.gd) zu 200 Zeiten in an / aus, Farbe, Energie und Ort; der
 # Manager legt je Instanz ein RenderingServer-Licht an, nimmt es beim Ende in seinen Vorrat zurück und schaltet es mit einem
@@ -54,8 +54,8 @@ extends SceneTree
 # 125-Element aller Fertigkeits-GFX; Beispiele mit Radius, gleichmäßigen Schritten und ungebundenen Partikeln übersetzt und im
 # Manager mit lebenden Partikeln (Bildvergleich mit den Knoten: native_compare.gd).
 # Warp wie das Original (gfx_parser.gd warp_fragment): Treibwind-Partikel (2D) mit Bildschirm-Warp, Meditation (3D-Partikel)
-# und Decal 100 mit 3D-Warp, Decal 101 auf dem Bildschirm, Ring und Blitze mit "Warp: 1" normal - nativ (element_info) und bei
-# den Knoten (Shader-Text, Zeichenrang); Warp-Shader ohne Nebel; die Textur normalmap\气连续03.dds (5 von 10 Mipmap-Stufen)
+# und Decal 100 mit 3D-Warp, Decal 101 auf dem Bildschirm, Ring und Blitze mit "Warp: 1" normal - nativ (element_info);
+# Warp-Shader ohne Nebel; die Textur normalmap\气连续03.dds (5 von 10 Mipmap-Stufen)
 # lädt, das fallende Wasser des Wolfsbrunnens ist mit strengen Texturen nativ.
 # Zaubern (attack_fx.gd launch / resolve, 2026-12-22): Naturwut und Segen des Lebens mit den Zeiten des Servers, mit und
 # ohne Laufzeit - der Effekt am Ziel läuft je Zaubern nur einmal, die beiden Zahlen der Naturwut kommen mit ihren Blitzen, der Tod
@@ -67,6 +67,9 @@ extends SceneTree
 # den Spieldaten, läuft die GFX trotzdem nativ (weiß mal Farbe wie im Original); lädt eine vorhandene nicht, bleibt sie Knoten-GFX.
 # Blitze an Knochen (GfxParam einer CoGfx, 18 Modelle): am Drachen 黑龙王boss als GPU-Figur (ihr Skelett steht still) liegen beide
 # Enden jedes Blitzes auf ihren Haken der laufenden Aktion wie bei Godots AnimationPlayer, als Platzhalter und als Knoten-GFX.
+# Vergleichswerte der Knoten-GFX (K4, 2026-12-23): was die Knoten zu denselben Zeiten rechneten (Licht, Container, Kopien, Kopf-
+# Schalter, Klang, Modelle, Keypoints, Länge) liegt in REF_FILE und wird mit _want geholt; geschrieben hat es nodes/node_values.gd
+# (seit K5 gibt es die Knoten nicht mehr). Hat sich der Text einer GFX geändert, entfällt ihr Vergleich mit einem Hinweis.
 # Aufrufe über ClassDB: fehlt die Erweiterung, meldet der Test das, statt am Klassennamen zu scheitern.
 # Ende: "NATIV-TEST OK" (Exit 0) oder "NATIV-TEST FEHLER" (Exit 1).
 # ====================================================
@@ -76,7 +79,9 @@ const FwGfx = preload("res://addons/PWE-Manager/Runtime/fw_gfx.gd")
 const Sources = preload("res://addons/PWE-Manager/GFX/gfx_sources.gd")
 const Parser = preload("res://addons/PWE-Manager/GFX/gfx_parser.gd")
 const COMPARE = preload("native_compare.gd")
-const Builder = preload("res://addons/PWE-Manager/GFX/create_id_200.gd")
+const OLD_GFX = preload("old_import/gfx_data_node.gd")
+const GfxDoc = preload("res://addons/PWE-Manager/GFX-Player/gfx_doc.gd")
+const REF_FILE = "res://game/tests/reference/values.bin" # {Schlüssel: {text, values}}, var_to_bytes mit Zstd
 const GfxPacks = preload("res://addons/PWE-Manager/Export/client_gfx.gd")
 const PACK_TEST_DIR = "user://native_test/gfx_pakete"
 const MISSING_GFX = "gibt/es/nicht.gfx"
@@ -88,6 +93,8 @@ const FIRST_SUFFIX = ["Vec", "TexSpeed", "NoScale", "OrgPt", "GridVector"] # gfx
 const BENCH_COUNT = 2000
 const BENCH_STEPS = 300
 const RESERVE_N = 40 # Instanzen, für die reserve() im Manager-Test Platz schafft
+const LIGHT_STEPS = 200
+const LIGHT_STEP_MS = 37.3
 const LIGHT_GFX = "场景/火/蜡烛火苗.gfx" # G8a: Kerzenflamme der Städte, Licht mit 107 / 109
 const WARP_GFX = "场景/火/篝火.gfx" # G8a: Lagerfeuer, Partikel 121 mit Warp
 const SHAKE_GFX = "场景/点光源/窗户框子光.gfx" # G8a: Fensterlicht, ShakeCam mit EndTime 0
@@ -100,7 +107,6 @@ const DUMMY_GFX = ["怪物/怪物身上效果/npc牧琳风舞蝴蝶.gfx", "怪�
 	"人物/技能/牧师/冰封世界吟唱手上效果.gfx", "怪物/通用/睡觉z.gfx"]
 # Kopien im Shader (G5) -> die Unter-GFX braucht daneben noch Kind-Instanzen
 const SHADER_COPY_GFX = {"怪物/怪物身上效果/噩梦精华.gfx": false, "策划联入/魔法盾.gfx": true, "场景/自然/沙坑.gfx": false}
-const DummyDriver = preload("res://addons/PWE-Manager/GFX/gfx_dummy_particles.gd")
 const RIBBON_GFX = "怪物/怪物身上效果/npc威尼斯卫兵刀光1.gfx" # Band 110: Klingen-Spur (Bind 0, SegLife 500, ohne eigene Bewegung)
 const WARP_LTN_GFX = "人物/飞行/狼人_败坏之攫_锁链.gfx" # 2 Blitze 150 mit "Warp: 1" - im Original ohne Warp (normal gezeichnet)
 # Warp wie das Original (2026-12-22): Treibwind / alle Tempo-Buffs (2D-Partikel: Bildschirm-Warp), Magische Meditation (3D-Partikel
@@ -194,13 +200,67 @@ func _run() -> void:
 		await _check_s3k()
 		_check_no_texture()
 		_check_bone_lightning()
+		_check_world_amplitude()
+		_check_old_imports()
+		_check_once()
+		_check_hide()
+		_check_looks()
 		await _check_cast()
+		_check_nodes()
 		_drop_not_native()
 	Sources.release()
 	Parser.release_decoder()
 	FwGfx.release()
 	print("NATIV-TEST %s (%d Prüfungen)" % ["OK" if failures == 0 else "FEHLER", checks])
 	quit(0 if failures == 0 else 1)
+
+# ====================================================
+# VERGLEICHSWERTE DER KNOTEN
+# ====================================================
+var _values = {} # Inhalt von REF_FILE
+var _values_read = false
+
+static func read_values() -> Dictionary:
+	var raw = FileAccess.get_file_as_bytes(REF_FILE)
+	if raw.size() < 8:
+		return {}
+	var v = bytes_to_var(raw.slice(4).decompress(raw.decode_u32(0), FileAccess.COMPRESSION_ZSTD))
+	return v if v is Dictionary else {}
+
+# Abgelegte Werte zu "<Art>|<GfxPath>" - null: keine (der Vergleich fehlt dann, Fehler) oder die GFX hat inzwischen einen anderen
+# Text (Hinweis, _outdated). args braucht nur nodes/node_values.gd, das sie aus den Knoten rechnet.
+func _want(key: String, _args: Array = []) -> Variant:
+	if not _values_read:
+		_values_read = true
+		_values = read_values()
+	var e = _values.get(key)
+	return e["values"] if e is Dictionary and not _outdated(key) else null
+
+func _outdated(key: String) -> bool:
+	var e = _values.get(key)
+	if not e is Dictionary or str(e["text"]) == _text_hash(key):
+		return false
+	print("  Hinweis %s: %s, nicht mit den abgelegten Werten verglichen" % [key,
+		"in GFX_Edit geändert" if Sources.edited_gfx(key.get_slice("|", 1)) != "" else "Spieldaten geändert"])
+	return true
+
+# Prüfsumme der Texte der GFX samt Unter-GFX
+func _text_hash(key: String) -> String:
+	var texts = _texts_with_subs([key.get_slice("|", 1)])
+	var keys = texts.keys()
+	keys.sort()
+	return "\n".join(keys.map(func(k): return k + "\n" + texts[k])).md5_text()
+
+# Ohne Werte: Fehler, außer die GFX ist nur geändert -> true = Vergleich auslassen
+func _no_values(key: String, v: Variant) -> bool:
+	if v != null:
+		return false
+	_check("%s: %s" % [key, "ausgelassen (geändert)" if _values.has(key) else "keine Vergleichswerte in " + REF_FILE], _values.has(key))
+	return true
+
+# Eigene Prüfungen der Knoten: nodes/node_values.gd
+func _check_nodes() -> void:
+	pass
 
 var _made = [] # für NOT_NATIVE angelegt: Datei, dann Ordner von innen nach außen
 
@@ -422,11 +482,8 @@ static func _norm(text: String) -> PackedStringArray:
 
 func _check_writer() -> void:
 	var list: Array = JSON.parse_string(FileAccess.get_file_as_string(SKILL_GFX))["gfx"]
-	var gp = Parser.new()
 	var files = 0
 	var bad_text = []
-	var bad_nodes = []
-	var t_nodes = 0
 	for path in list:
 		var file = Sources.gfx_file(str(path))
 		if file == "":
@@ -439,36 +496,20 @@ func _check_writer() -> void:
 				orig.append(t)
 		if _norm(Parser.write_model(Parser.read_model(file))) != orig and bad_text.size() < 3:
 			bad_text.append(str(path))
-		var t0 = Time.get_ticks_usec()
-		var header = gp.build_file_node(file, "Sub_GFX")
-		var r = Parser.model_from_nodes(header)
-		header.free()
-		t_nodes += Time.get_ticks_usec() - t0
-		if (r["error"] != "" or r["changes"] != 0 or _norm(Parser.write_model(r["model"])) != orig) and bad_nodes.size() < 3:
-			bad_nodes.append("%s: %s %d %s" % [path, r["error"], r["changes"], str(r["notes"])])
 	_check("Schreiber: Modell -> Text = Datei für %d Fertigkeits-GFX %s" % [files, str(bad_text)], files > 0 and bad_text.is_empty())
-	_check("Knoten -> Modell -> Text = Datei ohne Änderung (%d GFX, %.1f s) %s" % [files, t_nodes / 1e6, str(bad_nodes)],
-		files > 0 and bad_nodes.is_empty())
 
-	# Änderungen über die Knoten wie im Inspektor
+	# Änderungen über das Dokument wie in der Leiste GFX-Player
 	var file = Sources.gfx_file(EDIT_GFX)
-	var header = gp.build_file_node(file, "Sub_GFX")
-	var el: Node = header.get_child(0)
-	var ctrl: Node = el.get_node("CtrlMethods").get_child(0)
-	header.set("🟢 PlaySpeed", 2.0)
-	el.set("Width", 1.25)
-	el.set("KeyPoint 0/Scale", 2.5)
-	ctrl.set("StartTime", 0.25)
-	var missing = "" # ein Kopf-Wert, den die Datei nicht hat (wie "🔵 [Fehlt]" im Inspektor gesetzt)
-	for k in header.KNOWN_PARAMS:
-		if not header.parsed_data.has(k) and header.PARAM_TYPES.get(k, TYPE_STRING) == TYPE_BOOL:
-			missing = k
-			break
-	if missing != "":
-		header.set("🔵 " + missing, true)
-	var r = Parser.model_from_nodes(header)
+	var doc = GfxDoc.new()
+	doc.open(EDIT_GFX, file, "")
+	var el: Dictionary = doc.model["elements"][0]
+	var kp: Dictionary = GfxDoc.block(el, "keypoints")[0]
+	var ctrl: Dictionary = kp["ctrls"][0]
+	doc.set_values("Test", [[GfxDoc.find(doc.model["header"], "PlaySpeed"), "2.000000"]])
+	doc.set_values("Test", [[GfxDoc.find(el["lines"], "Width"), "1.250000"]])
+	doc.set_values("Test", [[GfxDoc.find(kp["lines"], "Scale"), "2.500000"], [GfxDoc.find(ctrl["lines"], "StartTime"), "0.250000"]])
 	var before = _norm("\n".join(Parser._decoder().read_lines(file)))
-	var after = _norm(Parser.write_model(r["model"]))
+	var after = _norm(doc.text())
 	var diff = []
 	var i = 0
 	var j = 0
@@ -484,18 +525,16 @@ func _check_writer() -> void:
 			i += 1
 			j += 1
 	var want = ["-> PlaySpeed: 2.000000", "-> Width: 1.250000", "-> Scale: 2.500000", "-> StartTime: 0.250000"]
-	if missing != "":
-		want.append("+" + missing + ": 1")
-	var ok = r["error"] == "" and diff.size() == want.size()
+	var ok = diff.size() == want.size()
 	for w in want:
 		ok = ok and diff.any(func(d): return str(d).ends_with(w) or str(d) == w)
-	_check("Knoten-Änderungen landen in ihren Zeilen (%d geändert, Hinweise %s): %s" % [r["changes"], str(r["notes"]), str(diff)], ok)
+	_check("Änderungen im GFX-Player landen in ihren Zeilen: %s" % str(diff), ok)
 
 	# Überlagerung: gespeicherte Fassung in GFX_Edit gilt überall, danach wieder weg
 	var target = Parser.edit_path_for(file)
 	if FileAccess.file_exists(target):
 		_check("Überlagerung übersprungen: %s gibt es schon (wird nicht angefasst)" % target, true)
-		header.free()
+		doc.close()
 		return
 	var made_dirs = []
 	var d = target.get_base_dir()
@@ -504,15 +543,15 @@ func _check_writer() -> void:
 		d = d.get_base_dir()
 	var orig_data = FwGfx.compile_path(EDIT_GFX)["data"]
 	var stamp0 = GfxPacks.input_stamp()
-	var saved = header.save_gfx() # Knopf "Als .gfx speichern (GFX_Edit)" des Kopfs
+	var why = doc.save()
 	var stamp1 = GfxPacks.input_stamp()
-	var err = OK if saved == target else FAILED
+	var err = OK if why == "" and FileAccess.file_exists(target) else FAILED
 	var src = Sources.gfx_file(EDIT_GFX)
 	var src_upper = Sources.gfx_file(EDIT_GFX.to_upper())
 	var edited_data = FwGfx.compile_path(EDIT_GFX)["data"]
 	var imp = Sources.importer()
 	var same_out = imp.out_path(target, ".scn") == imp.out_path(file, ".scn")
-	header.free()
+	doc.close()
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(target))
 	for dd in made_dirs:
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(dd))
@@ -645,32 +684,27 @@ func _check_g8a() -> void:
 	m.add_pack(FwGfx.open_pack(c["data"]))
 	root.add_child(m)
 	m.set_process(false)
-	var b = Builder.new()
-	var node: Node3D = b.build_sub_gfx(LIGHT_GFX)
-	b.free()
-	var light: Light3D = null
-	for l in node.find_children("*", "Light3D", true, false):
-		light = l
+	var wkey = "licht|" + LIGHT_GFX
+	var want = _want(wkey, [LIGHT_STEPS, LIGHT_STEP_MS]) # je Zeit [an, Farbe, Energie, Ort]
 	var worst = [0.0, 0.0, 0.0]
 	var mism = 0
 	var on = 0
-	for k in 200:
-		var t = k * 37.3
-		light.apply_time(t)
-		var p: Dictionary = m.light_probe(key, 0, t)
-		if bool(p.get("on", false)) != light.visible:
+	for k in LIGHT_STEPS if want != null else 0:
+		var w_k: Array = want[k]
+		var p: Dictionary = m.light_probe(key, 0, k * LIGHT_STEP_MS)
+		if bool(p.get("on", false)) != w_k[0]:
 			mism += 1
 			continue
-		if not light.visible:
+		if not w_k[0]:
 			continue
 		on += 1
-		var nc: Color = light.light_color
+		var nc: Color = w_k[1]
 		var pc: Color = p["color"]
 		worst[0] = maxf(worst[0], maxf(absf(nc.r - pc.r), maxf(absf(nc.g - pc.g), absf(nc.b - pc.b))))
-		worst[1] = maxf(worst[1], absf(light.light_energy - float(p["energy"])) / maxf(1.0, light.light_energy))
-		worst[2] = maxf(worst[2], _rel(light, node).origin.distance_to((p["transform"] as Transform3D).origin))
-	node.free()
-	_check("Licht %s wie das Knoten-Licht: %d Zeiten an, an / aus verschieden %d, Farbe bis %.6f, Energie bis %.6f, Ort bis %.6f m" % [
+		worst[1] = maxf(worst[1], absf(w_k[2] - float(p["energy"])) / maxf(1.0, w_k[2]))
+		worst[2] = maxf(worst[2], (w_k[3] as Vector3).distance_to((p["transform"] as Transform3D).origin))
+	if not _no_values(wkey, want):
+		_check("Licht %s wie das Knoten-Licht: %d Zeiten an, an / aus verschieden %d, Farbe bis %.6f, Energie bis %.6f, Ort bis %.6f m" % [
 		LIGHT_GFX, on, mism, worst[0], worst[1], worst[2]], on > 0 and mism == 0 and worst[0] <= 1e-4 and worst[1] <= 1e-4
 		and worst[2] <= 1e-5)
 
@@ -798,48 +832,38 @@ func _check_containers() -> void:
 	for path in CONTAINER_GFX:
 		var key = path.to_lower()
 		var prepared = FwGfx.prepare(m, key)
-		# Knoten wie der Importer (ecm_importer.gd build_gfx: oberste GFX nicht in der Verschachtelung)
-		var skipped = []
-		var node: Node3D = Parser.new().build_file_node(Sources.gfx_file(path), "GFX", skipped)
-		var b = Builder.new()
-		b.build_elements(node)
-		b.free()
-		root.add_child(node)
-		node._read_cfg()
-		node._apply_alpha(null)
+		var length = maxf(3000.0, float(m.loop_length_ms(key)) * float(m.file_speed(key)))
+		var wkey = "container|" + path
+		# {tree: je Container [Eltern-Eintrag (-1 = oberste GFX), Nummer in kids(), hat Unter-GFX], steps: je Zeit PackedFloat32Array mit
+		# je Eintrag [sichtbar, Lage (12), Zeit, Alpha]}
+		var want = _want(wkey, [length, CONTAINER_STEPS])
+		if _no_values(wkey, want):
+			continue
 		var h = m.play(key, Transform3D.IDENTITY)
-		var pairs = []
-		_pair_containers(m, h, node, pairs)
+		var pairs = _pair_containers(m, h, want["tree"])
 		var worst = [0.0, 0.0, 0.0]
 		var mism = 0
 		var on = 0
-		var length = maxf(3000.0, float(m.loop_length_ms(key)) * float(m.file_speed(key)))
-		for k in 120:
-			var t = k * length * 2.0 / 120.0 + 0.37
-			for pr in pairs: # oberste zuerst (Reihenfolge des Paarens), Container darunter mit der Zeit von oben
-				var c: Node3D = pr[0]
-				c.apply_time(t if pr[2] == 0 else c._clock_ms())
-			m.set_time(h, t)
+		for k in CONTAINER_STEPS:
+			m.set_time(h, _container_ms(k, length))
 			m.advance(0.0)
+			var row: PackedFloat32Array = want["steps"][k]
 			for pr in pairs:
-				var c: Node3D = pr[0]
-				var kid: int = pr[1]
-				var vis = c.is_visible_in_tree()
+				var kid: int = pr[0]
+				var o = int(pr[1]) * CONTAINER_ROW
+				var vis = row[o] > 0.5
 				if vis != bool(m.is_shown(kid)):
 					mism += 1
 					continue
 				if not vis:
 					continue
 				on += 1
-				var nt = c.sub_gfx_ms(c._clock_ms() if pr[2] > 0 else t) * c.Play_Speed * c.Sub_Gfx_Speed
-				var na = c._last_alpha * Parser.outer_alpha(c.get_parent())
-				worst[0] = maxf(worst[0], _xf_diff(_rel(c, node), m.placement(kid)))
-				worst[1] = maxf(worst[1], absf(nt - float(m.get_time(kid))))
-				worst[2] = maxf(worst[2], absf(na - float(m.gfx_alpha(kid))))
+				worst[0] = maxf(worst[0], _xf_diff(_xf_of(row, o + 1), m.placement(kid)))
+				worst[1] = maxf(worst[1], absf(row[o + 13] - float(m.get_time(kid))))
+				worst[2] = maxf(worst[2], absf(row[o + 14] - float(m.gfx_alpha(kid))))
 		var kids_before = m.live_count()
 		m.stop(h)
 		var after = m.live_count()
-		node.free()
 		_check("Container %s: vorbereitet %s, %d Unter-GFX (%d Ebenen), %d Mal gezeigt, sichtbar verschieden %d, Lage bis %.6f, Zeit bis %.4f ms, Alpha bis %.6f; laufend %d -> nach stop %d" % [
 			path, prepared, pairs.size(), _max_level(pairs), on, mism, worst[0], worst[1], worst[2], kids_before, after],
 			prepared and pairs.size() > 0 and on > 0 and mism == 0 and worst[0] <= 1e-4 and worst[1] <= 0.01 and worst[2] <= 1e-5
@@ -858,6 +882,27 @@ func _check_containers() -> void:
 	_check("Container mit nicht nativer Unter-GFX: %d GFX im Paket, Grund %s; Unter-GFX fehlt in den Daten: %d GFX im Paket" % [
 		r["count"], " | ".join(why), cut["count"]],
 		int(r["count"]) == 0 and " ".join(why).contains("Container: Unter-GFX") and int(cut["count"]) == 1)
+
+const CONTAINER_STEPS = 120
+const CONTAINER_ROW = 15
+
+static func _container_ms(k: int, length: float) -> float:
+	return k * length * 2.0 / CONTAINER_STEPS + 0.37
+
+static func _xf_of(row: PackedFloat32Array, o: int) -> Transform3D:
+	return Transform3D(Basis(Vector3(row[o], row[o + 1], row[o + 2]), Vector3(row[o + 3], row[o + 4], row[o + 5]),
+		Vector3(row[o + 6], row[o + 7], row[o + 8])), Vector3(row[o + 9], row[o + 10], row[o + 11]))
+
+static func _xf_into(row: PackedFloat32Array, xf: Transform3D) -> void:
+	for v in [xf.basis.x, xf.basis.y, xf.basis.z, xf.origin]:
+		row.append_array(PackedFloat32Array([v.x, v.y, v.z]))
+
+const HEAD_STEPS = 30
+const FADE_DIST = [5.0, 60.0, 125.0, 200.0, 260.0]
+
+static func _head_step(cam: Camera3D, k: int) -> void: # wandernde Kamera
+	cam.global_position = Vector3(10.0 * cos(k * 0.4), 3.0 + k * 0.2, 10.0 * sin(k * 0.4))
+	cam.look_at(Vector3.ZERO)
 
 # S3a: Kopf-Schalter und Klänge im Manager gegen die Knoten
 func _check_s3a() -> void:
@@ -891,41 +936,40 @@ func _check_s3a() -> void:
 	for p in [FACE_GFX, NODIR_GFX]:
 		var key = p.to_lower()
 		var prepared = FwGfx.prepare(m, key)
-		var node = _s3a_node(p, parent)
+		var wkey = "kopf|" + p
+		var want = _want(wkey, [parent, cam]) # Drehung des Knoten-Kopfs je Schritt
+		if _no_values(wkey, want):
+			continue
 		var ds = float(m.default_scale(key))
 		var h = m.play_on_node(key, parent, Transform3D(Basis.from_scale(Vector3.ONE * ds), Vector3.ZERO))
 		var worst = 0.0
-		for k in 30:
-			cam.global_position = Vector3(10.0 * cos(k * 0.4), 3.0 + k * 0.2, 10.0 * sin(k * 0.4))
-			cam.look_at(Vector3.ZERO)
-			node.tick(33.0)
+		for k in HEAD_STEPS:
+			_head_step(cam, k)
 			m.advance(0.033)
-			var a: Basis = node.global_basis.orthonormalized()
+			var a: Basis = want[k]
 			var b: Basis = m.placement(h).basis.orthonormalized()
 			worst = maxf(worst, maxf((a.x - b.x).length(), maxf((a.y - b.y).length(), (a.z - b.z).length())))
-		var turned = not node.global_basis.orthonormalized().is_equal_approx(parent.global_basis.orthonormalized())
+		var turned = not (want[-1] as Basis).is_equal_approx(parent.global_basis.orthonormalized())
 		m.stop(h)
-		node.free()
 		_check("S3a: %s an gedrehtem Knoten wie der Knoten-Kopf: vorbereitet %s, Drehung bis %.6f, eigene Richtung %s" % [p, prepared,
 			worst, turned], prepared and worst <= 1e-4 and turned)
 
 	# FadeByDist: Alpha nach dem Abstand der Kamera
 	var fkey = FADE_GFX.to_lower()
 	var fprep = FwGfx.prepare(m, fkey)
-	var fnode = _s3a_node(FADE_GFX, root)
+	var fwant = _want("abstand|" + FADE_GFX, [cam]) # Alpha des Knoten-Kopfs je Abstand
 	var fh = m.play(fkey, Transform3D.IDENTITY)
 	var fworst = 0.0
 	var seen = []
-	for d in [5.0, 60.0, 125.0, 200.0, 260.0]:
-		cam.global_position = Vector3(0, 0, d)
-		fnode.tick(16.0)
+	for i in FADE_DIST.size() if fwant != null else 0:
+		cam.global_position = Vector3(0, 0, FADE_DIST[i])
 		m.advance(0.016)
-		var na = float(fnode.actual_alpha(cam))
+		var na = float(fwant[i])
 		seen.append(snappedf(float(m.gfx_alpha(fh)), 0.001))
 		fworst = maxf(fworst, absf(na - float(m.gfx_alpha(fh))))
 	m.stop(fh)
-	fnode.free()
-	_check("S3a: FadeByDist %s: vorbereitet %s, Alpha %s, bis %.6f vom Knoten-Kopf" % [FADE_GFX, fprep, str(seen), fworst],
+	if not _no_values("abstand|" + FADE_GFX, fwant):
+		_check("S3a: FadeByDist %s: vorbereitet %s, Alpha %s, bis %.6f vom Knoten-Kopf" % [FADE_GFX, fprep, str(seen), fworst],
 		fprep and fworst <= 1e-5 and seen[0] > seen[3] and seen[4] == 0.0)
 
 	# ShakeCam: wackelt nur bis EndTime und gibt die Kamera genau zurück
@@ -963,11 +1007,6 @@ func _check_s3a() -> void:
 
 	# Klang 170: Zustand wie der Knoten-Treiber, Datei am Ort, Ende gibt den Spieler zurück
 	var key = FACE_GFX.to_lower()
-	var snode = _s3a_node(FACE_GFX, root)
-	var driver: Node3D = null
-	for c in snode.find_children("*", "Node3D", true, false):
-		if c.get_script() != null and str(c.get_script().resource_path).ends_with("gfx_sound_170.gd"):
-			driver = c
 	var at = Transform3D(Basis(), Vector3(4, 0, 1))
 	var made0 = int(m.sound_stats()[1])
 	var hs = m.play(key, at)
@@ -976,30 +1015,34 @@ func _check_s3a() -> void:
 	var started = {}
 	var file = ""
 	var pos_ok = true
+	var seen_at = [] # [Zeit, sound_info, Lage der GFX]
 	for k in 70:
 		m.advance(0.033)
-		var t = float(m.get_time(hs))
 		if not m.alive(hs):
 			break
-		var st: Dictionary = driver.play_state(t) if driver != null else {}
-		var info: Dictionary = m.sound_info(hs, 0)
-		if int(info.get("wiederholung", -2)) != (int(st.get("repeat", -1)) if not st.get("finished", false) else int(info.get("wiederholung", -2))):
+		seen_at.append([float(m.get_time(hs)), m.sound_info(hs, 0), m.placement(hs)])
+	# Knoten-Treiber zu denselben Zeiten: je Zeit [Zeit, Wiederholung, fertig, Ort]
+	var swant = _want("klang|" + FACE_GFX, [seen_at.map(func(x): return x[0])])
+	for k in seen_at.size() if swant != null else 0:
+		var info: Dictionary = seen_at[k][1]
+		if k >= swant.size() or absf(swant[k][0] - seen_at[k][0]) > 0.01:
+			diff += 1000 # andere Zeiten als beim Ablegen
+			break
+		if not swant[k][2] and int(info.get("wiederholung", -2)) != swant[k][1]:
 			diff += 1
 		if bool(info.get("aktiv", false)):
 			started[int(info["wiederholung"])] = true
 			file = str(info.get("datei", ""))
-			var want: Vector3 = m.placement(hs) * driver.evaluate(maxf(0.0, t - driver.LocalStartTime))["pos"]
-			pos_ok = pos_ok and (info["ort"] as Vector3).distance_to(want) < 1e-4
+			pos_ok = pos_ok and (info["ort"] as Vector3).distance_to((seen_at[k][2] as Transform3D) * (swant[k][3] as Vector3)) < 1e-4
 	var stats: PackedInt64Array = m.sound_stats()
 	var hs2 = m.play(key, at)
 	m.advance(0.033)
 	var reused = int(m.sound_stats()[1]) == int(stats[1])
 	m.stop(hs2)
-	var have_driver = driver != null
-	snode.free()
-	_check("S3a: Klang %s: Treiber %s, Wiederholung verschieden %d, gestartet %s, Datei %s, Ort %s, nach dem Ende [spielend, Spieler, Starts] %s (davon vor diesem Teil %d Spieler), wiederverwendet %s" % [
-		FACE_GFX, have_driver, diff, str(started.keys()), file.get_file(), pos_ok, str(stats), made0, reused],
-		have_driver and diff == 0 and started.has(0) and pos_ok and int(stats[0]) == 0 and int(stats[1]) >= 1
+	if not _no_values("klang|" + FACE_GFX, swant):
+		_check("S3a: Klang %s: %d Zeiten, Wiederholung verschieden %d, gestartet %s, Datei %s, Ort %s, nach dem Ende [spielend, Spieler, Starts] %s (davon vor diesem Teil %d Spieler), wiederverwendet %s" % [
+		FACE_GFX, seen_at.size(), diff, str(started.keys()), file.get_file(), pos_ok, str(stats), made0, reused],
+		seen_at.size() > 20 and diff == 0 and started.has(0) and pos_ok and int(stats[0]) == 0 and int(stats[1]) >= 1
 		and int(stats[2]) >= 1 and reused)
 
 	# Loop-Kopie: dieselbe Datei mit IsLoop als Schleife, ohne als einmal
@@ -1097,17 +1140,6 @@ static func _curve_verts(e: Dictionary):
 			return verts.slice(0, count)
 	return null
 
-# Knoten-GFX wie der Importer (oberste GFX), unter parent, Kopf eingerichtet
-func _s3a_node(path: String, parent: Node) -> Node3D:
-	var skipped = []
-	var node: Node3D = Parser.new().build_file_node(Sources.gfx_file(path), "GFX", skipped)
-	var b = Builder.new()
-	b.build_elements(node)
-	b.free()
-	parent.add_child(node)
-	node._read_cfg()
-	return node
-
 # S3d: Modell 160 über den Manager - Halter mit dem Modell-Treiber der Knoten, Lage und Aktion wie der Knoten-Treiber zur
 # selben Zeit, nach dem Ende versteckt im Vorrat, beim nächsten Abspielen wiederverwendet
 func _check_s3d() -> void:
@@ -1127,17 +1159,10 @@ func _check_s3d() -> void:
 	var holders: Array = mgr.model_nodes(h)
 	var holder: Node3D = holders[0] if not holders.is_empty() else null
 	var drv = holder.get_child(0).get_node_or_null("Model_GFX") if holder != null and holder.get_child_count() > 0 else null
-	var node = _s3a_node(MODEL_GFX, root)
-	node.transform = place
-	node.Time_Manual = true
-	node.Time_Ms = 400.0
-	node.tick(0.0)
-	var nd = _find_script(node, "gfx_model_160.gd")
-	if nd != null:
-		nd.apply_time(nd._clock_ms()) # sonst im nächsten _process des Treibers
-	var n_pos = nd.global_transform.origin if nd != null else Vector3.INF
+	var want = _want("modell|" + MODEL_GFX, [place, 400.0]) # [Ort, Zeit der Aktion] des Knoten-Treibers
+	var n_pos: Vector3 = want[0] if want != null else Vector3.INF
 	var m_pos = drv.global_transform.origin if drv != null else Vector3.ZERO
-	var n_anim = nd._player.current_animation_position if nd != null and nd._player != null else -1.0
+	var n_anim = float(want[1]) if want != null else -1.0
 	var m_anim = drv._player.current_animation_position if drv != null and drv._player != null else -2.0
 	var shown = holder != null and holder.visible and drv != null and drv.visible and drv._model != null
 	mgr.stop(h)
@@ -1199,7 +1224,6 @@ func _check_s3d() -> void:
 	_check("S3d: Modell im Manager (vorbereitet %s): Halter sichtbar %s, Lage %s = Knoten %s, Aktion %.3f = %.3f s; nach dem Ende versteckt %s, wieder benutzt %s (angelegt %d)" % [
 		str(prepared), str(shown), str(m_pos), str(n_pos), m_anim, n_anim, str(hidden), str(reused), made],
 		prepared and shown and m_pos.distance_to(n_pos) < 0.001 and absf(m_anim - n_anim) < 0.001 and hidden and reused)
-	node.free()
 	mgr.release()
 	mgr.free()
 
@@ -1464,16 +1488,14 @@ func _check_s3f() -> void:
 # S3f Teil 2: Pixel-Shader an Modellen 160 - Lykan-Schatten 暗伤模型4.gfx (7 Modelle: 高光, Auflösen, streamlight) zu drei
 # Zeiten: Dis_Time, Eps_C (c0..c4), Lage, Aktion und Farbe jedes Modell-Treibers unter den Haltern des Managers wie in der
 # Knoten-GFX
+const MODEL_PS_MS = [400.0, 1312.5, 2100.0]
+
 func _check_s3f_models() -> void:
 	var path = "人物/技能/狼人/暗伤模型4.gfx"
 	var file = Sources.gfx_file(path)
 	if file == "":
 		_check("S3f Modelle: " + path + " fehlt in den Spieldaten", false)
 		return
-	var node: Node3D = Parser.new().build_file_node(file, "Sub_GFX")
-	var b = Builder.new()
-	b.build_elements(node)
-	b.free()
 	var built: Dictionary = ClassDB.class_call_static(CLASS, "build_pack", {path.to_lower(): "\n".join(Parser._decoder().read_lines(file))})
 	var mgr: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
 	mgr.add_pack(FwGfx.open_pack(built["data"]))
@@ -1481,49 +1503,44 @@ func _check_s3f_models() -> void:
 	root.add_child(mgr)
 	mgr.set_process(false)
 	var prepared = FwGfx.prepare(mgr, path.to_lower())
-	node.Time_Manual = true
-	root.add_child(node)
-	_rebuild_drivers(node)
-	var h = mgr.play(path.to_lower(), node.transform) if prepared else -1
+	# je Zeit und Modell-Treiber der Knoten [sichtbar, Dis_Time je Material, Eps_C je Material, Ort]
+	var wkey = "modell_ps|" + path
+	var want = await _want(wkey, [MODEL_PS_MS])
+	var h = mgr.play(path.to_lower(), _place(mgr, path.to_lower())) if prepared else -1
 	var worst = 0.0
 	var compared = 0
 	var with_ps = 0
-	for t in [400.0, 1312.5, 2100.0]:
-		node.Time_Ms = t
-		node.tick(0.0)
-		mgr.set_time(h, t)
+	for i in MODEL_PS_MS.size() if want != null else 0:
+		mgr.set_time(h, MODEL_PS_MS[i])
 		mgr.advance(0.0)
 		await process_frame
 		await process_frame
-		var nd = []
-		_collect_drivers(node, nd)
 		var nat = []
 		for hn in mgr.model_nodes(h) if h >= 0 else []:
 			if hn != null and hn.driver != null:
 				nat.append(hn.driver)
-		if nd.size() != nat.size():
+		if want[i].size() != nat.size():
 			worst = INF
 			break
-		for k in nd.size():
-			var a = nd[k]
+		for k in nat.size():
+			var a: Array = want[i][k]
 			var c = nat[k]
-			if a.visible != (c.visible and c.get_parent().get_parent().visible) or a._dis_mats.size() != c._dis_mats.size() \
-					or a._eps_mats.size() != c._eps_mats.size():
+			if a[0] != (c.visible and c.get_parent().get_parent().visible) or a[1].size() != c._dis_mats.size() or a[2].size() != c._eps_mats.size():
 				worst = INF
 				continue
 			compared += 1
-			with_ps += 1 if not a._dis_mats.is_empty() or not a._eps_mats.is_empty() else 0
-			for j in a._dis_mats.size():
-				worst = maxf(worst, absf(float(a._dis_mats[j].get_shader_parameter("Dis_Time")) - float(c._dis_mats[j].get_shader_parameter("Dis_Time"))))
-			for j in a._eps_mats.size():
-				var ea: PackedVector4Array = a._eps_mats[j][0].get_shader_parameter("Eps_C")
+			with_ps += 1 if not a[1].is_empty() or not a[2].is_empty() else 0
+			for j in a[1].size():
+				worst = maxf(worst, absf(float(a[1][j]) - float(c._dis_mats[j].get_shader_parameter("Dis_Time"))))
+			for j in a[2].size():
+				var ea: PackedVector4Array = a[2][j]
 				var ec: PackedVector4Array = c._eps_mats[j][0].get_shader_parameter("Eps_C")
 				for q in ea.size():
 					worst = maxf(worst, (ea[q] - ec[q]).length() if q < ec.size() else INF)
-			worst = maxf(worst, a.global_transform.origin.distance_to(c.global_transform.origin))
-	_check("S3f Modelle: Lykan-Schatten vorbereitet %s, %d Modell-Zeitpunkte verglichen (%d mit Pixel-Shader), größte Abweichung Zeit / c0..c4 / Lage %.5f" % [
+			worst = maxf(worst, (a[3] as Vector3).distance_to(c.global_transform.origin))
+	if not _no_values(wkey, want):
+		_check("S3f Modelle: Lykan-Schatten vorbereitet %s, %d Modell-Zeitpunkte verglichen (%d mit Pixel-Shader), größte Abweichung Zeit / c0..c4 / Lage %.5f" % [
 		str(prepared), compared, with_ps, worst], prepared and compared == 21 and with_ps >= 12 and worst < 0.001)
-	node.queue_free()
 	mgr.release()
 	mgr.queue_free()
 
@@ -1685,40 +1702,35 @@ func _bake_error(sc: PackedScene, act: String) -> Array:
 
 # S3g: Pfad 110 an Keypoints - Container auf einer Kurve (饱和轰击聚气单个.gfx): Lage und Sichtbarkeit der Unter-GFX (Kind-
 # Instanzen des Managers) wie die Knoten-Container (gfx_keypoint_eval.gd CurveMove) zu vier Zeiten
+const PATH_MS = [100.0, 300.0, 600.0, 1000.0]
+
+static func _place(m: Node3D, key: String) -> Transform3D: # Größe der GFX-Datei (DedaultScale), Ursprung
+	return Transform3D(Basis.from_scale(Vector3.ONE * float(m.default_scale(key))), Vector3.ZERO)
+
 func _check_s3g() -> void:
 	var path = "人物/技能/火枪手/饱和轰击聚气单个.gfx"
 	var texts = _texts_with_subs([path])
-	var file = Sources.gfx_file(path)
-	var node: Node3D = Parser.new().build_file_node(file, "Sub_GFX")
-	var b = Builder.new()
-	b.build_elements(node)
-	b.free()
 	var built: Dictionary = ClassDB.class_call_static(CLASS, "build_pack", texts)
 	var mgr: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
 	mgr.add_pack(FwGfx.open_pack(built["data"]))
 	root.add_child(mgr)
 	mgr.set_process(false)
 	var prepared = FwGfx.prepare(mgr, path.to_lower())
-	node.Time_Manual = true
-	root.add_child(node)
-	var h = mgr.play(path.to_lower(), node.transform) if prepared else -1
-	var conts = []
-	_collect_conts(node, conts)
+	var wkey = "pfad|" + path
+	var want = await _want(wkey, [PATH_MS]) # je Zeit und Container der Knoten [sichtbar, Ort]
+	var h = mgr.play(path.to_lower(), _place(mgr, path.to_lower())) if prepared else -1
 	var worst = 0.0
 	var moved = 0.0
 	var seen = 0
 	var first = Vector3.INF
-	for t in [100.0, 300.0, 600.0, 1000.0]:
-		node.Time_Ms = t
-		node.tick(0.0)
-		mgr.set_time(h, t)
+	for i in PATH_MS.size() if want != null else 0:
+		mgr.set_time(h, PATH_MS[i])
 		mgr.advance(0.0)
 		await process_frame
 		await process_frame
 		var kids: PackedInt64Array = mgr.kids(h) if h >= 0 else PackedInt64Array()
-		for j in conts.size():
-			var sub = conts[j].get_node_or_null("Sub_GFX")
-			if sub == null or not sub.is_visible_in_tree():
+		for j in want[i].size():
+			if not want[i][j][0]:
 				continue
 			var k = kids[j] if j < kids.size() else -1
 			if k < 0 or not mgr.is_shown(k):
@@ -1726,13 +1738,13 @@ func _check_s3g() -> void:
 				continue
 			seen += 1
 			var o = mgr.placement(k).origin
-			worst = maxf(worst, o.distance_to(sub.global_transform.origin))
+			worst = maxf(worst, o.distance_to(want[i][j][1]))
 			if first == Vector3.INF:
 				first = o
 			moved = maxf(moved, o.distance_to(first))
-	_check("S3g: Container auf einem Pfad (vorbereitet %s): %d sichtbare Unter-GFX verglichen, auf dem Pfad %.2f m bewegt, größte Abweichung zu den Knoten %.6f m" % [
+	if not _no_values(wkey, want):
+		_check("S3g: Container auf einem Pfad (vorbereitet %s): %d sichtbare Unter-GFX verglichen, auf dem Pfad %.2f m bewegt, größte Abweichung zu den Knoten %.6f m" % [
 		str(prepared), seen, moved, worst], prepared and seen >= 4 and moved > 1.0 and worst < 0.0005)
-	node.queue_free()
 	mgr.release()
 	mgr.queue_free()
 
@@ -1759,20 +1771,22 @@ func _check_s3g2() -> void:
 		var native = FwGfx.spawn(c["data"])
 		native.playing = false
 		root.add_child(native)
-		var node: Node3D = Parser.new().build_file_node(file, "Sub_GFX")
-		var b = Builder.new()
+		var wkey = "keypoints|" + path
+		var want = _want(wkey) # je Element [Art, Name, Werte der Datei, Keypoints für gfx_keypoint_eval.gd]
+		if _no_values(wkey, want):
+			ok = ok and _values.has(wkey)
+			native.queue_free()
+			continue
 		var di = -1
 		var fi = -1
-		for el in node.get_children():
-			var data = el.get("parsed_data")
-			if typeof(data) != TYPE_DICTIONARY:
-				continue
+		for el in want:
+			var data: Dictionary = el[2]
 			fi += 1
-			var id = int(str(data.get("_system_id", "0")))
+			var id: int = el[0]
 			if id < 100 or id > 102 or str(data.get("IsDummy", "0")).strip_edges() == "1":
 				continue
 			di += 1
-			var kps: Array = b._build_keypoints(el, data)
+			var kps: Array = el[3]
 			var has = false
 			for k in kps:
 				for ct in k["ctrls"]:
@@ -1811,8 +1825,6 @@ func _check_s3g2() -> void:
 				elif from_view and id == 100 and (corners[3] - corners[0]).length() > 0.001:
 					worst_dir = minf(worst_dir, absf((corners[3] - corners[0]).normalized().dot(z)))
 					dirs += 1
-		b.free()
-		node.free()
 		native.queue_free()
 	_check("S3g Teil 2: %d Decals auf Pfaden zu %d Zeiten gegen die Keypoint-Rechnung der Knoten, auf dem Pfad bis %.2f m bewegt, größte Abweichung %.6f m, Ausrichtung (%d Zeiten) mindestens %.6f" % [
 		decals, compared, moved, worst, dirs, worst_dir], ok and decals >= 8 and compared >= 35 and moved > 0.5 and worst < 0.0005 and dirs >= 30 and worst_dir > 0.9999)
@@ -1849,16 +1861,18 @@ func _check_ribbon_pieces() -> void:
 		root.add_child(native)
 		var counts: PackedInt32Array = native.kind_counts()
 		var off = counts[0] + counts[1] + counts[2]
-		var node: Node3D = Parser.new().build_file_node(file, "Sub_GFX")
-		var b = Builder.new()
+		var wkey = "keypoints|" + path
+		var want = _want(wkey) # je Element [Art, Name, Werte der Datei, Keypoints für gfx_keypoint_eval.gd]
+		if _no_values(wkey, want):
+			ok = ok and _values.has(wkey)
+			native.queue_free()
+			continue
 		var ri = -1
-		for el in node.get_children():
-			var data = el.get("parsed_data")
-			if typeof(data) != TYPE_DICTIONARY:
+		for el in want:
+			var data: Dictionary = el[2]
+			if el[0] != 110 or str(data.get("IsDummy", "0")).strip_edges() == "1":
 				continue
-			if int(str(data.get("_system_id", "0"))) != 110 or str(data.get("IsDummy", "0")).strip_edges() == "1":
-				continue
-			var kps: Array = b._build_keypoints(el, data)
+			var kps: Array = el[3]
 			if kps.is_empty():
 				continue
 			ri += 1
@@ -1915,42 +1929,18 @@ func _check_ribbon_pieces() -> void:
 			worst = maxf(worst, off_mid / maxf(far, 0.1))
 			worst_edge = maxf(worst_edge, off_edge / maxf(far, 0.1))
 			if maxf(off_mid, off_edge) / maxf(far, 0.1) > 0.01:
-				print("  Band %s Element %s: Mitte %.4f, Kante %.4f m bei %.2f m Größe" % [path, el.name, off_mid, off_edge, far])
-		b.free()
-		node.free()
+				print("  Band %s Element %s: Mitte %.4f, Kante %.4f m bei %.2f m Größe" % [path, el[1], off_mid, off_edge, far])
 		native.queue_free()
 	_check("Bänder 110: %d Bänder (%d auf Pfaden, %d mit CalcDir, %d endlos) zu %d Zeiten gegen die Keypoint-Rechnung der Knoten, bis %.2f m groß, größte Abweichung der Mitte %.3f %%, der Kante %.3f %% der Größe" % [
 		ribbons, paths, calc, forever, compared, moved, worst * 100.0, worst_edge * 100.0],
 		ok and ribbons >= 60 and paths >= 20 and calc >= 4 and forever >= 5 and compared >= 500 and moved > 0.5 and worst < 0.01 and worst_edge < 0.01)
 
-func _collect_conts(n: Node, out: Array) -> void:
-	if n.get_script() != null and str(n.get_script().resource_path).ends_with("gfx_container_200.gd"):
-		out.append(n)
-	for c in n.get_children():
-		_collect_conts(c, out)
-
-func _rebuild_drivers(n: Node) -> void:
-	if n.has_method("rebuild_model") and n.get("Model_Resource") != null:
-		n.rebuild_model()
-	for c in n.get_children():
-		_rebuild_drivers(c)
-
-func _collect_drivers(n: Node, out: Array) -> void:
-	if n.get_script() != null and str(n.get_script().resource_path).ends_with("gfx_model_160.gd"):
-		out.append(n)
-	for c in n.get_children():
-		_collect_drivers(c, out)
-
-func _find_script(n: Node, file: String) -> Node:
-	if n.get_script() != null and str(n.get_script().resource_path).ends_with(file):
-		return n
-	for c in n.get_children(true):
-		var f = _find_script(c, file)
-		if f != null:
-			return f
-	return null
-
 # DummyEle: Kopien an den Partikeln gegen die Rechnung des Knoten-Treibers (CPU-Weg von gfx_dummy_particles.gd tick)
+const DUMMY_STEPS = 60
+
+static func _dummy_ms(k: int, length: float) -> float:
+	return k * length * 2.0 / DUMMY_STEPS + 0.37
+
 func _check_dummies() -> void:
 	var texts = _texts_with_subs(DUMMY_GFX)
 	var built: Dictionary = ClassDB.class_call_static(CLASS, "build_pack", texts)
@@ -1962,69 +1952,43 @@ func _check_dummies() -> void:
 	for path in DUMMY_GFX:
 		var key = path.to_lower()
 		var prepared = FwGfx.prepare(m, key)
-		var node: Node3D = Parser.new().build_file_node(Sources.gfx_file(path), "GFX", [])
-		var b = Builder.new()
-		b.build_elements(node)
-		b.free()
-		root.add_child(node)
-		node._read_cfg()
-		var drivers = []
-		for el in node.get_children():
-			for d in el.find_children("*", "", true, false):
-				if d.get_script() == DummyDriver:
-					d._build()
-					if d._eval != null:
-						drivers.append(d)
-		var h = m.play(key, node.transform)
+		var length = maxf(3000.0, float(m.loop_length_ms(key)) * float(m.file_speed(key)))
+		var wkey = "kopien|" + path
+		# je Zeit und Emitter {Platz: PackedFloat32Array [Lage (12), Zeit, Alpha]} der sichtbaren Kopien
+		var want = _want(wkey, [length, DUMMY_STEPS, _place(m, key)])
+		if _no_values(wkey, want):
+			continue
+		var h = m.play(key, _place(m, key))
 		var worst = [0.0, 0.0, 0.0]
 		var mism = 0
 		var on = 0
 		var slots = 0
-		var length = maxf(3000.0, float(m.loop_length_ms(key)) * float(m.file_speed(key)))
-		var gfx_alpha = float(node.actual_alpha(null))
-		for k in 60:
-			var t = k * length * 2.0 / 60.0 + 0.37
-			m.set_time(h, t)
+		for k in DUMMY_STEPS:
+			m.set_time(h, _dummy_ms(k, length))
 			m.advance(0.0)
-			for n in drivers.size():
-				var drv = drivers[n]
+			for n in want[k].size():
 				var kids: PackedInt64Array = m.dummy_kids(h, n)
 				slots = maxi(slots, kids.size())
-				var parts: Array = drv._eval.particles(t)
-				var facing = bool(drv._eval._val("Facing", false))
-				var parent_scale = (drv.get_parent() as Node3D).global_basis.get_scale().x
+				var seen: Dictionary = want[k][n]
+				for i in seen: # mehr Kopien als Plätze
+					mism += 1 if i >= kids.size() else 0
 				for i in kids.size():
-					var p = parts[i] if i < parts.size() else null
-					var a = 0.0
-					if p != null:
-						a = clampf((p["col"] as Vector4).w * p["k_alpha"] * gfx_alpha, 0.0, 1.0) * drv._sub_alpha
-					var want = p != null and a > Parser.HIDE_ALPHA
-					if want != bool(m.is_shown(kids[i])):
+					if seen.has(i) != bool(m.is_shown(kids[i])):
 						mism += 1
 						continue
-					if not want:
+					if not seen.has(i):
 						continue
 					on += 1
-					var rot: Basis
-					if facing:
-						rot = DummyDriver._build_matrix(p["move_dir"])
-					else:
-						var q: Quaternion = p["rot"]
-						rot = Basis(q.normalized() if q.length() > 0.000001 else Quaternion.IDENTITY)
-					var sc = float(p["size"]) * drv._sub_scale
-					if not drv._use_gscale and absf(parent_scale) > 0.000001:
-						sc /= parent_scale
-					var xf = (drv.get_parent() as Node3D).global_transform * Transform3D(rot.scaled(Vector3.ONE * sc), p["pos"])
-					worst[0] = maxf(worst[0], _xf_diff(xf, m.placement(kids[i])))
-					worst[1] = maxf(worst[1], absf(float(p["age"]) * 1000.0 * drv._speed - float(m.get_time(kids[i]))))
-					worst[2] = maxf(worst[2], absf(a - float(m.gfx_alpha(kids[i]))))
+					var row: PackedFloat32Array = seen[i]
+					worst[0] = maxf(worst[0], _xf_diff(_xf_of(row, 0), m.placement(kids[i])))
+					worst[1] = maxf(worst[1], absf(row[12] - float(m.get_time(kids[i]))))
+					worst[2] = maxf(worst[2], absf(row[13] - float(m.gfx_alpha(kids[i]))))
 		var live = m.live_count()
 		m.stop(h)
 		var after = m.live_count()
-		node.free()
 		_check("DummyEle %s: vorbereitet %s, %d Emitter, %d Plätze, %d Kopien gezeigt, sichtbar verschieden %d, Lage bis %.5f, Zeit bis %.3f ms, Alpha bis %.5f; laufend %d -> nach stop %d" % [
-			path, prepared, drivers.size(), slots, on, mism, worst[0], worst[1], worst[2], live, after],
-			prepared and drivers.size() > 0 and on > 0 and mism == 0 and worst[0] <= 2e-3 and worst[1] <= 0.05
+			path, prepared, want[0].size(), slots, on, mism, worst[0], worst[1], worst[2], live, after],
+			prepared and want[0].size() > 0 and on > 0 and mism == 0 and worst[0] <= 2e-3 and worst[1] <= 0.05
 			and worst[2] <= 1e-4 and after == 0)
 	m.release()
 	m.free()
@@ -2199,46 +2163,6 @@ func _check_warp_original() -> void:
 		mats = FwGfx.element_materials(list, Callable(), true)
 	_check("Warp-Textur %s: %s; %s nativ %s %s, Materialien (streng) %d" % [FALL_TEX, str(tex.get_size()) if tex != null else "fehlt",
 		FALL_GFX, fall["ok"], str(fall["problems"]), mats.size()], tex != null and tex.get_size() == Vector2(256, 512) and fall["ok"] and mats.size() > 0)
-	# Knoten: dieselben Regeln (Treibwind-Partikel mit Bildschirm-Warp im Vertex-Shader, Ring ohne Warp, Decal ohne Warp ohne
-	# Bildschirm-Textur)
-	var holder = Node3D.new()
-	root.add_child(holder)
-	var sn = _s3a_node(SPEED_GFX, holder)
-	var rn = _s3a_node(WARP_RING_GFX, holder)
-	var dn = _s3a_node(WARP_100_GFX, holder)
-	var pn = _s3a_node(WARP_101_GFX, holder) # dazu Decals ohne Warp
-	var speed_ok = false
-	var ring_ok = true
-	var ring_n = 0
-	var plain_ok = true
-	var plain_n = 0
-	var d100_ok = false
-	for pair in [[sn, "s"], [rn, "r"], [dn, "d"], [pn, "p"]]:
-		for g in (pair[0] as Node).find_children("*", "GeometryInstance3D", true, false):
-			var m = (g as GeometryInstance3D).material_override as ShaderMaterial
-			var el = g.get_parent()
-			if m == null or m.shader == null or el == null or not ("parsed_data" in el):
-				continue
-			var pd = el.get("parsed_data")
-			if typeof(pd) != TYPE_DICTIONARY:
-				continue
-			var warp = str(pd.get("Warp", "0")).strip_edges() == "1"
-			var code = m.shader.code
-			if pair[1] == "s" and warp:
-				speed_ok = "v_warp" in code and "warp_tl(" in code and "PROJECTION_MATRIX" in code and "FOG = vec4(0.0)" in code \
-					and m.render_priority == Parser.WARP_PRIORITY
-			elif pair[1] == "r" and warp:
-				ring_n += 1
-				ring_ok = ring_ok and not "warp_off" in code and m.render_priority != Parser.WARP_PRIORITY
-			elif pair[1] == "d" and warp:
-				d100_ok = "* 0.5" in code and "FOG = vec4(0.0)" in code and not "dFdx" in code
-			elif not warp and (str(el.name).contains("_ID_100") or str(el.name).contains("_ID_101")):
-				# (die sRGB-Mischung additiver Elemente liest die Bildschirm-Textur ohnehin - b29_screen, srgb_blend)
-				plain_n += 1
-				plain_ok = plain_ok and not "warp_off" in code and not "uniform sampler2D screen_texture" in code
-	holder.queue_free()
-	_check("Warp der Knoten: Treibwind-Partikel %s, Ring mit Warp 1 normal %s (%d), Decal 100 mit 0,5 %s, Decals ohne Warp ohne Bildschirm-Textur %s (%d)" % [
-		speed_ok, ring_ok, ring_n, d100_ok, plain_ok, plain_n], speed_ok and ring_ok and ring_n > 0 and d100_ok and plain_ok and plain_n > 0)
 
 # Texte der GFX samt aller Unter-GFX (Container, Dummies) über alle Ebenen: {Pfad klein: Text}
 func _texts_with_subs(paths: Array) -> Dictionary:
@@ -2253,26 +2177,18 @@ func _texts_with_subs(paths: Array) -> Dictionary:
 		todo.append_array(Array(ClassDB.class_call_static(CLASS, "compile_gfx", texts[key])["subs"]))
 	return texts
 
-# Knoten-Container (nicht Dummy, mit Unter-GFX und Keypoints) und Kind-Instanzen paaren: [Container, Griff, Ebene], Ebene für
-# Ebene (so rechnet auch der Manager: oben zuerst)
-func _pair_containers(m: Node3D, h: int, header: Node, out: Array) -> void:
-	var queue = [[h, header, 0]]
-	while not queue.is_empty():
-		var q = queue.pop_front()
-		var kids: PackedInt64Array = m.kids(q[0])
-		var j = 0
-		for el in (q[1] as Node).get_children():
-			var c = el.get_node_or_null(Builder.CONTAINER_NODE_NAME)
-			if c == null or c.Is_Dummy or c.Gfx_Path == "" or c.keypoints.is_empty():
-				continue
-			var kid = kids[j] if j < kids.size() else -1
-			j += 1
-			var sub = c.get_node_or_null(Builder.SUB_GFX_NODE_NAME)
-			if kid < 0 and sub == null:
-				continue # beide ohne Unter-GFX (fehlt, zu tief, Kreis)
-			out.append([c, kid, q[2]]) # nur einer mit: fällt als sichtbar verschieden auf
-			if kid >= 0 and sub != null:
-				queue.append([kid, sub, q[2] + 1])
+# Container der Knoten (tree: [Eltern-Eintrag, Nummer in kids(), hat Unter-GFX]) und Kind-Instanzen paaren: [Griff, Eintrag, Ebene]
+func _pair_containers(m: Node3D, h: int, tree: Array) -> Array:
+	var out = []
+	var at = [] # je Eintrag [Griff, Ebene]
+	for i in tree.size():
+		var up = [h, -1] if tree[i][0] < 0 else at[tree[i][0]]
+		var kids: PackedInt64Array = m.kids(up[0]) if up[0] >= 0 else PackedInt64Array()
+		var kid = kids[tree[i][1]] if tree[i][1] < kids.size() else -1
+		at.append([kid, up[1] + 1])
+		if kid >= 0 or tree[i][2]: # sonst beide ohne Unter-GFX (fehlt, zu tief, Kreis); nur einer mit: fällt als sichtbar verschieden auf
+			out.append([kid, i, up[1] + 1])
+	return out
 
 func _max_level(pairs: Array) -> int:
 	var l = 0
@@ -2283,16 +2199,6 @@ func _max_level(pairs: Array) -> int:
 func _xf_diff(a: Transform3D, b: Transform3D) -> float:
 	return maxf(a.origin.distance_to(b.origin), maxf((a.basis.x - b.basis.x).length(), maxf((a.basis.y - b.basis.y).length(),
 		(a.basis.z - b.basis.z).length())))
-
-# Lage eines Knotens im Raum von top
-func _rel(n: Node3D, top: Node3D) -> Transform3D:
-	var xf = Transform3D.IDENTITY
-	var p: Node = n
-	while p != null and p != top:
-		if p is Node3D:
-			xf = (p as Node3D).transform * xf
-		p = p.get_parent()
-	return xf
 
 # C1a: Effekt-Manager ohne Fenster (Zeichnen prüft native_compare.gd)
 func _check_manager() -> void:
@@ -2335,14 +2241,10 @@ func _check_manager() -> void:
 	var end = float(m.end_ms(path))
 	var speed = float(m.file_speed(path))
 	# Länge eines Durchlaufs (attach_for) wie die Knoten-GFX (gfx_data_node.gd player_length_ms)
-	var b = Builder.new()
-	var node: Node3D = b.build_sub_gfx(path)
-	b.free()
-	var node_len = float(node.player_length_ms()) if node != null else -1.0
-	if node != null:
-		node.free()
-	_check("Durchlauf: %.0f ms, Knoten-GFX %.0f ms" % [float(m.loop_length_ms(path)), node_len],
-		node_len > 0.0 and absf(float(m.loop_length_ms(path)) - node_len) < 0.5)
+	var node_len = _want("laenge|" + path)
+	if not _no_values("laenge|" + path, node_len):
+		_check("Durchlauf: %.0f ms, Knoten-GFX %.0f ms" % [float(m.loop_length_ms(path)), node_len],
+			node_len > 0.0 and absf(float(m.loop_length_ms(path)) - node_len) < 0.5)
 	var h = m.play(path, Transform3D.IDENTITY)
 	m.set_once(h, true)
 	var done0 = m.finished_count()
@@ -2415,52 +2317,21 @@ func _check_manager() -> void:
 		pooled > 0 and m.template_count() == 0 and m.batch_count() == 0)
 	m.free()
 
-# C1d: native GFX in einem Baum / einer Szene gegen Platzhalter (fw_gfx.gd nativize_tree, fw_gfx_slot.gd); Szenen mit Platzhaltern (K1)
+# C1d: Platzhalter (fw_gfx_slot.gd) in einem Baum, in eigener 3D-Welt und in Szenen (K1); Tausch alter Importe: _check_old_imports
 func _check_slots(m: Node3D, path: String) -> void:
 	var Slot = load("res://addons/PWE-Manager/Runtime/fw_gfx_slot.gd")
-	var native = func(p): return FwGfx.prepare(m, p)
-	var b = Builder.new()
-	var gfx: Node3D = b.build_sub_gfx(path)
-	var other: Node3D = b.build_sub_gfx(NOT_NATIVE)
-	var param: Node3D = b.build_sub_gfx(path)
-	b.free()
 	var top = Node3D.new()
-	var group = Node3D.new()
-	group.name = "Objects"
-	top.add_child(group)
-	gfx.name = "Lampe"
-	gfx.set_meta(&"gfx_path", path)
-	gfx.set_meta("valid_time", 1)
-	gfx.transform = Transform3D(Basis.from_euler(Vector3(0, 0.4, 0)).scaled(Vector3.ONE * 1.5), Vector3(2, 3, 4))
-	gfx.Play_Speed = 0.5
-	gfx.Alpha = 0.8
-	group.add_child(gfx)
-	other.set_meta(&"gfx_path", NOT_NATIVE)
-	group.add_child(other)
-	param.set_meta(&"gfx_path", path)
-	var pn = Node.new()
-	pn.name = "CoGfx_Param"
-	param.add_child(pn)
-	group.add_child(param)
-	for c in group.get_children():
-		c.owner = top
-	var xf = gfx.transform
-	var nodes0 = top.find_children("*", "", true, false).size()
-	var swapped = FwGfx.nativize_tree(top, native)
-	var slot = group.get_node_or_null("Lampe")
-	var is_slot = slot != null and slot.get_script() == Slot
-	_check("Platzhalter: %d getauscht (nicht nativ und mit leerem GfxParam bleiben), Name / Lage / Tageszeit / Tempo / Alpha übernommen %s, Knoten %d -> %d" % [
-		swapped, is_slot and slot.transform.is_equal_approx(xf) and int(slot.get_meta("valid_time", -1)) == 1 and is_equal_approx(slot.speed, 0.5)
-		and is_equal_approx(slot.alpha, 0.8), nodes0, top.find_children("*", "", true, false).size()], swapped == 1 and is_slot
-		and slot.transform.is_equal_approx(xf) and int(slot.get_meta("valid_time", -1)) == 1 and is_equal_approx(slot.speed, 0.5)
-		and is_equal_approx(slot.alpha, 0.8) and group.get_child_count() == 3 and slot.get_index() == 0)
+	var slot = Slot.new()
+	slot.gfx_path = path
+	slot.transform = Transform3D(Basis.from_euler(Vector3(0, 0.4, 0)).scaled(Vector3.ONE * 1.5), Vector3(2, 3, 4))
+	top.add_child(slot)
 	# im Baum: wartet auf den Manager seiner Welt (K1: Kacheln hängen schon, bevor es ihn gibt), spielt dann über ihn an sich
 	# gebunden; unsichtbar -> nicht gezeichnet; aus dem Baum -> beendet
 	self.root.add_child(top)
-	var waits = is_slot and slot.handle == -1
+	var waits = slot.handle == -1
 	var woken = Slot.use(m)
 	m.advance(0.0)
-	var h: int = slot.handle if is_slot else -1
+	var h: int = slot.handle
 	var at = m.placement(h).is_equal_approx(slot.global_transform) if h >= 0 else false
 	slot.visible = false
 	m.advance(0.0)
@@ -2591,6 +2462,279 @@ func _check_bone_lightning() -> void:
 	m.free()
 
 # Zeilen eines Modells in der Reihenfolge der Datei
+# Kopf einer Knoten-GFX alter Importe mit einem Element und einer Unter-GFX darin (Stellvertreter)
+func _old_gfx(path: String) -> Node3D:
+	var g = Node3D.new()
+	g.set_script(OLD_GFX)
+	g.set_meta(&"gfx_path", path)
+	var el = Node3D.new()
+	el.name = "Element_1"
+	g.add_child(el)
+	var sub = Node3D.new()
+	sub.set_script(OLD_GFX)
+	sub.set_meta(&"gfx_path", path) # Teil der äußeren GFX: nicht für sich getauscht
+	el.add_child(sub)
+	return g
+
+# Alte Importe (Szenen mit Knoten-GFX, vor K1): Tausch gegen Platzhalter
+func _check_old_imports() -> void:
+	var path: String = COMPARE.GFX_LIST[COMPARE.BENCH_GFX]
+	var Slot = load("res://addons/PWE-Manager/Runtime/fw_gfx_slot.gd")
+	var m: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
+	m.add_pack(FwGfx.open_pack(FwGfx.compile_path(path)["data"]))
+	root.add_child(m)
+	m.set_process(false)
+	var native = func(p): return FwGfx.prepare(m, p)
+	var gfx = _old_gfx(path)
+	var other = _old_gfx(NOT_NATIVE)
+	var param = _old_gfx(path)
+	var top = Node3D.new()
+	var group = Node3D.new()
+	group.name = "Objects"
+	top.add_child(group)
+	gfx.name = "Lampe"
+	gfx.set_meta("valid_time", 1)
+	gfx.transform = Transform3D(Basis.from_euler(Vector3(0, 0.4, 0)).scaled(Vector3.ONE * 1.5), Vector3(2, 3, 4))
+	gfx.Play_Speed = 0.5
+	gfx.Alpha = 0.8
+	group.add_child(gfx)
+	group.add_child(other)
+	var pn = Node.new()
+	pn.name = "CoGfx_Param"
+	param.add_child(pn)
+	group.add_child(param)
+	for c in group.get_children():
+		c.owner = top
+	var xf = gfx.transform
+	var nodes0 = top.find_children("*", "", true, false).size()
+	var swapped = FwGfx.nativize_tree(top, native)
+	var slot = group.get_node_or_null("Lampe")
+	var is_slot = slot != null and slot.get_script() == Slot
+	_check("Platzhalter: %d getauscht (nicht nativ und mit leerem GfxParam bleiben), Name / Lage / Tageszeit / Tempo / Alpha übernommen %s, Knoten %d -> %d" % [
+		swapped, is_slot and slot.transform.is_equal_approx(xf) and int(slot.get_meta("valid_time", -1)) == 1 and is_equal_approx(slot.speed, 0.5)
+		and is_equal_approx(slot.alpha, 0.8), nodes0, top.find_children("*", "", true, false).size()], swapped == 1 and is_slot
+		and slot.transform.is_equal_approx(xf) and int(slot.get_meta("valid_time", -1)) == 1 and is_equal_approx(slot.speed, 0.5)
+		and is_equal_approx(slot.alpha, 0.8) and group.get_child_count() == 3 and slot.get_index() == 0)
+	top.free()
+	m.release()
+	m.free()
+
+# ====================================================
+# ZEICHNEN WIE DAS ORIGINAL (Video-Fahrplan V7; bis K4 im Welt-Test an den Knoten geprüft)
+# ====================================================
+const STAB_GFX = "人物/技能/刺客/刺客_闷棍刀光1.gfx" # Stich der Qual: Container mit Modellen, Kurven-Partikel
+const STAB_ARC = "人物/技能/刺客/刺客_闷棍刀光.gfx" # ihr Bogen: 6 Modelle 160 und Decals
+const HIDE_GFX = "人物/技能/刺客/刺击修改_闪光子效果缩放.gfx" # Ermorden: zwei Container, deren Alpha auf 0 geht
+const BALL_GFX = "人物/飞行/飞火球.gfx"
+const ECHO_GFX = "人物/技能/狼人/狼人_技能缴喉1.gfx" # Nachhall von Kehlenschnitt (Lykan)
+const FLUID_GFX = "人物/击中/刺击奇袭_击中效果.gfx" # Stich-Überfall
+const SHADOW_GFX = "人物/技能/狼人/暗伤模型4.gfx" # Lykan-Schatten
+const AMP_GFX = "怪物/怪物身上效果/黑龙王BOOS闪电连接.gfx" # Drachen-Blitz (gerade, Endpunkte vom Spiel)
+
+func _manager_for(paths: Array) -> Node3D:
+	var m: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
+	m.add_pack(FwGfx.open_pack(ClassDB.class_call_static(CLASS, "build_pack", _texts_with_subs(paths))["data"]))
+	root.add_child(m)
+	m.set_process(false)
+	return m
+
+# Gerader Blitz: Ausschlag in m der Welt - dieselbe Strecke bei vierfachem Maßstab der GFX hat in der Welt denselben Verlauf
+func _check_world_amplitude() -> void:
+	var text = "\n".join(Parser._decoder().read_lines(Sources.gfx_file(AMP_GFX)))
+	var mids = []
+	for sc in [1.0, 4.0]:
+		var c = FwGfx.compile_text(text.replace("EndPos: 0.000000, 0.000000, 0.000000", "EndPos: 0.000000, %f, 0.000000" % (2.0 / sc)))
+		var pl: Node3D = FwGfx.spawn(c["data"])
+		pl.playing = false
+		root.add_child(pl)
+		pl.transform = Transform3D(Basis.from_scale(Vector3.ONE * sc), Vector3.ZERO)
+		pl.time_ms = 200.0
+		pl.update_now()
+		var corners: PackedVector3Array = pl.element_corners(0)
+		var pts = PackedVector3Array()
+		for k in range(0, corners.size() - 3, 4): # Mitte der ersten Kante jedes Vierecks
+			pts.append(pl.transform * ((corners[k] + corners[k + 1]) * 0.5))
+		mids.append(pts)
+		pl.free()
+	var worst = 0.0
+	var amp = 0.0
+	for k in mini(mids[0].size(), mids[1].size()):
+		worst = maxf(worst, mids[0][k].distance_to(mids[1][k]))
+		amp = maxf(amp, Vector2(mids[0][k].x, mids[0][k].z).length())
+	_check("Drachen-Blitz: Ausschlag bis %.3f m in Weltmaßen, bei vierfachem Maßstab derselbe Verlauf (%d / %d Punkte, bis %.5f m)" % [amp,
+		mids[0].size(), mids[1].size(), worst], mids[0].size() > 4 and mids[0].size() == mids[1].size() and amp > 0.01 and worst < 0.001)
+
+# Aktions- und Treffer-GFX laufen einmal (wie A3DGFXEx im Spiel): Stich der Qual endet nach dem spätesten Element, ohne set_once
+# läuft sie weiter (Dauer-GFX)
+func _check_once() -> void:
+	var m = _manager_for([STAB_GFX])
+	var ok = FwGfx.prepare(m, STAB_GFX)
+	var once = m.play(STAB_GFX, Transform3D.IDENTITY)
+	m.set_once(once, true)
+	var again = m.play(STAB_GFX, Transform3D.IDENTITY)
+	var end = float(m.end_ms(STAB_GFX))
+	var full = end / float(m.file_speed(STAB_GFX)) / 1000.0
+	m.advance(full * 0.5)
+	var mid = m.alive(once) and m.is_shown(once)
+	m.advance(full * 0.6)
+	var gone = not m.alive(once)
+	var goes_on = m.alive(again) and m.is_shown(again)
+	m.release()
+	m.free()
+	_check("V7 einmal abspielen (Stich der Qual): Ende %.0f ms, zur Hälfte sichtbar %s, danach weg %s, ohne set_once läuft sie weiter %s" % [end, mid,
+		gone, goes_on], ok and end > 1000.0 and end < INF and mid and gone and goes_on)
+
+# A3DGFXEx::Render zeichnet eine (Unter-)GFX mit Alpha <= 0,05 gar nicht: der Ring von Ermorden (SrcBlend ONE, sieht sein Alpha
+# nicht) verschwindet mit dem Keypoint seines Containers; das Ausblenden des Kopfs erreicht die Container
+func _check_hide() -> void:
+	var m = _manager_for([HIDE_GFX])
+	var ok = FwGfx.prepare(m, HIDE_GFX)
+	var h = m.play(HIDE_GFX, Transform3D.IDENTITY)
+	var seen = []
+	for t in [100.0, 180.0, 400.0]:
+		m.set_time(h, t)
+		m.advance(0.0)
+		seen.append(Array(m.kids(h)).map(func(k): return k >= 0 and m.is_shown(k)))
+	m.set_time(h, 100.0)
+	m.set_alpha(h, 0.5)
+	m.advance(0.0)
+	var half = float(m.gfx_alpha(m.kids(h)[0]))
+	m.set_alpha(h, 0.04)
+	m.advance(0.0)
+	var hidden = not Array(m.kids(h)).any(func(k): return m.is_shown(k))
+	m.release()
+	m.free()
+	_check("V7 Ende (Ermorden): Container sichtbar bei 100 / 180 / 400 ms %s; Kopf-Alpha 0,5 im Container %.2f, 0,04 versteckt %s" % [str(seen),
+		half, hidden], ok and seen == [[true, true], [false, true], [false, false]] and absf(half - 0.5) < 0.02 and hidden)
+
+# Elemente einer GFX so, wie der Client sie zeichnet: [[Werte der Datei, Angaben des Übersetzers, Materialien]]; Modelle 160 mit ihren
+# Materialien aus fw_gfx_mesh.gd. Zuordnung über die Reihenfolge je Element-Art
+func _drawn(path: String) -> Array:
+	var m = _manager_for([path])
+	var infos: Array = m.element_infos(path)
+	var mats = FwGfx.element_materials(infos, Callable(), false, true)
+	var by_kind = {}
+	for i in infos.size():
+		var kind = int(infos[i].get("kind", 0))
+		by_kind[kind] = by_kind.get(kind, []) + [[infos[i], [mats[i]]]]
+	for info in m.model_infos(path):
+		var ps: Dictionary = info.get("shader", {})
+		var data = {"RenderLayer": str(int(info.get("layer", 0))), "SrcBlend": "2" if bool(info.get("src_one", false)) else "5"}
+		data.merge(FwGfx.dissolve_data(ps))
+		var tex = FwGfx._model_shader_tex(ps, Callable(), Callable()) if not ps.is_empty() else null
+		var built = FwGfx.ModelMesh.build(info, Sources.model(str(info["path"])), data, tex)
+		by_kind[160] = by_kind.get(160, []) + [[info, built["layers"][0].map(func(x): return x[1]) if built != null else []]]
+	m.release()
+	m.free()
+	var out = []
+	var n = -1
+	for e in Parser.read_model(Sources.gfx_file(path))["elements"]:
+		n += 1
+		var list: Array = by_kind.get(int(e["id"]), [])
+		var d = _expect(e["lines"])
+		if list.is_empty() or str(d.get("IsDummy", "0")).strip_edges() == "1":
+			continue
+		var x = list.pop_front()
+		d["_index"] = n
+		out.append([d, x[0], x[1]])
+	return out
+
+func _check_looks() -> void:
+	# Reihenfolge und Mischen: Modelle zeichnen in der Reihenfolge der übrigen Elemente (RenderLayer, dann Nummer), Alpha-Test nach
+	# AlphaCmp auch beim Mischen, SrcBlend ONE addiert die Farbe ohne Alpha
+	var bad = []
+	var models = 0
+	var ones = 0
+	var warps = 0
+	for x in _drawn(STAB_ARC):
+		var d: Dictionary = x[0]
+		var want_prio = int(Parser.LAYER_RANK.get(int(str(d.get("RenderLayer", "0"))), 0)) * Parser.ORDER_STEP + int(d["_index"])
+		if str(d.get("Warp", "0")).strip_edges() == "1": # zuerst, unter allen anderen
+			want_prio = Parser.WARP_PRIORITY
+			warps += 1
+		var one = str(d.get("SrcBlend", "5")).strip_edges() == "2"
+		ones += int(one)
+		if x[2].is_empty():
+			bad.append("%s ohne Material" % d["Name"])
+		for mat in x[2]:
+			if mat.render_priority != want_prio:
+				bad.append("%s Reihenfolge %d statt %d" % [d["Name"], mat.render_priority, want_prio])
+			if (mat.get_shader_parameter("Src_One") == true) != one:
+				bad.append("%s Src_One" % d["Name"])
+			if int(x[1].get("kind", 160)) == 160:
+				models += 1
+				if (float(mat.get_shader_parameter("alpha_ref")) > 0.3) != (str(d.get("AlphaCmp", "0")).strip_edges() == "1"):
+					bad.append("%s Alpha-Test %s" % [d["Name"], str(mat.get_shader_parameter("alpha_ref"))])
+	_check("V7 Farben (Bogen von Stich der Qual): %d Modell-Materialien, %d Elemente mit SrcBlend ONE, %d mit Warp (zuerst); Reihenfolge, Alpha-Test und Src_One wie die Daten %s" % [
+		models, ones, warps, str(bad)], models >= 6 and ones >= 3 and bad.is_empty())
+	# Feuerball: Warp zeichnet zuerst und zeigt nur das verschobene Bild, der Kern 101 zuletzt, Partikel mit dem Maßstab der GFX
+	var warp_prio = 999
+	var warp_code = ""
+	var core = -999
+	var others = []
+	var scaled = false
+	for x in _drawn(BALL_GFX):
+		var mat: ShaderMaterial = x[2][0]
+		if bool(x[1].get("warp", false)):
+			warp_prio = mat.render_priority
+			warp_code = mat.shader.code
+			continue
+		others.append(mat.render_priority)
+		if int(x[1]["kind"]) == 101:
+			core = mat.render_priority
+		elif int(x[1]["kind"]) == 123:
+			scaled = "g_scale" in mat.shader.code
+	_check("Feuerball: Warp zeichnet zuerst (%d), Kern 101 zuletzt (%d von %s), Warp zeigt nur das verschobene Bild, Partikel mit GFX-Maßstab (%s)" % [
+		warp_prio, core, str(others), scaled], warp_prio == Material.RENDER_PRIORITY_MIN and not others.is_empty() and core == others.max()
+		and "screen_texture" in warp_code and not "normal_map" in warp_code and scaled)
+	# Auflösen (溶解*.sdr): eingestellt, wo die Datei es verlangt, sonst aus; Kurve von "hou": Start 0, 4 Ziele (10 / 200 / 200 / 500 ms),
+	# 1 Durchlauf, zusammen 910 ms
+	var on = [0, 0]
+	var off = [0, 0]
+	var hou = Vector4(-1, -1, -1, -1)
+	var code_ok = true
+	for x in _drawn(ECHO_GFX):
+		var mat: ShaderMaterial = x[2][0]
+		var mode = Parser.dissolve_mode(x[0])
+		var m = mat.get_shader_parameter("Dis_Mode")
+		code_ok = code_ok and "dis_pixel(" in mat.shader.code
+		if mode > 0:
+			on[1] += 1
+			on[0] += int(m == mode and mat.get_shader_parameter("Dis_Tex") != null)
+			if str(x[0].get("Name", "")).strip_edges() == "hou":
+				hou = mat.get_shader_parameter("Dis_Keys")[0]
+		else:
+			off[1] += 1
+			off[0] += int(m == null or int(m) == 0)
+	_check("V7 Auflösen (狼人_技能缴喉1): %d / %d Elemente mit 溶解-Shader eingestellt, %d / %d ohne aus, Kurve hou %s, Code in allen %s" % [on[0], on[1],
+		off[0], off[1], str(hou), code_ok], on == [10, 10] and off[1] >= 2 and off[0] == off[1] and hou.is_equal_approx(Vector4(0, 4, 1, 910)) and code_ok)
+	# Fließen (流动.sdr): Spur c0.g (Dis_Keys ab 8) mit derselben Kopfzeile wie c0.r; 高光 = feste Stufen (Modus 7), streamlight (Modus 9)
+	# mit c0..c4 aus dem Skript (c2 = 1, c1 läuft 0 -> 1 in 4 s)
+	var fluid = [0, 0]
+	for x in _drawn(FLUID_GFX):
+		if Parser.dissolve_mode(x[0]) != 5:
+			continue
+		var mat: ShaderMaterial = x[2][0]
+		var keys = mat.get_shader_parameter("Dis_Keys")
+		fluid[1] += 1
+		fluid[0] += int(mat.get_shader_parameter("Dis_Mode") == 5 and mat.get_shader_parameter("Dis_Tex") != null and keys != null
+			and keys[8].y == keys[0].y and keys[8].w == keys[0].w and keys[0].y >= 1.0)
+	var hl = [0, 0]
+	var stream = 0
+	var c = PackedVector4Array()
+	for x in _drawn(SHADOW_GFX):
+		var mode = Parser.dissolve_mode(x[0])
+		if mode == 7:
+			hl[1] += 1
+			hl[0] += int(not x[2].is_empty() and x[2][0].get_shader_parameter("Dis_Mode") == 7 and x[2][0].get_shader_parameter("Dis_Tex") != null
+				and x[2][0].get_shader_parameter("Ff_Ops") == Vector4i(0x18, 0x18, 0x58, 0x58) and "ff_op(" in x[2][0].shader.code)
+		elif mode == 9 and not x[2].is_empty() and x[2][0].get_shader_parameter("Dis_Mode") == 9:
+			stream += 1
+			c = Parser.ps_consts_at(Parser.ps_const_blocks(FwGfx.dissolve_data(x[1]["shader"])), 2000.0)
+	_check("Pixel-Shader: Fließen (刺击奇袭) %d / %d eingestellt, 高光 am Lykan-Schatten %d / %d, streamlight %d mit c1 / c2 bei 2 s %s" % [fluid[0],
+		fluid[1], hl[0], hl[1], stream, str(c.slice(1, 3))], fluid == [4, 4] and hl == [2, 2] and stream >= 1 and absf(c[1].x - 0.5) < 0.01
+		and is_equal_approx(c[2].x, 1.0))
+
 static func model_lines(m: Dictionary) -> PackedStringArray:
 	var out = PackedStringArray()
 	_lines_into(out, m.get("header", []))
