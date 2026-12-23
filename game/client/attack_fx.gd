@@ -127,15 +127,18 @@ func _exit_tree() -> void:
 
 # Feste Shader-Menge der nativen GFX vorwärmen (C3): je Shader-Variante ein Viereck 2 m vor der Kamera im nächsten Bild
 # -> Anzahl Varianten (0 ohne Manager)
-func warm_shaders(cam: Camera3D) -> int:
+# many: jedes so oft an derselben Stelle, dass der Zeichenaufruf mehr als 128 Punkte hat (zweite Shader-Fassung des OpenGL-
+# Treibers von AMD, S6)
+func warm_shaders(cam: Camera3D, many: bool = false) -> int:
 	if fx == null or cam == null:
 		return 0
 	var at = cam.global_transform * Transform3D(Basis(), Vector3(0.0, 0.0, -2.0))
-	warmed = fx.warm(FwGfx.warm_materials(), at)
-	if fx.has_method("warm_particles") and fx.gpu_particles:
-		warmed += fx.warm_particles(FwGfx.warm_particle_materials(), at) # G3: GPU-Partikel-Shader
+	for i in FwGfx.ModelMesh.WARM_MANY if many else 1:
+		warmed = fx.warm(FwGfx.warm_materials(), at)
+		if fx.has_method("warm_particles") and fx.gpu_particles:
+			warmed += fx.warm_particles(FwGfx.warm_particle_materials(), at) # G3: GPU-Partikel-Shader
 	if fx.has_method("warm_models") and fx.gpu_models:
-		warmed += fx.warm_models(FwGfx.ModelMesh.warm_models(), at) # G5: Modelle auf der Grafikkarte
+		warmed += fx.warm_models(FwGfx.ModelMesh.warm_models(many), at) # G5: Modelle auf der Grafikkarte
 	return warmed
 
 # GFX spielbar? (übersetzt und alle Texturen da; je Datei einmal geprüft, Materialien dabei angelegt)

@@ -133,18 +133,23 @@ static var _models = {} # "<Szene>|<Aktion>" -> WeakRef auf Model
 static var _single = {} # "<Netz>|<Fläche>" -> WeakRef auf ArrayMesh (Netze mit mehreren Flächen)
 static var _shaders = {}
 static var _warm = [] # je Shader-Variante ein kleines Dreieck (warm_models)
+static var _warm_many = [] # ... dasselbe Dreieck WARM_MANY-mal
+const WARM_MANY = 64 # 192 Punkte: ab 128 je Zeichenaufruf nimmt der OpenGL-Treiber von AMD eine zweite Fassung des Shaders
 
 static func release() -> void:
 	_models.clear()
 	_single.clear()
 	_shaders.clear()
 	_warm.clear()
+	_warm_many.clear()
 
 # Feste Shader-Menge der Modelle zum Vorwärmen (FwGfxManager.warm_models zeichnet jede ein Bild lang über denselben Weg): alle
-# Varianten, die in den 1383 GFX mit Modellen der Spieldaten vorkommen; Netz im Format der umgewandelten Modelle
-static func warm_models() -> Array:
-	if not _warm.is_empty():
-		return _warm
+# Varianten, die in den 1383 GFX mit Modellen der Spieldaten vorkommen; Netz im Format der umgewandelten Modelle. many: das Dreieck
+# WARM_MANY-mal im Netz (S6: OpenGL zeichnete sonst das erste größere Modell je Shader ~65 ms lang)
+static func warm_models(many: bool = false) -> Array:
+	var made = _warm_many if many else _warm
+	if not made.is_empty():
+		return made
 	var white = Image.create(4, 4, false, Image.FORMAT_RGBA8)
 	white.fill(Color.WHITE)
 	var tex = ImageTexture.create_from_image(white)
@@ -159,7 +164,10 @@ static func warm_models() -> Array:
 	a[Mesh.ARRAY_TEX_UV] = PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.DOWN])
 	a[Mesh.ARRAY_BONES] = PackedInt32Array([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
 	a[Mesh.ARRAY_WEIGHTS] = PackedFloat32Array([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0])
-	a[Mesh.ARRAY_INDEX] = PackedInt32Array([0, 1, 2])
+	var index = PackedInt32Array()
+	for i in WARM_MANY if many else 1:
+		index.append_array([0, 1, 2])
+	a[Mesh.ARRAY_INDEX] = index
 	var tri = ArrayMesh.new()
 	tri.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a)
 	var shaders = [] # [Shader, deckend]
@@ -180,9 +188,9 @@ static func warm_models() -> Array:
 			mat.set_shader_parameter(n, tex)
 		mat.set_shader_parameter("has_tex", true)
 		_common(mat, m, [null, null, 0], 5)
-		_warm.append({"layers": [[[tri, mat, s[1]]]], "times": PackedFloat32Array([0.0]), "length": 0.0,
+		made.append({"layers": [[[tri, mat, s[1]]]], "times": PackedFloat32Array([0.0]), "length": 0.0,
 			"bounds": PackedFloat32Array([0.0, 0.0, 0.0, 0.05]), "sort": false, "cull": false, "eps": false})
-	return _warm
+	return made
 
 # Beschreibung für FwGfxManager.set_model_meshes; null = Halter nehmen. info: model_infos, data: parsed_data des Elements wie beim
 # Halter (RenderLayer / SrcBlend / ShaderFile / _ps_consts)

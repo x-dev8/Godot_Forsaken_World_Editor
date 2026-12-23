@@ -160,6 +160,7 @@ const NPC_WAIT_MS = 30000 # Ladebildschirm wartet höchstens so lange auf die NP
 # (gestaffelt je Spieler). Wandert ein Monster dazwischen aus dem Umkreis, kommt es nie - dann wartete der Ladebildschirm die
 # vollen 30 s (P5-A: jeder vierte bis fünfte Weltwechsel). Kam so lange kein npc_enter mehr, gilt das Gemeldete als vollständig.
 const NPC_QUIET_MS = 1500
+const WARM_LIGHT_RANGE = 2000.0 # m: Licht beim Vorwärmen (_warm_look), über alles in Sicht
 const RADAR_RANGE = 140.0 # m: Figuren für die Minimap
 const RADAR_RATE = 10.0 # Minimap-Bilder je Sekunde
 const TALK_RANGE = 4.0 # m: so nah läuft die Figur an einen NPC heran, bevor sein Fenster aufgeht
@@ -669,18 +670,15 @@ func _prewarm_shaders() -> void:
 	var cam = get_viewport().get_camera_3d()
 	if cam == null:
 		return
-	# je eine Instanz vor der Kamera, ohne die mit Licht: unter OpenGL übersetzt ein Punktlicht die Licht-Variante jedes Materials
-	# der Welt in seinem Umkreis (s1: 蜡烛火苗.gfx allein 3,7 s) - das sind Kosten der Karte, nicht der GFX; sie fallen beim ersten
-	# Licht in der Welt ohnehin an
+	var tl = Time.get_ticks_msec()
+	await _warm_look(cam)
+	var look_ms = Time.get_ticks_msec() - tl
+	# je eine Instanz vor der Kamera
 	var natives = []
-	var lit = 0
 	var fx = attack_fx.fx if attack_fx != null else null
 	if fx != null:
 		for k in attack_fx._native:
 			if not attack_fx._native[k]:
-				continue
-			if _has_light(fx, k, 0):
-				lit += 1
 				continue
 			natives.append(fx.play(k, cam.global_transform * Transform3D(Basis(), Vector3(0.0, 0.0, -4.0))))
 	var play_ms = 0
@@ -692,17 +690,40 @@ func _prewarm_shaders() -> void:
 			fx.stop(h)
 		play_ms = Time.get_ticks_msec() - p0
 	prewarmed = natives.size()
-	print("Welt: Vorwärmen (GL): Shader %d ms, %d GFX %d ms (%d mit Licht ausgelassen)" % [native_ms, prewarmed, play_ms, lit])
+	print("Welt: Vorwärmen (GL): Shader %d ms, Rundblick %d ms, %d GFX %d ms" % [native_ms, look_ms, prewarmed, play_ms])
 
-# Native GFX mit eigenem Licht (auch in Unter-GFX von Containern)?
-static func _has_light(fx, path: String, depth: int) -> bool:
-	if not fx.light_probe(path, 0, 0.0).is_empty():
-		return true
-	if depth < 4:
-		for sub in fx.sub_paths(path):
-			if _has_light(fx, sub, depth + 1):
-				return true
-	return false
+# Rundblick hinter dem Ladebildschirm (S6, nur OpenGL): alles rund um die Figur und die feste Shader-Menge der GFX je einmal
+# zeichnen, erst wie es ist, dann unter einem sehr schwachen Licht über allem. Der Treiber stellt einen Shader erst beim ersten
+# Zeichnen fertig, auch wenn er im Shader-Cache liegt (~65 ms), und zwar je Fassung einzeln: ohne / mit Punktlicht (Lampe der
+# Karte, Licht einer GFX), und der von AMD ab 128 Punkten je Zeichenaufruf noch einmal. Das "75-ms-Bild" in Port Kalaires war ein
+# Kristall aus 185 Punkten: der erste dieser Größe mit seinem Shader
+func _warm_look(cam: Camera3D) -> void:
+	var o = OmniLight3D.new()
+	o.name = "Vorwärm-Licht"
+	o.omni_range = WARM_LIGHT_RANGE
+	o.light_energy = 0.001
+	o.shadow_enabled = false # wie die Lichter der Karten und GFX
+	var look = Camera3D.new()
+	look.name = "Vorwärm-Kamera"
+	look.fov = 90.0
+	look.near = cam.near
+	look.far = cam.far
+	for n in [o, look]:
+		add_child(n)
+		n.global_position = cam.global_position
+	look.make_current()
+	for light in [false, true]:
+		o.visible = light
+		for turn in 4:
+			look.rotation = Vector3(0.0, turn * PI / 2.0, 0.0)
+			if attack_fx != null and turn < 2: # erst klein, dann groß; der Effekt-Manager zeichnet sie im nächsten Takt
+				attack_fx.warm_shaders(look, turn == 1)
+			await get_tree().process_frame
+			await RenderingServer.frame_post_draw
+	if is_instance_valid(cam):
+		cam.make_current()
+	look.queue_free()
+	o.queue_free()
 
 func _hide_loading() -> void:
 	if _load_screen != null:
