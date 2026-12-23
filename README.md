@@ -159,11 +159,18 @@ an editor plugin that reads the original game data, plus a playable client/serve
   about 100 instead of 190 red spikes per minute with Vulkan, and the longest frame takes 25 instead of 65 ms. OpenGL gains
   less (116 instead of 135 spikes). New NPCs and monsters appear with their name at once and get their model a few frames later, built
   in small steps like the original's loading thread; their animations and quests are read in the background. Map tiles are
-  attached in smaller pieces, adjusted to the frame rate. Models that still contain old effect nodes (mounts, some
-  trainers) can still cause a short spike.
+  attached in smaller pieces, adjusted to the frame rate.
 - Clicking on the area map or the minimap no longer causes a spike (5 instead of 14 to 18 ms), nor does drinking a health or
   mana potion (3 to 5.5 instead of 5 to 11 ms). Opening the area map for the first time takes 10 instead of 40 ms.
-- Needs a new **EXPORT** (the effect packs have a new version).
+- Models, weapons and maps no longer contain the old effect nodes, only a small placeholder that the native effect runtime
+  plays. Changing to the werewolf starting area takes 3.7 instead of 4.8 seconds with Vulkan and 3.6 instead of 4.5 with
+  OpenGL, the client needs about 320 MB less memory with Vulkan (60 MB less with OpenGL), the longest frame on the walk
+  through Port Kalaires takes 14 instead of 25 ms with Vulkan, and the exported data is 1.2 GB smaller. The look is unchanged.
+- Effects of models and maps now play in the open scene in the Godot editor. Opening a map in the editor no longer reports
+  script errors.
+- If the native effect runtime is missing or cannot be loaded, the game says so when you enter the world and runs without
+  effects. The runtime is currently built for Linux only.
+- Needs a new **EXPORT** (the effect packs have a new version, and all models and maps are converted again).
 
 **Settings**
 - A new slider below V-sync limits the frame rate to 60, 120 or 144 FPS or turns the limit off. It takes effect at once

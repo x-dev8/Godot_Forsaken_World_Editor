@@ -83,7 +83,7 @@ Aufbau
   client/fx_store.gd      Effekt-Vorrat: Texturen, Modelle und Klänge aller GFX der Spieler-Fertigkeiten aller Klassen und
                           Rassen (Plugin Data/skill_gfx.json, Docs/Skill-GFX-Liste.txt), einmal beim Programmstart im Hintergrund
                           geladen und bis zum Beenden gehalten (~80 MB RAM; die Effekte selbst liest die native Laufzeit aus dem
-                          Paket; Knoten-Szenen nur noch für GFX, die dort fehlen, oder mit --fx_nativ=aus). Vulkan; Grenze
+                          Paket). Vulkan; Grenze
                           1,9 GB VRAM; aus unter 6 GB RAM / 3 GB frei
                           ("frei" ist unter Linux MemAvailable aus /proc/meminfo - Godots Wert ist MemFree + Swap)
   client/attack_fx.gd     Angriffs-Effekte: Angriffspunkte der Aktionen, Flug- und Treffer-GFX (.att), Wirkung
@@ -110,6 +110,9 @@ Aufbau
                           (addons/PWE-Manager/ECM/angelica_gpu_anim.gd, Performance-Fahrplan 4 W5), sonst AnimationPlayer
   client/npc_models.gd    lädt und baut die Modelle neuer NPCs / Monster nach und nach (1 ms je Bild; die Figur steht mit
                           Namen schon da), dazu die Quest-Symbole (Performance-Fahrplan 4 H5)
+                          Effekte an Modellen, Waffen und Karten sind Platzhalter (Plugin Runtime/fw_gfx_slot.gd), die der
+                          Effekt-Manager (attack_fx.gd) spielt; ohne die Laufzeit libfw_gfx kommt beim Betreten der Welt eine
+                          Meldung, das Spiel läuft ohne Effekte (Performance-Fahrplan 4 K1)
   client/anim_view.gd     Animationen mit AnimationPlayer (fremde Figuren, NPCs ohne GPU-Animation) wie das Original: im Bild
                           jedes Bild, außerhalb ruhen sie (VisibleOnScreenEnabler3D je Figur, kein Abstands-LOD; W7)
   client/client.gd        einfaches Anmelde-Fenster, wenn keine Spieldaten da sind
@@ -136,8 +139,9 @@ Aufbau
                           Kleinen (Export/client_gfx.gd: Gruppen, Gründe, fehlende / doppelte GFX, Stempel mit GFX_Edit,
                           fw_gfx.gd open_group), Paket nach Bedarf gelesen (open_file: nur Kopf und Verzeichnis im
                           Speicher, jede GFX wie aus dem ganzen Paket); Effekt-Manager FwGfxManager (Vorrat, Griffe, einmal, Bindung an Knoten /
-                          Knochen, Ausblenden, Lebensdauer, Durchlauf-Länge, unsichtbarer Knoten); Platzhalter nativer
-                          GFX in Baum und Szene (fw_gfx.gd nativize_tree / nativize_scene, fw_gfx_slot.gd); Blitze an
+                          Knochen, Ausblenden, Lebensdauer, Durchlauf-Länge, unsichtbarer Knoten); Platzhalter der
+                          Modelle und Karten (fw_gfx_slot.gd, K1: warten auf den Manager, spielen im Manager der eigenen
+                          3D-Welt, Dateiliste der Szenen) und alte Importe (nativize_tree); Blitze an
                           Knochen: am Drachen als GPU-Figur beide Enden auf ihren Haken; G8a: Warp,
                           Kamerawackeln ohne Dauer, Licht 130 wie das Knoten-Licht (200 Zeiten) und im Manager; G7: ungebundene
                           Partikel an einer bewegten GFX bleiben zurück (Lage-Geschichte des Managers); G3: GPU-Partikel
@@ -162,7 +166,7 @@ Aufbau
                           Warp wie das Original: Bildschirm-Warp der 2D-Partikel (Treibwind) und des Decals 101, 3D-Warp
                           (Meditation, Decal 100 mit 0,5), Ring / Blitze mit "Warp: 1" normal - nativ und bei den Knoten,
                           Warp-Shader ohne Nebel, Warp-Textur mit kurzer Mipmap-Kette (fallendes Wasser in s31) nativ;
-                          Zaubern (attack_fx.gd launch / resolve) nativ und mit Knoten: Naturwut und Segen des Lebens laufen
+                          Zaubern (attack_fx.gd launch / resolve) mit und ohne Laufzeit: Naturwut und Segen des Lebens laufen
                           nur einmal, Zahlen und Tod mit den Blitzen, auch nach einem 700-ms-Ruckler; S3h / S3k: Kopien von
                           Modellen und Ringen an Partikeln, Werte aus anderen Dateien (122, 220), ECModel 230 (Folge der
                           Grundaktionen, GFX am Modell und Ereignisse der Aktion, Blitz-Enden an Haken, Ende und Neubeginn,
@@ -170,6 +174,7 @@ Aufbau
                           wie das Original); alle 1.730 Fertigkeits-GFX nativ; Modelle auf der Grafikkarte (G5): Lage, Farbe und Bild der
                           Aktion gleich dem Halter (gpu_models = false), gebackene Knochen gegen das Skelett, kein
                           Fertigkeits-Modell mehr am Halter, keine neue Shader-Variante; ohne Server
+  tests/node_gfx.gd       baut eine GFX als Knoten-Szene (nur noch für Vergleiche in den Tests, bis Schritt K4 der GFX-Player-Skizze)
   tests/native_compare.gd Bildvergleich Knoten-GFX <-> native Laufzeit (Performance-Fahrplan-3 N2), mit Fenster: 14 Decal-GFX
                           (dazu ein Zielring mit MatchSurface), 7 Partikel-GFX (C2a), 3 Warp-GFX vor einem Schachbrett und
                           2 Ring-GFX (G8a), 7 Band-GFX (110), 6 Gitter-GFX (210), 5 Kurven-Partikel-GFX (125, S3b; eine davon
@@ -814,12 +819,11 @@ Export über die Leiste EXPORT (Plugin, Performance-Fahrplan P2f / P4-C): "Clien
   erst beim ersten Zeichnen, mitten im Spiel (erster Start auf dem Laptop: Bilder von 1 - 24 s, ~18 statt 25 - 30 FPS);
   Godot legt jedes übersetzte Programm in user://shader_cache. Mit OpenGL startet der Patcher deshalb den Client im Modus
   -- --vorbereiten (kleines Fenster ohne Rahmen hinter dem Patcher): er zeichnet jeden Shader von Welt, Figuren und
-  Effekten einmal in jeder Lage (Sonne mit / ohne Schatten, mit / ohne Punktlicht; Knoten-GFX werden dafür erst unsichtbar
-  aufgebaut und ihre Materialien eingesammelt) und füllt so den Cache. Die Balken des Originals zeigen den Fortschritt,
+  Effekten einmal in jeder Lage (Sonne mit / ohne Schatten, mit / ohne Punktlicht) und füllt so den Cache. Die Balken des Originals zeigen den Fortschritt,
   START geht nach Phase 1 (Schatten-Lage der Einstellungen), Phase 2 (die andere) läuft bis START. Einmal je Version und
   Treiber (Stempel user://grafik_vorbereitung.json); Ryzen mit leerem Cache 5 + 3 min, ~1.500 Programme. Von Hand:
   PWE-Client.x86_64 --rendering-method gl_compatibility --rendering-driver opengl3 -- --vorbereiten
-  [--vorbereiten_bericht=<Datei>] [--vorbereiten_karten=s1,s31] [--vorbereiten_ohne_gfx]. Das Hänger-Protokoll meldet
+  [--vorbereiten_bericht=<Datei>] [--vorbereiten_karten=s1,s31]. Das Hänger-Protokoll meldet
   danach "Shader übersetzt" je Hänger und beim Verlassen die Zahl neu übersetzter Programme (Ziel 0).
   Schatten unter OpenGL (Performance-Fahrplan 4 S14, 2026-12-20): GL baut die Schatten-Art (an / aus, Zahl der Zonen) fest
   in jedes übersetzte Material ein - ein Wechsel am Regler übersetzte alle Materialien der Welt neu (kalter Cache auf dem
