@@ -11,6 +11,24 @@ an editor plugin that reads the original game data, plus a playable client/serve
 *Click a date to expand.*
 
 <details>
+<summary><b>2026-12-23</b> – entering the world and changing worlds in less than half the time</summary>
+
+**Faster entering**
+- A world change now takes about 1.5 seconds instead of 3.5 to 3.9. The world appears as soon as everything near your character is
+  ready; distant characters and terrain follow within about a second. Time until the world is visible, measured from the human
+  starting area to Port Kalaires on a Ryzen AI Max+ 395:
+  - World change, Vulkan: 3.4 s → 1.4–1.6 s
+  - World change, OpenGL limited to 4 threads like an old laptop: 3.9 s → 1.5–1.6 s
+  - First entering after a few seconds at the character selection, Vulkan: 2.6 s → 1.6–1.7 s
+  - First entering after a few seconds at the character selection, OpenGL with 4 threads: 4.5 s → 3.6–3.7 s
+- The windows of the interface are built once and then copied, and the character selection prepares them in the background.
+- Items, quests, skills and descriptions are read once and kept for the next world.
+- Less work while playing: editor markers are removed from the running game and hidden cooldown clocks stand still. In Port Kalaires
+  that is 11,744 nodes instead of 15,881, and 72 scripts running every frame instead of 190.
+
+</details>
+
+<details>
 <summary><b>2026-12-16</b> – big performance update (Port Kalaires from about 140–190 to 440–520 FPS), GFX-Player with effect editing, faster loading with OpenGL, slow PCs keep their connection while loading, a patcher like the original with graphics settings before the game starts, no more freeze at the shadow slider with OpenGL, the patcher prepares the graphics so the first start runs at full speed, stutter log, effects with sounds, camera shake, every effect of the game in the native runtime, calmer heat shimmer like the original, priest and mage skill fixes, no more freeze at a world change with Vulkan</summary>
 
 **Big performance update**
