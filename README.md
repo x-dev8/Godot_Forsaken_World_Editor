@@ -150,6 +150,11 @@ an editor plugin that reads the original game data, plus a playable client/serve
   processor only works out where each copy is; one table entry per element serves all copies of all monsters. At the first
   teleporter in Port Kalaires the effect update takes 0.19 instead of 0.55 ms per frame (546 → 682 FPS without VSync, OpenGL
   on four threads). Particles, trails, lightning and models inside such copies work as before.
+- 3D models inside effects (wings, glowing armour, weapons, stones, shields; 1,383 effects) are now animated and drawn on the
+  graphics card, all copies of the same effect together. Twenty figures with the level 4 lycan armour effect take 1.1 instead
+  of 29.5 ms per frame with Vulkan and 0.45 instead of 42 ms with OpenGL, with 27 instead of 1,256 draw calls. The look is
+  unchanged. 32 effects that attach a complete game model (torches, some wings) still use nodes. The patcher prepares the
+  graphics once more.
 - Needs a new **EXPORT** (the effect packs have a new version).
 
 **Settings**

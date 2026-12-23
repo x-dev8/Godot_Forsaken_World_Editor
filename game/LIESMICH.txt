@@ -165,7 +165,9 @@ Aufbau
                           Modellen und Ringen an Partikeln, Werte aus anderen Dateien (122, 220), ECModel 230 (Folge der
                           Grundaktionen, GFX am Modell und Ereignisse der Aktion, Blitz-Enden an Haken, Ende und Neubeginn,
                           Modell aus der umgewandelten Szene); GFX, deren Textur in den Spieldaten fehlt, nativ (weiß mal Farbe
-                          wie das Original); alle 1.730 Fertigkeits-GFX nativ; ohne Server
+                          wie das Original); alle 1.730 Fertigkeits-GFX nativ; Modelle auf der Grafikkarte (G5): Lage, Farbe und Bild der
+                          Aktion gleich dem Halter (gpu_models = false), gebackene Knochen gegen das Skelett, kein
+                          Fertigkeits-Modell mehr am Halter, keine neue Shader-Variante; ohne Server
   tests/native_compare.gd Bildvergleich Knoten-GFX <-> native Laufzeit (Performance-Fahrplan-3 N2), mit Fenster: 14 Decal-GFX
                           (dazu ein Zielring mit MatchSurface), 7 Partikel-GFX (C2a), 3 Warp-GFX vor einem Schachbrett und
                           2 Ring-GFX (G8a), 7 Band-GFX (110), 6 Gitter-GFX (210), 5 Kurven-Partikel-GFX (125, S3b; eine davon
@@ -176,7 +178,8 @@ Aufbau
                           Rauschen mit Amplitude 0, dazu Effekt-Manager (Partikel dort auf der GPU, G3: Grenze GPU_MAX_MEAN gegen den Abspieler auf dem Prozessor); 4 Container-GFX
                           (200) und 3 DummyEle-GFX nur über den Manager gegen die Knoten-GFX (Unter-GFX als Kind-Instanzen)
                           = Abspieler; 7 BindEle-GFX (S3b, nativ wie das Original) nur Abspieler gegen Manager, die Knoten
-                          ohne BindEle zur Auskunft; 7 Modell-GFX (160, S3d) über den Manager gegen die Knoten; 7 + 4
+                          ohne BindEle zur Auskunft; 7 Modell-GFX (160, S3d; seit G5 auf der Grafikkarte) über den Manager gegen die Knoten (feine Texturen:
+                          Maß ist das Eigenrauschen, dieselben Knoten mit der Kamera um 0,1 Bildpunkte gedreht); 7 + 4
                           Pixel-Shader-GFX (S3f) und 2 Pfad-GFX (S3g) über den Manager gegen die Knoten; 5 GFX mit
                           Decals / Partikel-Emittern / Bändern auf Pfaden, das Warp-Band Nr. 54
                           (S3j) wie das Original nur Abspieler gegen Manager, die Knoten zur Auskunft (ebenso GFX mit Bändern
