@@ -9,10 +9,9 @@ extends Node
 # häufigste zuerst) und ihre Klänge. Der Login-Bildschirm (login_screen.gd) legt den Vorrat beim Programmstart an; er lebt
 # so lange wie das Programm (Login, Figurenauswahl, jede Welt und jeder Weltwechsel) - damit bleiben Texturen und Netze auf
 # der Grafikkarte. Seit 2026-12-22 (Performance-Fahrplan 4 R1) hält er nur, was die native Laufzeit braucht: die Texturen und
-# Modelle (160) der GFX samt Unter-GFX (gefragt über einen eigenen FwGfxManager, SCAN_MS je Bild) und die Klänge. Die
-# Knoten-Szenen (1,3 GB RAM) lädt er nur noch für eine GFX, die nicht im Paket steht, oder ohne native Laufzeit; eine Szene aus
-# älterem GFX-Code (gfx_refresh.gd outdated) bleibt draußen - die baut attack_fx.gd beim ersten Abspielen. Ganze Figuren (ECModel
-# 230) bleiben draußen, sie lädt attack_fx.gd beim ersten Abspielen. Geladen wird im Hintergrund (ResourceLoader.
+# Modelle (160) der GFX samt Unter-GFX (gefragt über einen eigenen FwGfxManager, SCAN_MS je Bild) und die Klänge; Knoten-Szenen gibt es
+# seit K1 (2026-12-23) nicht mehr. Ganze Figuren (ECModel 230) bleiben draußen, sie lädt attack_fx.gd beim ersten Abspielen, ebenso
+# eine GFX, die in keinem Paket steht (Projekt ohne EXPORT). Geladen wird im Hintergrund (ResourceLoader.
 # load_threaded_request, höchstens IN_FLIGHT zugleich), was umgewandelt ist (Leiste EXPORT bzw. Map-Import). Über BUDGET_MB
 # VRAM (RenderingServer: belegter Grafikspeicher) kommt nichts mehr dazu.
 # Nur mit Vulkan und Fenster (wie der Kartenlader, angelica_tiles.gd threads_ok): ohne Fenster legt Godots Platzhalter-
@@ -26,14 +25,13 @@ extends Node
 # Messung 2026-12-22 (Testprojekt, Vulkan, 1.730 GFX): 1.034 Texturen, 37 Modelle, 340 Klänge in ~3,2 s, Grafikspeicher +118 MB,
 # RAM ~80 MB (mit den Knoten-Szenen waren es ~8,5 s, +290 MB und +1,3 GB); danach ist eine GFX beim ersten Abspielen im Mittel
 # nach 0,3 ms bereit. Ohne Vorrat kostete das erste Laden einer Datei beim Zaubern im Mittel 49 ms, höchstens 286 ms.
-#   start(data_root) - Liste lesen und loslegen (einmal); scene(GfxPath) (nur nicht native) / sound(Pfad) -> geladen oder null
-#   done, progress(), counts {gfx (nativ oder als Szene bereit), textures, models, sounds, outdated, missing, failed, budget} für
+#   start(data_root) - Liste lesen und loslegen (einmal); sound(Pfad) -> geladen oder null
+#   done, progress(), counts {gfx, textures, models, sounds, missing, failed, budget} für
 #   Ladebildschirm, Ausgabe und Tests
 # ====================================================
 
 const LIST = "res://addons/PWE-Manager/Data/skill_gfx.json"
 const IMPORTER = "res://addons/PWE-Manager/ECM/ecm_importer.gd"
-const REFRESH = "res://addons/PWE-Manager/ECM/gfx_refresh.gd"
 const FwGfx = preload("res://addons/PWE-Manager/Runtime/fw_gfx.gd")
 const BUDGET_MB = 1900 # MB belegter Grafikspeicher, darüber lädt der Vorrat nichts mehr nach (2-GB-Karten, Puffer nach oben)
 const IN_FLIGHT = 16 # gleichzeitige Lade-Aufträge (alle auf einmal: einzelne Bilder bis 150 ms)
@@ -43,24 +41,22 @@ const MIN_FREE_MB = 3072 # verfügbarer Arbeitsspeicher beim Start, darunter kei
 
 signal finished
 
-var scenes = {} # GfxPath (relativ zu gfx\) -> PackedScene, nur für GFX, die nicht nativ laufen
-var assets = {} # Ressource -> Textur / Modell (PackedScene) der nativen GFX: hier gehalten, attack_fx.gd findet sie über den Pfad
+var assets = {} # Ressource -> Textur / Modell (PackedScene) der GFX: hier gehalten, attack_fx.gd findet sie über den Pfad
 var sounds = {} # Klang-Pfad (relativ zu sfx\) -> AudioStream
 var done = false
 var started = false
 var mode = "" # "threads" (lädt) oder "aus" (ohne Fenster / OpenGL / wenig Arbeitsspeicher / --fx_store=aus)
-var counts = {"gfx": 0, "textures": 0, "models": 0, "sounds": 0, "outdated": 0, "missing": 0, "failed": 0, "budget": 0}
+var counts = {"gfx": 0, "textures": 0, "models": 0, "sounds": 0, "missing": 0, "failed": 0, "budget": 0}
 var total = 0 # Aufträge (GFX der Liste und zu ladende Dateien)
 var ms = 0 # Dauer bis fertig
 var vram_mb = 0 # belegter Grafikspeicher, als der Vorrat fertig war
 
-var _queue: Array = [] # [Art "gfx" / "tex" / "mdl" / "sfx", Pfad der Liste, Ressource]
+var _queue: Array = [] # [Art "tex" / "mdl" / "sfx", Pfad der Liste, Ressource]
 var _scan: Array = [] # GFX der Liste, deren Texturen und Modelle noch zu erfragen sind (von hinten)
 var _seen = {} # schon erfragte GFX, Texturen und Modelle
 var _importer = null
 var _fx: Node3D = null # eigener Effekt-Manager, nur zum Fragen (nie im Baum)
 var _loading = {} # Ressource -> [Art, Pfad der Liste]
-var _refresh: Script = null
 var _t0 = 0
 var _handled = 0
 
@@ -86,8 +82,7 @@ func start(data_root: String) -> String:
 		return "Effekt-Vorrat: %s fehlt (Plugin tools/player_data/skill_gfx.gd)" % LIST
 	_importer = load(IMPORTER).new(data_root)
 	_importer.runtime = true
-	_refresh = load(REFRESH) if ResourceLoader.exists(REFRESH) else null
-	_fx = FwGfx.new_manager() if not "--fx_nativ=aus" in OS.get_cmdline_user_args() else null
+	_fx = FwGfx.new_manager()
 	_scan = d.get("gfx", []).duplicate()
 	_scan.reverse() # häufigste zuerst, pop_back
 	for s in d.get("sounds", []):
@@ -105,16 +100,15 @@ func _want(kind: String, what: String, conv: String) -> void:
 	else:
 		counts["missing"] += 1
 
-# Eine GFX der Liste: nativ -> ihre Texturen und Modelle auf die Liste setzen, sonst ihre Knoten-Szene
+# Texturen und Modelle einer GFX der Liste (steht sie in keinem Paket, zählt sie als missing)
 func _scan_gfx(gfx_path: String) -> void:
-	if _fx != null and _fx.has(gfx_path):
-		counts["gfx"] += 1
-		_scan_native(gfx_path)
+	if _fx == null or not _fx.has(gfx_path):
+		counts["missing"] += 1
 		return
-	var src = _importer.find_game_file("gfx/" + gfx_path)
-	_want("gfx", gfx_path, _importer.out_path(src, _importer.SCENE_EXT) if src != "" else "")
+	counts["gfx"] += 1
+	_scan_native(gfx_path)
 
-# Texturen (samt denen der Pixel-Shader) und Modelle einer nativen GFX und ihrer Unter-GFX, jede Datei einmal
+# Texturen (samt denen der Pixel-Shader) und Modelle einer GFX und ihrer Unter-GFX, jede Datei einmal
 func _scan_native(gfx_path: String) -> void:
 	var key = gfx_path.replace("\\", "/").to_lower()
 	if _seen.has(key) or not _fx.has(gfx_path):
@@ -141,9 +135,6 @@ func _want_texture(tex_path: String) -> void:
 	_seen[key] = true
 	var src = _importer.find_game_file("gfx/textures/" + tex_path)
 	_want("tex", tex_path, _importer.converted_texture(src) if src != "" else "")
-
-func scene(gfx_path: String) -> PackedScene:
-	return scenes.get(gfx_path)
 
 func sound(path: String) -> AudioStream:
 	return sounds.get(path)
@@ -199,15 +190,7 @@ func _process(_delta: float) -> void:
 		_loading.erase(res)
 		_handled += 1
 		var r = ResourceLoader.load_threaded_get(res) if st == ResourceLoader.THREAD_LOAD_LOADED else null
-		if what[0] == "gfx":
-			if not r is PackedScene:
-				counts["failed"] += 1
-			elif _refresh != null and _refresh.outdated(r):
-				counts["outdated"] += 1 # älterer GFX-Code: attack_fx.gd baut sie neu, wenn sie gebraucht wird
-			else:
-				scenes[what[1]] = r
-				counts["gfx"] += 1
-		elif what[0] == "tex" or what[0] == "mdl":
+		if what[0] == "tex" or what[0] == "mdl":
 			if r != null:
 				assets[res] = r
 				counts["textures" if what[0] == "tex" else "models"] += 1
@@ -261,6 +244,6 @@ func _finish() -> void:
 	_forget()
 	ms = Time.get_ticks_msec() - _t0
 	vram_mb = video_mb()
-	print("Effekt-Vorrat: %d GFX (%d Texturen, %d Modelle, %d Knoten-Szenen), %d Klänge in %d ms (VRAM jetzt %d MB; nicht umgewandelt %d, veraltet %d, Fehler %d, über der Grenze %d)" % [
-		counts["gfx"], counts["textures"], counts["models"], scenes.size(), counts["sounds"], ms, vram_mb, counts["missing"], counts["outdated"], counts["failed"], counts["budget"]])
+	print("Effekt-Vorrat: %d GFX (%d Texturen, %d Modelle), %d Klänge in %d ms (VRAM jetzt %d MB; nicht umgewandelt %d, Fehler %d, über der Grenze %d)" % [
+		counts["gfx"], counts["textures"], counts["models"], counts["sounds"], ms, vram_mb, counts["missing"], counts["failed"], counts["budget"]])
 	finished.emit()

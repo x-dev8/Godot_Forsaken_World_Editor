@@ -13,6 +13,7 @@ extends Node
 
 const PLAYER = "res://addons/PWE-Manager/ECM/angelica_player.gd"
 const LocalPlayer = preload("local_player.gd")
+const FwGfx = preload("res://addons/PWE-Manager/Runtime/fw_gfx.gd")
 const SIZE = 128
 const FOV = 25.0
 const ANGLE = 30.0 # nAngel; Elfin und Kindred-Mann 25
@@ -28,11 +29,13 @@ var viewport: SubViewport
 var camera: Camera3D
 var light: OmniLight3D
 var model # angelica_player.gd
+var fx = null # Effekt-Manager dieser eigenen 3D-Welt (GFX der Ausrüstung)
 var kind = 0 # Art der Kamera-Tabelle (0 eigener Kopf, 2 anderer)
 var cam_table = {} # [Art][Rasse] -> [männlich, weiblich] (Vector3, Angelica)
 var center_y = 0.5 # Höhe der Bildmitte im Feld (0 oben, 1 unten): ohne Maskendatei die Mitte des Kreises (hud.gd)
 var warnings: Array = []
 var _data_root = ""
+var _active = true
 var _key = ""
 
 
@@ -70,6 +73,9 @@ func texture() -> Texture2D:
 
 func set_active(on: bool) -> void:
 	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if on else SubViewport.UPDATE_DISABLED
+	_active = on
+	if fx != null:
+		fx.set_process(on) # nicht zu sehen: seine Effekte ruhen
 
 # Figur (Rasse, Geschlecht 0 / 1, Klasse, Aussehen) und Ausrüstung {Platz: Modellpfad} -> "" / Fehler
 func show_char(race: int, gender: int, cls: int, look: Dictionary, equip: Dictionary = {}) -> String:
@@ -79,6 +85,9 @@ func show_char(race: int, gender: int, cls: int, look: Dictionary, equip: Dictio
 			model.free_model()
 		if model == null:
 			model = load(PLAYER).new(_data_root)
+			fx = FwGfx.world_manager(viewport, model.importer)
+			if fx != null:
+				fx.set_process(_active)
 		var err = model.build(race, gender, cls, look)
 		_take_warnings()
 		if err != "":

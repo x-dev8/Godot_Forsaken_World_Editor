@@ -188,10 +188,6 @@ func _attach(node: Node3D, scale_factor: float, key = null) -> void:
 	_view = AnimView.attach(self, model, anim, _view)
 	if key != null and is_inside_tree() and not _adopt_later:
 		_adopt()
-	# Effekte des Modells (CoGfx) laufen endlos: Freilauf ohne Takt je Bild (gfx_data_node.gd)
-	for h in model.find_children("*", "Node3D", true, false):
-		if "free_run" in h:
-			h.free_run = true
 	height = FALLBACK_HEIGHT
 	var aabb = AABB()
 	for mi in model.find_children("*", "MeshInstance3D", true, false):

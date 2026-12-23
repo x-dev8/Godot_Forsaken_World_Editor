@@ -13,11 +13,9 @@ extends CanvasLayer
 #            mit Render-Thread steht "(Render-Thread)" dabei: Zeichnen ist dann nur das Übergeben, H1),
 #            dazu Zeichnen CPU / GPU des Bildes (viewport_get_measured_render_time_*)
 #   Szene    Draw-Calls, Objekte, Dreiecke im Bild
-#   Speicher Texturen / Puffer auf der Grafikkarte, Godots statischer Speicher; Effekte: GFX-Köpfe im Baum und wie viele davon
-#            je Bild takten (gfx_data_node.gd, die übrigen schlafen im Freilauf); Kopien an Partikeln: Treiber auf der GPU /
-#            CPU je Bild (gfx_dummy_particles.gd); Animationen: Figuren mit AnimationPlayer im Bild / alle (anim_view.gd: nur
+#   Speicher Texturen / Puffer auf der Grafikkarte, Godots statischer Speicher; Animationen: Figuren mit AnimationPlayer im Bild / alle (anim_view.gd: nur
 #            diese laufen, dann jedes Bild); GPU-Figuren (angelica_gpu_anim.gd, W5), ihre Modell-Typen und deren Knochen-Texturen;
-#            native Effekte (Effekt-Manager, Runtime/fw_gfx_slot.gd manager): laufend, im letzten Bild gerechnet (die übrigen
+#            Effekte (Effekt-Manager, Runtime/fw_gfx_slot.gd manager): laufend, im letzten Bild gerechnet (die übrigen
 #            liegen außerhalb des Bildes, G2) und Lichter an (G8a)
 #   Knoten   gesamt (im Baum), mit Skript, davon mit _process / _physics_process an, ein- / ausgehängt je Sekunde
 #            (node_census.gd, Performance-Fahrplan 4 A1: was die alte Technik - Knoten mit GDScript - kostet)
@@ -34,8 +32,6 @@ extends CanvasLayer
 const Settings = preload("res://game/common/settings.gd")
 const AnimView = preload("anim_view.gd")
 const GpuAnim = preload("res://addons/PWE-Manager/ECM/angelica_gpu_anim.gd") # Figuren-Animation auf der GPU (W5)
-const GFX_HEADER = "res://addons/PWE-Manager/GFX/gfx_data_node.gd"
-const GFX_DUMMIES = "res://addons/PWE-Manager/GFX/gfx_dummy_particles.gd"
 const GFX_SLOT = "res://addons/PWE-Manager/Runtime/fw_gfx_slot.gd" # static manager: Effekt-Manager der Welt
 const NodeCensus = preload("node_census.gd")
 const Renderer = preload("renderer.gd")
@@ -71,11 +67,7 @@ var _resmon = false # kurze Zeile (Einstellung resmon)
 var _detail = false # ausführlich (Einstellung resmon_detail)
 var _frames: Array = [] # [Zeitpunkt µs, Bildzeit ms] der letzten WINDOW_SEC
 var _last_us = 0
-var _header = null # gfx_data_node.gd (Zähler), null ohne PWE-Manager
 var _slot = null # fw_gfx_slot.gd (Effekt-Manager der Welt), null ohne PWE-Manager
-var _dummies = null # gfx_dummy_particles.gd
-var _counts = {} # Zählerstände beim letzten Aktualisieren
-var _count_frames = 0 # Bilder seit dem letzten Aktualisieren
 var _census = NodeCensus.new() # Knoten / Skripte (nur ausführlich)
 var _split = FrameSplit.new() # Hauptthread je Bild (nur ausführlich)
 var _census_at = [0, 0, 0] # [Zeit µs, eingehängt, ausgehängt] beim letzten Aktualisieren
@@ -156,10 +148,6 @@ func _ready() -> void:
 		if _read(p) != "":
 			_gpu_file = p
 			break
-	if ResourceLoader.exists(GFX_HEADER):
-		_header = load(GFX_HEADER)
-	if ResourceLoader.exists(GFX_DUMMIES):
-		_dummies = load(GFX_DUMMIES)
 	if ResourceLoader.exists(GFX_SLOT):
 		_slot = load(GFX_SLOT)
 	var s = Settings.new("client")
@@ -241,7 +229,6 @@ func _apply() -> void:
 		_t = UPDATE_SEC * 0.5
 		_frames.clear()
 		_last_us = 0
-		_take_counts()
 	if (_gpu_file == "" or _detail) and not _measuring:
 		# Zeichenzeit je Bild messen (GPU-Anteil ohne gpu_busy_percent, ausführlich auch CPU)
 		RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
@@ -258,7 +245,6 @@ func _process(delta: float) -> void:
 	_last_us = now
 	while not _frames.is_empty() and now - int(_frames[0][0]) > int(WINDOW_SEC * 1000000.0):
 		_frames.pop_front()
-	_count_frames += 1
 	if _detail:
 		_census.step()
 	_t += delta
@@ -273,7 +259,6 @@ func _process(delta: float) -> void:
 	if _detail:
 		_dlabel.text = _detail_text(now)
 		_glabel.text = _graph.summary(now)
-	_take_counts()
 
 # Drei Zeilen der ausführlichen Anzeige
 func _detail_text(now: int) -> String:
@@ -294,23 +279,17 @@ func _detail_text(now: int) -> String:
 		_int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME)), SEP,
 		_int(Performance.get_monitor(Performance.RENDER_TOTAL_OBJECTS_IN_FRAME)), SEP,
 		_num(Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME) / 1000000.0, 2)]
-	var frames = maxf(1.0, _count_frames)
-	var c = _counters()
 	var l3 = "Texturen %s%sPuffer %s%sGodot statisch %s" % [
 		_bytes(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TEXTURE_MEM_USED)), SEP,
 		_bytes(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_BUFFER_MEM_USED)), SEP,
 		_bytes(int(Performance.get_monitor(Performance.MEMORY_STATIC)))]
-	if c.has("alive"):
-		l3 += "%sEffekte %s (Takt %s je Bild)" % [SEP, _int(c["alive"]), _num((c["ticked"] - _counts.get("ticked", 0)) / frames, 0)]
-	if c.has("gpu"):
-		l3 += "%sKopien GPU %s / CPU %s" % [SEP, _num((c["gpu"] - _counts.get("gpu", 0)) / frames, 0), _num((c["cpu"] - _counts.get("cpu", 0)) / frames, 0)]
 	var av = AnimView.count(get_tree())
 	l3 += "%sAnimationen im Bild %s von %s" % [SEP, _int(av[1]), _int(av[0])]
 	var ga = GpuAnim.stats()
 	l3 += "%sGPU-Figuren %s (%s Typen, %s)" % [SEP, _int(ga["figures"]), _int(ga["banks"]), _bytes(ga["vram"])]
 	var fx = _slot.manager if _slot != null else null
 	if fx != null and is_instance_valid(fx) and fx.has_method("cull_stats"):
-		l3 += "%sNative Effekte %s (gerechnet %s, Lichter an %s)" % [SEP, _int(fx.live_count()), _int(fx.cull_stats()[1]),
+		l3 += "%sEffekte %s (gerechnet %s, Lichter an %s)" % [SEP, _int(fx.live_count()), _int(fx.cull_stats()[1]),
 			_int(fx.light_count()[0])]
 	return l1 + "\n" + l2 + "\n" + l3 + "\n" + _census_text(now)
 
@@ -332,20 +311,6 @@ func _census_text(now: int) -> String:
 	_census_at = [now, _census.added, _census.removed]
 	return out
 
-# Zählerstände der Effekte und Kopien (laufen hoch; je Bild = Zuwachs / Bilder seit dem letzten Mal)
-func _counters() -> Dictionary:
-	var c = {}
-	if _header != null:
-		c["alive"] = _header.alive
-		c["ticked"] = _header.ticked
-	if _dummies != null:
-		c["gpu"] = _dummies.gpu_ticks
-		c["cpu"] = _dummies.cpu_ticks
-	return c
-
-func _take_counts() -> void:
-	_counts = _counters()
-	_count_frames = 0
 
 # Arbeitsspeicher des Prozesses in Bytes
 func _rss() -> int:

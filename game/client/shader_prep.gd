@@ -12,16 +12,12 @@ extends Node3D
 # kann, in jeder dieser Lagen - in einem winzigen Fenster ohne Rahmen hinter dem Patcher - und füllt so den Cache, bevor
 # das Spiel startet. Was gezeichnet wird:
 #   Shader     jede Shader-Datei der Welt und der Figuren (Bestandsaufnahme aller 46 Karten 2026-12-20: Gebäude
-#              angelica_litmodel / _2s, Gelände, Wasser, 52 der 100 GFX-Shader in ECM_Import/shaders; keine eingebetteten
-#              Shader, keine Standard-Materialien), dazu die Laufzeit-Varianten der Figuren (GPU-Animation W5, Tarnung V9)
+#              angelica_litmodel / _2s, Gelände, Wasser, dazu die in ECM_Import/shaders, die noch eine Szene braucht; keine
+#              eingebetteten Shader, keine Standard-Materialien), dazu die Laufzeit-Varianten der Figuren (GPU-Animation W5,
+#              Tarnung V9)
 #              - je ein Viereck vor der Kamera (das Netz spielt für die Programme keine Rolle, nur einzeln / MultiMesh)
-#   nativ      die feste Shader-Menge des Effekt-Managers (attack_fx.gd warm_shaders)
-#   GFX        die Knoten-GFX, die nicht nativ laufen (Karten-GFX aller Maps nach den Abhängigkeiten ihrer Szenen, ohne
-#              sie zu laden; GFX der Fertigkeiten; Programm-GFX) bauen zur Laufzeit eigene Shader-Varianten. Sie werden
-#              erst gesichtet (_discover: unsichtbar aufgebaut, nichts gezeichnet), dann zeichnet die Vorbereitung je
-#              verschiedenem Material und Art (einzeln / MultiMesh) ein Viereck - statt ~1.250 Szenen in jeder Lage
-#              (erster Versuch: ~16 min auf dem Ryzen) nur die paar hundert verschiedenen. Nur Szenen mit Knoten, die so
-#              nicht nachzubauen sind (GPU-Partikel, Text), zeichnet sie selbst.
+#   Effekte    die feste Shader-Menge des Effekt-Managers (attack_fx.gd warm_shaders) - seit K1 (2026-12-23) alle GFX. Vorher
+#              sichtete die Vorbereitung hier auch die Knoten-Szenen, die nicht nativ liefen
 #   Himmel, Spiegelung (mirror_view.gd), ein gehäutetes Netz (Skelett-Shader), Oberflächen-Shader des HUD und des
 #              Linsenreflexes, Namen und Quest-Symbole über den Köpfen (Label3D / Sprite3D: Godot erzeugt ihr Material selbst),
 #              Kopfbild und Figurenvorschau (portrait.gd / char_preview.gd: eigene Umgebung ohne Nebel, eigenes Licht)
@@ -34,7 +30,7 @@ extends Node3D
 # Stand für den Patcher (alle ~0,25 s): JSON in der Datei aus --vorbereiten=<Pfad> (sonst STAND_FILE): stand ("laeuft",
 # "fertig", "angehalten"), teil, prozent (beide Phasen), phase (1 / 2), phase_prozent, fertig / gesamt, ms, pid. Am Ende STAMP_FILE: version (--vorbereiten_version),
 # renderer, adapter, api, programme, ms, fertig (Phase 1), komplett (beide) - passt er, startet der Patcher sie nicht noch einmal.
-# Prüfstand: --vorbereiten_karten=s1,s31 (nur diese Maps für Karten-GFX und Umgebung), --vorbereiten_ohne_gfx,
+# Prüfstand: --vorbereiten_karten=s1,s31 (nur diese Maps für die Umgebung),
 # --vorbereiten_bericht=<Datei> (Programme je Shader-Klasse vorher / nachher).
 # ====================================================
 
@@ -56,10 +52,8 @@ const ModelLight = preload("res://addons/PWE-Manager/ECM/angelica_model_light.gd
 const GpuAnim = preload("res://addons/PWE-Manager/ECM/angelica_gpu_anim.gd")
 const IMPORTER = "res://addons/PWE-Manager/ECM/ecm_importer.gd"
 const WORLD = "res://addons/PWE-Manager/MAP/angelica_world.gd"
-const SKILL_LIST = "res://addons/PWE-Manager/Data/skill_gfx.json"
 const MAPS_DIR = "res://ECM_Import/maps"
-const GFX_DIR = "res://ECM_Import/gfx/"
-const POOL_DIR = "res://ECM_Import/shaders" # gemeinsame GFX-Shader (gfx_parser.gd, Performance-Fahrplan P1)
+const POOL_DIR = "res://ECM_Import/shaders" # Shader aus Szenen (gfx_parser.gd, Performance-Fahrplan P1)
 const ECM_DIR = "res://addons/PWE-Manager/ECM/"
 const FIGURE_SHADERS = ["angelica_skin", "angelica_skin_2s", "angelica_skin_alpha", "angelica_skin_alpha_2s",
 	"angelica_skin_scissor", "angelica_skin_scissor_2s", "angelica_reflect", "angelica_reflect_2s", "angelica_reflect_alpha",
@@ -72,11 +66,8 @@ const STAMP_FILE = "grafik_vorbereitung.json"
 const HALT_FILE = "grafik_vorbereitung_halt"
 const STAGE = Vector3(0.0, 0.0, -5.0) # vor der Kamera
 const STATE_FRAMES = 2 # Bilder je Lage (das erste übersetzt, das zweite sichert Schatten-Atlas / Licht-Zuordnung)
-const DISCOVER_BATCH = 24 # GFX-Szenen je Sichtung
-const DISCOVER_FRAMES = 2 # so viele Bilder laufen sie (Skripte bauen Materialien in _ready / im ersten Takt)
 const BATCH_MS = 1500.0 # Ziel je Portion (alle Lagen): so oft gibt es neuen Stand
 const MAX_BATCH = 64
-const GFX_TIME_SCALE = 4.0 # Knoten-GFX laufen schneller, damit spät beginnende Elemente auch gezeichnet werden
 const WINDOW = Vector2i(160, 90)
 
 var dir = "user://"
@@ -84,8 +75,7 @@ var stand_path = ""
 var stamp_path = ""
 var halt_path = ""
 var version = ""
-var maps: Array = [] # Maps für Karten-GFX und Umgebung
-var with_gfx = true
+var maps: Array = [] # Maps für die Umgebung
 var report_path = ""
 var shadow_on_level = 2 # Stufe für "Sonne mit Schatten" (die der Einstellungen, sonst 2)
 var shadow_first = false # Einstellungen mit Schatten: diese Lage zuerst
@@ -95,9 +85,8 @@ var env_node: WorldEnvironment
 var omni: OmniLight3D
 var spot: SpotLight3D
 var attack_fx: AttackFx
-var items: Array = [] # ["mat", Material, "mesh" / "multi", wirft Schatten, Name] oder ["scene", Pfad, Name]
-var _keys = {} # Schlüssel (Shader-Text bzw. Merkmale, Art, Schatten) -> true
-var gfx_scenes = 0 # gesichtete Knoten-GFX
+var items: Array = [] # ["mat", Material, wirft Schatten, Name] oder ["kopf", Art, Name]
+var _keys = {} # Schlüssel (Shader-Text, Schatten) -> true
 var phase = 0
 var groups: Array = [] # Umgebungen: [Map, Signatur, Maps]
 var done_items = 0
@@ -124,7 +113,6 @@ func _ready() -> void:
 	if str(a.get("vorbereiten", "true")) != "true":
 		stand_path = str(a["vorbereiten"])
 	version = str(a.get("vorbereiten_version", ""))
-	with_gfx = not a.has("vorbereiten_ohne_gfx")
 	report_path = str(a.get("vorbereiten_bericht", ""))
 	var cs = Settings.new("client")
 	var lv = int(cs.value("shadow"))
@@ -168,15 +156,13 @@ func _run(data_root: String) -> void:
 	part = "Liste"
 	_write_stand("laeuft", part, true)
 	_collect_shaders()
-	if with_gfx:
-		await _discover(_gfx_list())
 	_collect_groups(data_root)
 	if groups.is_empty():
 		groups.append(["", "", []])
 	var order = [shadow_first, not shadow_first]
 	total_units = items.size() * 2 * groups.size() * order.size()
-	print("Vorbereitung: %d Teile (%s), %d Knoten-GFX gesichtet (%d nativ ausgelassen) in %d ms, %d Umgebung(en) %s, Lagen 2 x 2, %s" % [
-		items.size(), str(counts), gfx_scenes, int(counts.get("gfx_nativ", 0)), Time.get_ticks_msec() - _t0, groups.size(),
+	print("Vorbereitung: %d Teile (%s) in %d ms, %d Umgebung(en) %s, Lagen 2 x 2, %s" % [
+		items.size(), str(counts), Time.get_ticks_msec() - _t0, groups.size(),
 		str(groups.map(func(g): return "%s (%d Maps)" % [g[0], g[2].size()])), "OpenGL" if gl else RenderingServer.get_current_rendering_method()])
 	var stamp = {}
 	for ph in order.size():
@@ -191,7 +177,6 @@ func _run(data_root: String) -> void:
 		stamp = _stamp(gl, ph == order.size() - 1)
 		print("Vorbereitung Phase %d (%s) fertig nach %d ms, Programme %d" % [ph + 1, "mit Schatten" if order[ph] else "ohne Schatten",
 			Time.get_ticks_msec() - _t0, int(stamp["programme"])])
-	Engine.time_scale = 1.0
 	var after = ShaderCache.programs() if gl else {}
 	var neu = ShaderCache.added(_before, after)
 	print("Vorbereitung %s in %d ms: %d Teile, %d native Varianten; Programme vorher %d, nachher %d (%d neu) %s" % [
@@ -200,7 +185,7 @@ func _run(data_root: String) -> void:
 	if report_path != "":
 		var r = FileAccess.open(report_path, FileAccess.WRITE)
 		if r != null:
-			r.store_string(JSON.stringify({"stempel": stamp, "teile": counts, "gfx_gesichtet": gfx_scenes, "umgebungen": groups.size(),
+			r.store_string(JSON.stringify({"stempel": stamp, "teile": counts, "umgebungen": groups.size(),
 				"vorher": ShaderCache.summary(_before), "nachher": ShaderCache.summary(after), "neu": ShaderCache.summary(neu),
 				"ms": Time.get_ticks_msec() - _t0, "angehalten": _halted()}, "  "))
 			r.close()
@@ -347,197 +332,27 @@ func _collect_shaders() -> void:
 			continue
 		var n = path.get_file().get_basename()
 		var gfx = path.begins_with(POOL_DIR) or n == "ctrl_type"
-		_add_shader(sh, "mesh", not gfx, n) # Welt und Figuren werfen Schatten, GFX nicht
+		_add_shader(sh, not gfx, n) # Welt und Figuren werfen Schatten, GFX nicht
 		if n in FIGURE_SHADERS:
 			var g = GpuAnim.variant(sh) # NPCs und Karten-Modelle (W5; Gebäude haben ein eigenes vertex())
 			if g != null and g != sh:
-				_add_shader(g, "mesh", true, n + " GPU")
+				_add_shader(g, true, n + " GPU")
 			# Tarnung der Spieler (V9): Tiefe und Farbe
-			_add_shader(SneakFade._variant(sh, true), "mesh", true, n + " Tarnung Tiefe")
-			_add_shader(SneakFade._variant(sh, false), "mesh", true, n + " Tarnung")
+			_add_shader(SneakFade._variant(sh, true), true, n + " Tarnung Tiefe")
+			_add_shader(SneakFade._variant(sh, false), true, n + " Tarnung")
 	for k in ["name", "schwebend", "symbol"]: # Kopf-Texte und Quest-Symbole (world_npc.gd, remote_player.gd, world_screen.gd)
 		items.append(["kopf", k, "Kopf " + k])
 		counts["kopf"] = int(counts.get("kopf", 0)) + 1
 
-func _add_shader(sh: Shader, kind: String, cast: bool, n: String) -> void:
-	if sh == null:
+# Shader als Teil (gleicher Text und Schatten nur einmal); Werte spielen keine Rolle
+func _add_shader(sh: Shader, cast: bool, n: String) -> void:
+	if sh == null or _keys.has([sh.code, cast]):
 		return
+	_keys[[sh.code, cast]] = true
 	var m = ShaderMaterial.new()
 	m.shader = sh
-	_add_mat(m, kind, cast, n)
-
-# Material als Teil (gleicher Shader-Text bzw. gleiche Merkmale, Art und Schatten nur einmal) -> true wenn neu
-func _add_mat(m: Material, kind: String, cast: bool, n: String) -> bool:
-	var key = _mat_key(m)
-	if key == null:
-		return false
-	key = [key, kind, cast]
-	if _keys.has(key):
-		return false
-	_keys[key] = true
-	var mm = m
-	if m is ShaderMaterial:
-		mm = ShaderMaterial.new() # Werte spielen keine Rolle, nur der Shader-Text
-		mm.shader = (m as ShaderMaterial).shader
-	elif m is BaseMaterial3D:
-		mm = m.duplicate()
-		(mm as BaseMaterial3D).next_pass = null
-	items.append(["mat", mm, kind, cast, n])
-	var c = "shader" if m is ShaderMaterial else "standard"
-	counts[c] = int(counts.get(c, 0)) + 1
-	return true
-
-# Was das Programm bestimmt: Shader-Text bzw. die Merkmale eines BaseMaterial3D (Godot erzeugt je Kombination einen Shader)
-static func _mat_key(m: Material) -> Variant:
-	if m is ShaderMaterial:
-		var sh = (m as ShaderMaterial).shader
-		return sh.code if sh != null else null
-	if m is BaseMaterial3D:
-		var b = m as BaseMaterial3D
-		var k = [b.get_class(), b.transparency, b.shading_mode, b.diffuse_mode, b.specular_mode, b.blend_mode, b.cull_mode,
-			b.depth_draw_mode, b.billboard_mode, b.billboard_keep_scale, b.texture_filter, b.alpha_scissor_threshold > 0.0,
-			b.alpha_antialiasing_mode, b.vertex_color_use_as_albedo, b.vertex_color_is_srgb, b.uv1_triplanar, b.uv2_triplanar,
-			b.proximity_fade_enabled, b.distance_fade_mode, b.grow, b.use_point_size, b.fixed_size, b.no_depth_test]
-		for i in BaseMaterial3D.FLAG_MAX:
-			k.append(b.get_flag(i))
-		for i in BaseMaterial3D.FEATURE_MAX:
-			k.append(b.get_feature(i))
-		return str(k)
-	return null
-
-# Knoten-GFX, die nicht nativ laufen -> [[Szenen-Pfad, GfxPath]]: Karten-GFX (Abhängigkeiten der Map- und Kachel-Szenen,
-# ohne sie zu laden), Fertigkeiten (skill_gfx.json) und Programm-GFX (world_screen.gd)
-func _gfx_list() -> Array:
-	var seen = {}
-	var scenes = []
-	for m in maps:
-		var root = MAPS_DIR.path_join(m)
-		var files = [root.path_join(m + ".scn"), root.path_join(m + "_buildings.scn")]
-		for f in DirAccess.get_files_at(root.path_join("tiles")):
-			if f.trim_suffix(".remap").ends_with(".scn"):
-				files.append(root.path_join("tiles").path_join(f.trim_suffix(".remap")))
-		for f in files:
-			if not ResourceLoader.exists(f):
-				continue
-			for d in ResourceLoader.get_dependencies(f):
-				var p: String = d.get_slice("::", 2) if d.contains("::") else d
-				if p.begins_with(GFX_DIR) and p.ends_with(".scn") and not seen.has(p):
-					seen[p] = true
-					scenes.append([p, p.substr(GFX_DIR.length()).get_basename() + ".gfx"])
-	var list = []
-	var d = JSON.parse_string(FileAccess.get_file_as_string(SKILL_LIST)) if FileAccess.file_exists(SKILL_LIST) else null
-	if d is Dictionary:
-		list.append_array(d.get("gfx", []))
-	list.append_array([WorldScreen.LEVELUP_GFX, WorldScreen.SHAPE_GFX, WorldScreen.TASK_MINE_GFX, WorldScreen.MOVE_TARGET_GFX])
-	list.append_array(WorldScreen.RING_GFX)
-	list.append_array(WorldScreen.SOUL_GFX)
-	var imp = attack_fx.importer
-	for g in list:
-		if imp == null:
-			break
-		var src = imp.find_game_file("gfx/" + str(g))
-		var conv = imp.out_path(src, imp.SCENE_EXT) if src != "" else ""
-		if conv != "" and not seen.has(conv) and ResourceLoader.exists(conv):
-			seen[conv] = true
-			scenes.append([conv, str(g)])
-	var out = []
-	for s in scenes:
-		if attack_fx.fx != null and attack_fx.fx.has(s[1]):
-			counts["gfx_nativ"] = int(counts.get("gfx_nativ", 0)) + 1
-		else:
-			out.append(s)
-	return out
-
-# Knoten-GFX sichten: portionsweise unsichtbar aufbauen und DISCOVER_FRAMES Bilder laufen lassen (ihre Skripte laufen, nichts
-# wird gezeichnet, nichts übersetzt), dann jedes Material mit Art (einzeln / MultiMesh) und Schatten als Teil merken. Szenen mit
-# Knoten, die ein Viereck nicht nachbildet (GPU-Partikel, Text, ...), zeichnet die Vorbereitung später selbst.
-func _discover(scenes: Array) -> void:
-	var t0 = Time.get_ticks_msec()
-	var holder = Node3D.new()
-	holder.name = "Sichtung"
-	holder.visible = false # GFX haben 1000 m Rand gegen das Wegschneiden (create_id_100 ...): sonst würde alles gezeichnet
-	add_child(holder)
-	Engine.time_scale = GFX_TIME_SCALE
-	var i = 0
-	while i < scenes.size() and not _halted():
-		var batch = []
-		while batch.size() < DISCOVER_BATCH and i < scenes.size():
-			var node = _gfx_instance(scenes[i][0])
-			if node != null:
-				holder.add_child(node)
-				batch.append([node, scenes[i]])
-			i += 1
-		for f in DISCOVER_FRAMES:
-			await get_tree().process_frame
-		for b in batch:
-			if is_instance_valid(b[0]):
-				if not _harvest(b[0], str(b[1][1])):
-					items.append(["scene", b[1][0], b[1][1]])
-					counts["szene"] = int(counts.get("szene", 0)) + 1
-				b[0].queue_free()
-		gfx_scenes += batch.size()
-		part = "GFX gesichtet %d von %d" % [i, scenes.size()]
-		_write_stand("laeuft", part)
-	Engine.time_scale = 1.0
-	holder.queue_free()
-	counts["sichtung_ms"] = Time.get_ticks_msec() - t0
-
-# Materialien einer laufenden GFX als Teile -> false, wenn sie Knoten hat, die kein Viereck nachbildet
-func _harvest(root: Node, n: String) -> bool:
-	var ok = true
-	for g in root.find_children("*", "GeometryInstance3D", true, false) + ([root] if root is GeometryInstance3D else []):
-		var gi = g as GeometryInstance3D
-		var cast = gi.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF and (gi.layers & ModelLight.SHADOW_LAYER) != 0
-		var mats = []
-		var kind = "mesh"
-		if gi is MeshInstance3D or gi is SpriteBase3D:
-			if gi.material_override != null:
-				mats.append(gi.material_override)
-			if gi is MeshInstance3D and (gi as MeshInstance3D).mesh != null:
-				var mi = gi as MeshInstance3D
-				for s in mi.mesh.get_surface_count():
-					var m = mi.get_surface_override_material(s)
-					mats.append(m if m != null else mi.mesh.surface_get_material(s))
-			if gi is SpriteBase3D and gi.material_override == null:
-				ok = false # eigenes Sprite-Material von Godot
-		elif gi is MultiMeshInstance3D:
-			kind = "multi"
-			if gi.material_override != null:
-				mats.append(gi.material_override)
-			var mm = (gi as MultiMeshInstance3D).multimesh
-			if mm != null and mm.mesh != null:
-				for s in mm.mesh.get_surface_count():
-					mats.append(mm.mesh.surface_get_material(s))
-		elif gi is CPUParticles3D:
-			kind = "multi"
-			if gi.material_override != null:
-				mats.append(gi.material_override)
-			var pm = (gi as CPUParticles3D).mesh
-			if pm != null:
-				for s in pm.get_surface_count():
-					mats.append(pm.surface_get_material(s))
-		else:
-			ok = false # GPU-Partikel, Text, ...
-			continue
-		for m in mats:
-			while m != null:
-				_add_mat(m, kind, cast, n)
-				m = m.next_pass if "next_pass" in m else null
-	return ok
-
-func _gfx_instance(path: String) -> Node3D:
-	var sc = load(path) as PackedScene
-	var inst = sc.instantiate() if sc != null else null
-	if not inst is Node3D:
-		if inst != null:
-			inst.free()
-		return null
-	for c in inst.find_children("*", "", true, false):
-		var s = c.get_script() as Script
-		if s != null and s.resource_path.get_file() == "gfx_sound_170.gd":
-			c.get_parent().remove_child(c)
-			c.free()
-	return inst
+	items.append(["mat", m, cast, n])
+	counts["shader"] = int(counts.get("shader", 0)) + 1
 
 # Umgebungen der Maps nach ihrer Art (Nebel, Himmel, Nachbearbeitung): je Art eine Map, deren Sonne und Umgebung gelten
 func _collect_groups(data_root: String) -> void:
@@ -651,7 +466,6 @@ func _draw_all(states: Array) -> bool:
 		group.position = STAGE
 		add_child(group)
 		var n = 0
-		var scene = false
 		var first = ""
 		while n < batch and not queue.is_empty():
 			var it = queue.pop_front()
@@ -662,10 +476,8 @@ func _draw_all(states: Array) -> bool:
 			if first == "":
 				first = str(it[it.size() - 1])
 			group.add_child(node)
-			scene = scene or it[0] == "scene"
 			n += 1
 		part = "%s%s" % [first, " +%d" % (n - 1) if n > 1 else ""]
-		Engine.time_scale = GFX_TIME_SCALE if scene else 1.0
 		if not _side_done:
 			_side_views()
 		var t0 = Time.get_ticks_usec()
@@ -697,29 +509,15 @@ func _make(it: Array) -> Node3D:
 		"mat":
 			var q = QuadMesh.new()
 			q.size = Vector2(1.0, 1.0)
-			var gi: GeometryInstance3D
-			if it[2] == "multi":
-				var mm = MultiMesh.new()
-				mm.transform_format = MultiMesh.TRANSFORM_3D
-				mm.mesh = q
-				mm.instance_count = 1
-				mm.set_instance_transform(0, Transform3D.IDENTITY)
-				var mmi = MultiMeshInstance3D.new()
-				mmi.multimesh = mm
-				gi = mmi
-			else:
-				var mi = MeshInstance3D.new()
-				mi.mesh = q
-				gi = mi
+			var gi = MeshInstance3D.new()
+			gi.mesh = q
 			gi.material_override = it[1]
-			if it[3]:
+			if it[2]:
 				gi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 				gi.layers = 1 | ModelLight.SHADOW_LAYER # Schatten-Durchgang wie Figuren / Gebäude
 			else:
 				gi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			return gi
-		"scene":
-			return _gfx_instance(it[1])
 		"kopf":
 			return _head(str(it[1]))
 	return null

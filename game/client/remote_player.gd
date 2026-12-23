@@ -67,9 +67,6 @@ func setup(p_id: int, p_name: String, p_model: Node3D, p_height: float, pos: Vec
 		add_child(model)
 		anim = model.get_node_or_null("AnimationPlayer")
 		_view = AnimView.attach(self, model, anim, _view)
-		for h in model.find_children("*", "Node3D", true, false): # Modell-Effekte im Freilauf (gfx_data_node.gd)
-			if "free_run" in h:
-				h.free_run = true
 	label = Label3D.new()
 	label.text = p_name
 	MirrorView.setup_label(label) # lesbar trotz gespiegeltem Bild (mirror_view.gd)
@@ -122,10 +119,6 @@ func replace_model(p_model: Node3D) -> void:
 	model.rotation.y = dir
 	anim = model.get_node_or_null("AnimationPlayer")
 	_view = AnimView.attach(self, model, anim, _view)
-	# Effekte des Modells (CoGfx, Ausrüstung) laufen endlos: Freilauf ohne Takt je Bild (gfx_data_node.gd)
-	for h in model.find_children("*", "Node3D", true, false):
-		if "free_run" in h:
-			h.free_run = true
 	load(PLAYER_MODEL).place_weapons(model, weapons_drawn())
 	if sneak.cur > 0.0:
 		SneakFade.apply(model, sneak.cur)

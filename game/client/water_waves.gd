@@ -23,7 +23,7 @@ const FADE_MS = 500
 
 var attack_fx # attack_fx.gd: spawn (mit Lage-Geschichte: die Spur bleibt hinter der Figur), place, fade
 var water # water.gd der Map
-var _waves = {} # Instanz-ID der Figur -> {"still": Welle, "move": Welle}; Welle = {n: Knoten oder Griff, gfx, yaw}
+var _waves = {} # Instanz-ID der Figur -> {"still": Welle, "move": Welle}; Welle = {n: Griff, gfx, yaw}
 
 func update(figs: Array, camera: Camera3D) -> void:
 	var seen = {}
@@ -59,7 +59,7 @@ func update(figs: Array, camera: Camera3D) -> void:
 			_fade(_waves[key], "move")
 			_waves.erase(key)
 
-# Wellen einer Figur (Test): Art -> Knoten oder Griff
+# Wellen einer Figur (Test): Art -> Griff
 func waves_of(fig: Node) -> Dictionary:
 	var out = {}
 	var w: Dictionary = _waves.get(fig.get_instance_id(), {})
@@ -72,7 +72,7 @@ func waves_of(fig: Node) -> Dictionary:
 # Neue Welle mit der Blickrichtung yaw an at -> Welle oder {} (GFX fehlt)
 func _start(kind: String, yaw: float, at: Vector3) -> Dictionary:
 	var path = MOVE_GFX if kind == "move" else STILL_GFX
-	var n = attack_fx.spawn(path, Transform3D(Basis(Vector3.UP, yaw), at), self, true) if attack_fx != null else null
+	var n = attack_fx.spawn(path, Transform3D(Basis(Vector3.UP, yaw), at)) if attack_fx != null else null
 	if n == null:
 		return {}
 	if n is Node:

@@ -8,8 +8,8 @@ extends RefCounted
 #   want(Szene, NPC)   Szene in den Lade-Threads der Kacheln laden (angelica_tile_loader.gd, die nächste Figur zuerst);
 #                      unter OpenGL und ohne Fenster auf dem Hauptthread, je Bild höchstens eine
 #   want_icon(NPC)     Quest-Symbol, sobald die Quests des NPCs gelesen sind (quest_data.gd ready_for, im Hintergrund)
-#   tick()             je Bild: Schritte, bis STEP_BUDGET_US verbraucht ist (mindestens einer) - Typ vorbereiten (Shader
-#                      teilen, native GFX einzeln, dann gegen Platzhalter tauschen), je Figur das Modell instanzieren,
+#   tick()             je Bild: Schritte, bis STEP_BUDGET_US verbraucht ist (mindestens einer) - die GFX eines Typs einzeln
+#                      vorbereiten (ihre Texturen haben die Lade-Threads schon geholt), je Figur das Modell instanzieren,
 #                      einhängen, an die GPU-Animation geben; dann Symbole
 # Hinter dem Ladebildschirm baut world_screen.gd weiter alles sofort. Die Animation backt der Arbeits-Thread
 # (angelica_gpu_anim.gd); bis zum Stehen bleibt das neue Modell unsichtbar - ein paar Bilder.
@@ -26,7 +26,7 @@ var world # world_screen.gd
 var debug_events = null # Messung (Tests): Dictionary Bild -> Schritte mit ms (null = aus)
 var _jobs = {} # Szene -> Auftrag der Lade-Threads
 var _wait = {} # Szene -> [NPC-IDs]: wartet auf den Typ
-var _types = {} # Szene -> fertige PackedScene (native GFX)
+var _types = {} # Szene -> fertige PackedScene (ihre GFX sind vorbereitet)
 var _steps: Array = [] # [Art, Szene, NPC-ID oder Zugabe]
 var _icons = {} # NPC-ID -> true: Quest-Symbol fehlt noch
 
@@ -69,7 +69,7 @@ func tick() -> void:
 		var job = _jobs[path]
 		if job.is_done():
 			_jobs.erase(path)
-			_steps.append(["geladen", path, job.scene])
+			_steps.append(["geladen", path, job])
 	var t0 = Time.get_ticks_usec()
 	while not _steps.is_empty():
 		_step(_steps.pop_front())
@@ -102,39 +102,23 @@ func _do(s: Array) -> void:
 	var path: String = s[1]
 	match s[0]:
 		"geladen":
-			world.scene_loaded(path, s[2])
-			_steps.push_front(["typ", path, 0])
+			world.scene_loaded(path, s[2].scene)
+			_steps.push_front(["typ", path, s[2]]) # der Auftrag hält die Texturen, bis die GFX vorbereitet sind
 		"laden":
 			world._scene(path)
 			_steps.push_front(["typ", path, 0])
-		"typ": # GFX der CoGfx einzeln vorbereiten, dann tauschen
-			if world.is_prepared(path):
-				_steps.push_front(["tausch", path, 0])
-				return
-			_steps.push_front(["vorlage", path, 0])
+		"typ": # GFX der CoGfx einzeln vorbereiten
+			_steps.push_front(["bereit", path, s[2]])
 			for p in FwGfx.gfx_paths_of(world._scenes.get(path)):
 				_steps.push_front(["gfx", p, 0])
 		"gfx":
 			world.prepare_gfx(path)
-		"vorlage": # Szene mit nativen GFX umbauen (attack_fx.gd nativize_scene) in drei Schritten: je 1 - 2 ms
-			var scene = world._scenes.get(path)
-			if scene == null or world._stale.has(path) or not world.has_native_gfx(scene):
-				_steps.push_front(["tausch", path, 0])
-			else:
-				_steps.push_front(["umbau", path, scene.instantiate()])
-		"umbau":
-			_steps.push_front(["packen", path, s[2], world.swap_native_gfx(s[2])])
-		"packen":
-			world.pack_native(path, s[2], int(s[3]))
-			_steps.push_front(["tausch", path, 0])
-		"tausch":
+		"bereit":
+			if s[2] is Loader.Job:
+				s[2].cancel()
 			var ids: Array = _wait.get(path, [])
 			_wait.erase(path)
-			var scene = world.prepared_scene(path)
-			if scene == null and world._stale.has(path): # GFX von einem älteren GFX-Code: neu bauen (world_screen.gd)
-				for id in ids:
-					world._queue_build(path, id)
-				return
+			var scene = world._scenes.get(path)
 			if scene == null: # nicht umgewandelt: aus der .ecm bauen oder Platzhalter
 				for id in ids:
 					world.model_from_ecm(id)
@@ -171,8 +155,8 @@ func close() -> void:
 	for s in _steps:
 		if s[0] == "bau":
 			s[3].free()
-		elif s[0] in ["umbau", "packen"]:
-			s[2].free()
+		elif s[2] is Loader.Job:
+			s[2].cancel()
 	_jobs.clear()
 	_steps.clear()
 	_icons.clear()

@@ -22,9 +22,9 @@ extends Node3D
 # Modell nicht importiert (Map vor Schritt 7 importiert), baut der Client es aus den Spieldaten
 # (ecm_importer.gd build_ecm samt angehängten Effekten; je Bild höchstens BUILD_BUDGET_US, jedes
 # Modell einmal). Der Ladebildschirm bleibt, bis die NPCs im Umkreis (world_ready: npcs) da sind.
-# Alte Importe (B10): Modelle und Karten-Effekte tragen den Stand des GFX-Codes, mit dem ihre GFX gebaut sind
-# (gfx_refresh.gd); weicht er ab, baut der Client ihre GFX einmal mit dem aktuellen Code neu (Modelle in derselben
-# Warteschlange, Karten-Effekte danach je Datei, die Instanzen werden getauscht) - ohne die Map neu zu importieren.
+# Effekte: Modelle, Waffen und Karten tragen Platzhalter, alles spielt der Effekt-Manager von attack_fx.gd (native Laufzeit). Fehlt
+# sie, sagt es eine Meldung beim Betreten der Welt. Szenen alter Importe mit eingebackenen Knoten-GFX (vor K1, nur im Projekt)
+# stellt der Client beim Laden um: Modelle gfx_refresh.gd refresh_model, Kacheln attack_fx.gd nativize_tree.
 # Oberfläche (Schritt 8): hud.gd mit den Dialogen von <Skin>gameui; Werte der eigenen Figur aus
 # char_enter, Ziel über "target" (Klick auf eine Figur: local_player.gd picked, Tab: nächstes Monster
 # nach der Regel aus SelectTargetRule.lua, F1: eigene Figur; Ring unter dem Ziel), Chat "Sagen" (in den
@@ -106,20 +106,7 @@ const Renderer = preload("renderer.gd")
 const FwGfx = preload("res://addons/PWE-Manager/Runtime/fw_gfx.gd")
 const NpcModels = preload("npc_models.gd") # Modelle neuer NPCs im Spiel nachreichen (Performance-Fahrplan 4 H5)
 const HitchLog = preload("hitch_log.gd") # Hänger-Protokoll (Performance-Fahrplan 4 S13)
-const GFX_REFRESH = "res://addons/PWE-Manager/ECM/gfx_refresh.gd" # Stand des GFX-Codes, Neubau veralteter GFX (B10)
-const NATIVIZED_META = &"fx_nativ" # Kachel: native Karten-GFX schon gegen Platzhalter getauscht (C1d)
-const LATE_WARM_SCALE = 0.001 # nachgewärmte GFX (_warm_late): so klein, dass sie nicht zu sehen sind, aber gezeichnet werden
-const LATE_WARM_FRAMES = 2
-# Vorwärmen unter OpenGL (_prewarm_shaders, Performance-Fahrplan 4 S1): in Portionen über viele Bilder statt alles in einem
-const WARM_FRAME_MS = 150.0 # Ziel je Bild: so lange blockiert der Hauptthread am Stück (Ladebildschirm und Netz laufen
-                            # dazwischen weiter; Portion nach den mittleren ms je Szene, höchstens doppelt so groß wie zuvor -
-                            # die Szenen teilen sich Shader, die Kosten schwanken stark)
-const WARM_MAX_BATCH = 24
-const WARM_BUDGET_MS = 2000 # höchstens so lange vor dem Zeigen der Welt (Ziel S1: OpenGL lädt nicht länger als Vulkan +
-                            # 1 - 2 s); eine Portion beginnt nur, wenn sie nach dem Mittel noch passt (mindestens eine Szene)
-const WARM_LATE_MS = 120.0 # nach dem Zeigen nur nachwärmen, wenn eine Szene im Mittel so wenig kostet - auf langsamen
-                           # Rechnern (Test-Laptop ~5 s je Szene) stockte das Spiel sonst länger als beim ersten Zeigen
-const WARM_NEAR_M = 80.0 # Karten-GFX bis zu diesem Abstand zur Figur zuerst, die übrigen nach den neuen Angriffs-GFX
+const GFX_REFRESH = "res://addons/PWE-Manager/ECM/gfx_refresh.gd" # alte Importe mit Knoten-GFX umstellen (K1)
 const GFX_PARSER = "res://addons/PWE-Manager/GFX/gfx_parser.gd" # gemeinsamer Shader-Vorrat (Performance-Fahrplan P1)
 # statische GFX-Vorräte, die beim Weltwechsel frei werden (P5-A)
 const Fog = preload("fog.gd")
@@ -161,10 +148,7 @@ const GL_SHADOW_OFF_ATLAS = 1024
 # Kalaires im dichtesten Blick 12,0 -> 5,7 ms je Bild (Performance-Fahrplan P6 E)
 const OCCLUSION_FROM = 5
 const CAMERA_FAR = 1000.0 # Kamera-Weite aller Spiel-Sichtstufen (SetProjectionParam)
-const DUMMY_PARTICLES = "res://addons/PWE-Manager/GFX/gfx_dummy_particles.gd"
-const GFX_CACHES = {"res://addons/PWE-Manager/GFX/gfx_dummy_particles.gd": "release_pool",
-	"res://addons/PWE-Manager/GFX/gfx_model_160.gd": "release_kept_materials",
-	"res://addons/PWE-Manager/GFX/gfx_data_node.gd": "release_material_owners"}
+const GFX_MODELS = "res://addons/PWE-Manager/GFX/gfx_model_160.gd" # Materialien der Modell-GFX (release_kept_materials)
 const LoadingScreen = preload("loading_screen.gd")
 const GameCursor = preload("cursor.gd") # Zeigerarten (RES_CUR_*)
 const Water = preload("water.gd") # Wasserspiegel der Map (Schwimmen, Nebel unter Wasser)
@@ -253,13 +237,16 @@ const SOUL_GFX = ["程序联入/绿魂.gfx", "程序联入/黄魂.gfx", "程序�
 const TEXTS = {
 	"Deu": {"map_missing": "Die Map %s ist nicht importiert.\nIm Editor über die Leiste ECM-GFX-MAP importieren (%s).",
 		"model": "Die Figur konnte nicht gebaut werden: %s",
-		"map_not_here": "Das Gebiet %s ist in diesem Client noch nicht umgewandelt (Leiste ECM-GFX-MAP bzw. EXPORT)."},
+		"map_not_here": "Das Gebiet %s ist in diesem Client noch nicht umgewandelt (Leiste ECM-GFX-MAP bzw. EXPORT).",
+		"gfx_missing": "Die Effekt-Laufzeit (fw_gfx) fehlt oder lässt sich auf diesem System nicht laden.\nDas Spiel läuft ohne Effekte. Abhilfe: Client neu exportieren bzw. die Datei neben dem Spiel wiederherstellen."},
 	"Eng": {"map_missing": "Map %s has not been imported.\nImport it in the editor with the ECM-GFX-MAP dock (%s).",
 		"model": "The character could not be built: %s",
-		"map_not_here": "Region %s has not been converted for this client yet (ECM-GFX-MAP or EXPORT dock)."},
+		"map_not_here": "Region %s has not been converted for this client yet (ECM-GFX-MAP or EXPORT dock).",
+		"gfx_missing": "The effect runtime (fw_gfx) is missing or cannot be loaded on this system.\nThe game runs without effects. Export the client again or restore the file next to the game."},
 	"Franz": {"map_missing": "La carte %s n'est pas importée.\nL'importer dans l'éditeur avec le panneau ECM-GFX-MAP (%s).",
 		"model": "Le personnage n'a pas pu être construit : %s",
-		"map_not_here": "La région %s n'est pas encore convertie pour ce client (panneau ECM-GFX-MAP ou EXPORT)."},
+		"map_not_here": "La région %s n'est pas encore convertie pour ce client (panneau ECM-GFX-MAP ou EXPORT).",
+		"gfx_missing": "Le moteur d'effets (fw_gfx) est absent ou ne peut pas être chargé sur ce système.\nLe jeu fonctionne sans effets. Réexportez le client ou restaurez le fichier à côté du jeu."},
 }
 
 signal left_world # zurück zur Figurenauswahl (auch nach Fehler)
@@ -305,6 +292,7 @@ var _shadow_check = 0.0 # s bis zur nächsten Prüfung der Figuren-Schatten
 var npc_data: NpcData
 var quest_data: QuestData
 var item_data: ItemData
+static var _told_missing = false # Hinweis "Effekt-Laufzeit fehlt" schon gezeigt
 var attack_fx: AttackFx # Angriffs-Effekte: Flug- und Treffer-GFX, Wirkung beim Einschlag
 var water = Water.new() # Wasserspiegel der Map (water.gd): Schwimmen, Nebel unter Wasser, Wellen
 var waves: WaterWaves # Wellen an der Wasseroberfläche (water_waves.gd)
@@ -319,14 +307,13 @@ var _service_data = {} # NPC-Objekt -> Antwort von npc_services (Teleport-Dienst
 var _transfer_shown = {} # Daten des offenen Teleportfensters (Ziele mit Map)
 var missing_models = {} # Szene -> true (nicht importiert)
 var built_models = 0 # zur Laufzeit gebaute Modelle
-var refreshed_models = 0 # importierte Modelle, deren CoGfx mit dem aktuellen GFX-Code neu gebaut wurden (alter Import, B10)
-var refreshed_gfx = 0 # ebenso Karten-Effekte (je GFX-Datei)
+var refreshed_models = 0 # Modelle alter Importe, deren Knoten-GFX beim Laden Platzhaltern wichen (_refreshed)
 var light_added = "" # "" = Licht aus dem Import, sonst "Spieldaten" bzw. "Standard"
 var factory # angelica_player.gd, baut alle Figuren (liest .smd / .ski einmal)
 var ready_in_world = false
 var warnings: Array = []
 var _loading # Dialog des Ladebildschirms (loading_screen.gd)
-var move_mark = null # Pfeil am Klickziel (MOVE_TARGET_GFX): Knoten oder Griff des Effekt-Managers
+var move_mark = null # Pfeil am Klickziel (MOVE_TARGET_GFX): Griff des Effekt-Managers
 var _load_screen # loading_screen.gd
 var _send_t = 0.0
 var _last_sent = []
@@ -335,30 +322,21 @@ var _leaving = false
 var _player_script = load(PLAYER)
 var _scenes = {} # Szene -> PackedScene oder null
 var _built = {} # .ecm -> zur Laufzeit gebaute PackedScene oder null (fehlgeschlagen)
-var _build_queue: Array = [] # .ecm, die noch gebaut werden, bzw. veraltete Modell-Szenen (_stale)
-var _stale = {} # importierte Modell-Szene mit GFX von einem älteren GFX-Code -> true, bis neu gebaut
-var _gfx_queue: Array = [] # Szenen veralteter Karten-Effekte (ECM_Import/gfx/...), die noch neu gebaut werden
-var _map_gfx = {} # Szene eines veralteten Karten-Effekts -> seine Instanzen in der Map
+var _build_queue: Array = [] # .ecm, die noch gebaut werden
 var _gfx_refresh = load(GFX_REFRESH) if ResourceLoader.exists(GFX_REFRESH) else null
 var _gfx_parser = load(GFX_PARSER) if ResourceLoader.exists(GFX_PARSER) else null
-var shaders_shared = 0 # beim Laden auf den gemeinsamen Vorrat umgestellte Shader (Test)
 var blocked_contacts = 0 # Routen-Sperren ohne Fortschritt wegen Kontakt mit der Gebäude-Kollision (Test, B2)
 var escapes = 0 # Ausweichschritte der Autoroute an Gebäudewänden (route_escape.gd, Test)
 var load_times = {} # Betreten der Welt: Schritt -> ms seit dem vorigen (Performance-Fahrplan, Messung; Ausgabe "Welt: Laden")
 var _load_mark = 0
 var _load_begin = 0 # Beginn des Betretens (ms)
-var prewarmed = 0 # hinter dem Ladebildschirm vorgewärmte GFX-Szenen (nur GL, Test)
-var warm_cost_ms = 0.0 # gemessene ms je vorgewärmter Szene (S1; entscheidet über das Nachwärmen nach dem Zeigen)
-var _warm_rest: Array = [] # nach dem Ladebildschirm noch nachzuwärmende GFX-Szenen (PackedScene, nur schnelle Rechner)
-var late_warmed = 0 # danach nachgewärmte GFX-Szenen (_warm_late, nur GL, Test)
-var _late_warm: Array = [] # [Knoten, Bilder übrig] der nachgewärmten GFX
+var prewarmed = 0 # hinter dem Ladebildschirm vorgezeichnete GFX (nur GL, Test)
 var _dice_hint = {} # Hinweis-Modell eines Quest-Würfels: {node, pos, end ms} (B22)
-var _mine_glow = {} # NPC-ID eines Quest-Sammelpunkts -> sein Glitzer-GFX (B10; Knoten oder Griff, attack_fx.spawn_on)
+var _mine_glow = {} # NPC-ID eines Quest-Sammelpunkts -> sein Glitzer-GFX (B10; Griff, attack_fx.spawn_on)
 var _waiting = {} # .ecm -> NPC-IDs, die auf das Modell warten
 var _maps_here = {} # Map -> hat dieser Client sie? (map_available)
 var npc_models = NpcModels.new(self)
-var _native_scenes = {} # Modell-Szene -> dieselbe mit Platzhaltern für native CoGfx (_native_scene, C1d)
-var _ring = null # GFX des Zielrings (_update_ring): Knoten oder Griff des Effekt-Managers (attack_fx.spawn)
+var _ring = null # GFX des Zielrings (_update_ring): Griff des Effekt-Managers (attack_fx.spawn)
 var _ring_idx = -1 # welche der RING_COUNT
 var soul_fx # soul_fx.gd: Seelen-Kugeln
 var bubbles # bubble_text.gd: schwebende Zahlen, Lebensbalken des Ziels
@@ -501,18 +479,19 @@ func start(p_login, p_info: Dictionary, changing: bool = false) -> void:
 	if built_models > 0:
 		print("Welt: %d NPC-Modelle aus den Spieldaten gebaut (%s); für die importierten Modelle die Map %s im Editor neu importieren (Leiste ECM-GFX-MAP)" % [
 			built_models, ", ".join(missing_models.keys().slice(0, 10).map(func(p): return str(p).get_file())), map_name])
-	if refreshed_models > 0 or not _gfx_queue.is_empty() or refreshed_gfx > 0:
-		print("Welt: GFX aus einem älteren Import mit dem aktuellen Code neu gebaut: %d Modelle, Karten-Effekte %d (+%d folgen)" % [
-			refreshed_models, refreshed_gfx, _gfx_queue.size()])
+	if refreshed_models > 0 or (attack_fx != null and attack_fx.nativized > 0):
+		print("Welt: alter Import mit Knoten-GFX beim Laden umgestellt: %d Modelle, %d Karten-Effekte (Leiste EXPORT bzw. ECM-GFX-MAP wandelt neu um)" % [
+			refreshed_models, attack_fx.nativized if attack_fx != null else 0])
+	if attack_fx != null and attack_fx.fx == null:
+		if hud != null:
+			hud.add_system(str(_texts()["gfx_missing"]).replace("\n", " "))
+		if not _told_missing: # Fenster nur einmal je Programmstart, im Chat bei jedem Betreten
+			_told_missing = true
+			login.message(_texts()["gfx_missing"])
 
-# Vorwärmen (Performance-Fahrplan P1 d), nur mit GL: der Treiber übersetzt einen Shader erst beim ersten Zeichnen (warm
-# ~5 ms, mit kaltem Cache nach einer Änderung am GFX-Code ~120 ms je Shader) - sonst hängt das Bild, wenn ein Karten-Effekt
-# in Sicht kommt oder beim ersten Zaubern (B12: erster Feuerball ~1,2 s). Hinter dem Ladebildschirm jede GFX-Szene der Map
-# und die schon gebauten GFX (eigene Fertigkeiten, attack_fx.gd) einmal vor der Kamera zeichnen, ohne Klang. Vulkan
-# übersetzt beim Laden der Szene (Shader-Dateien, gfx_parser.gd Vorrat) - dort brächte es nur Ladezeit.
 # Häufige Effekte vorab in den Speicher (Performance-Fahrplan P3; die Fertigkeiten lädt _add_skill_actions samt GFX, Klängen
 # und Statuseffekt-GFX): Stufenaufstieg und Quest-Glitzer - sonst ruckelte ihr erstes Erscheinen. Unter GL zeichnet
-# _prewarm_shaders alles danach einmal.
+# _prewarm_shaders alles Vorbereitete danach einmal.
 func _preload_fx() -> void:
 	if attack_fx == null or attack_fx.importer == null:
 		return
@@ -676,12 +655,10 @@ func _warm_native() -> void:
 	await get_tree().process_frame
 	await get_tree().process_frame
 
-# OpenGL übersetzt Shader synchron beim ersten Zeichnen (Performance-Fahrplan 4 A5 / S1: Weltwechsel nach s1 21,5 s, der
-# Test-Laptop blockierte ~8 min und flog vom Server). Deshalb hinter dem Ladebildschirm vorzeichnen - in Portionen über viele
-# Bilder (WARM_FRAME_MS je Bild, Portion nach den gemessenen ms je Szene), das Nötige zuerst: Karten-GFX nahe der Figur,
-# dann die neu geladenen Angriffs-GFX (attack_fx.fresh; schon gezeichnete sind übersetzt), dann die übrigen Karten-GFX.
-# Nach WARM_BUDGET_MS zeigt sich die Welt; den Rest wärmt _warm_late Bild für Bild nach (nur wenn eine Szene schnell geht),
-# sonst übersetzt GL ihn beim ersten Zeigen. Vulkan übersetzt im Hintergrund - dort nur die nativen Shader (_warm_native).
+# OpenGL übersetzt Shader synchron beim ersten Zeichnen (Performance-Fahrplan 4 A5 / S1). Alle GFX teilen sich seit K1 die feste
+# Shader-Menge der nativen Laufzeit (_warm_native); hinter dem Ladebildschirm zeichnet sich dazu jede schon vorbereitete GFX
+# (Karte, eigene Fertigkeiten) einmal, alle in einem Bild - ihre Texturen liegen dann auf der Grafikkarte. Vulkan übersetzt im
+# Hintergrund, dort genügt _warm_native.
 func _prewarm_shaders() -> void:
 	var tn = Time.get_ticks_msec()
 	await _warm_native()
@@ -693,12 +670,9 @@ func _prewarm_shaders() -> void:
 	var cam = get_viewport().get_camera_3d()
 	if cam == null:
 		return
-	var items = _warm_list()
-	var total = items.size()
-	var n_map = items.filter(func(it): return it[1] == "map").size()
-	# nativ vorbereitete GFX (attack_fx.gd native): je eine Instanz vor der Kamera, alle in einem Bild - ohne die mit Licht:
-	# unter OpenGL übersetzt ein Punktlicht die Licht-Variante jedes Materials der Welt in seinem Umkreis (s1: 蜡烛火苗.gfx
-	# allein 3,7 s) - das sind Kosten der Karte, nicht der GFX; sie fallen beim ersten Licht in der Welt ohnehin an
+	# je eine Instanz vor der Kamera, ohne die mit Licht: unter OpenGL übersetzt ein Punktlicht die Licht-Variante jedes Materials
+	# der Welt in seinem Umkreis (s1: 蜡烛火苗.gfx allein 3,7 s) - das sind Kosten der Karte, nicht der GFX; sie fallen beim ersten
+	# Licht in der Welt ohnehin an
 	var natives = []
 	var lit = 0
 	var fx = attack_fx.fx if attack_fx != null else null
@@ -711,64 +685,15 @@ func _prewarm_shaders() -> void:
 				continue
 			natives.append(fx.play(k, cam.global_transform * Transform3D(Basis(), Vector3(0.0, 0.0, -4.0))))
 	var play_ms = 0
-	if not natives.is_empty(): # eigenes Bild, damit die Kosten getrennt zu sehen sind
+	if not natives.is_empty():
 		var p0 = Time.get_ticks_msec()
 		await get_tree().process_frame
 		await RenderingServer.frame_post_draw
 		for h in natives:
 			fx.stop(h)
 		play_ms = Time.get_ticks_msec() - p0
-	var t0 = Time.get_ticks_msec()
-	var done = 0
-	var batch = 1
-	var spent = 0.0
-	var frames = 0
-	var worst = [0.0, ""] # teuerstes Bild: ms, erste Szene
-	while not items.is_empty() and Time.get_ticks_msec() - t0 < WARM_BUDGET_MS:
-		if done > 0:
-			var avg = spent / done
-			batch = clampi(int(WARM_FRAME_MS / maxf(1.0, avg)), 1, mini(WARM_MAX_BATCH, batch * 2))
-			var fit = int((WARM_BUDGET_MS - (Time.get_ticks_msec() - t0)) / maxf(1.0, avg))
-			if fit < 1:
-				break
-			batch = mini(batch, fit)
-		var group = Node3D.new()
-		group.name = "Vorwaermen"
-		group.position = Vector3(0.0, 0.0, -4.0)
-		var n = 0
-		var first = ""
-		while n < batch and not items.is_empty():
-			var sc = items.pop_front()[0]
-			var inst = _warm_instance(sc)
-			if first == "":
-				first = (sc as PackedScene).resource_path.get_file()
-			if inst != null:
-				group.add_child(inst)
-				n += 1
-		cam.add_child(group)
-		var f0 = Time.get_ticks_usec()
-		await get_tree().process_frame
-		await RenderingServer.frame_post_draw
-		var ms = (Time.get_ticks_usec() - f0) / 1000.0
-		group.queue_free()
-		if ms > worst[0]:
-			worst = [ms, "%s%s" % [first, " +%d" % (n - 1) if n > 1 else ""]]
-		frames += 1
-		if n > 0:
-			done += n
-			spent += ms
-	warm_cost_ms = spent / maxf(1.0, done)
-	var rest = items.size()
-	_warm_rest.clear()
-	if rest > 0 and warm_cost_ms <= WARM_LATE_MS:
-		for it in items:
-			_warm_rest.append(it[0])
-	prewarmed = done + natives.size()
-	if attack_fx != null:
-		attack_fx.fresh.clear() # vorgezeichnet oder in _warm_rest; danach Geladenes wärmt _warm_late nach
-	print("Welt: Vorwärmen (GL): %d von %d GFX-Szenen (%d Karte, %d neue Angriffs-GFX) in %d ms, %d Bilder, je Szene %.0f ms, teuerstes Bild %.0f ms (%s); Rest %d %s; davor native Shader %d ms, %d native GFX %d ms (%d mit Licht ausgelassen)" % [
-		done, total, n_map, total - n_map, Time.get_ticks_msec() - t0, frames, warm_cost_ms, worst[0], worst[1], rest,
-		"wird nachgewärmt" if not _warm_rest.is_empty() else "beim ersten Zeigen", native_ms, natives.size(), play_ms, lit])
+	prewarmed = natives.size()
+	print("Welt: Vorwärmen (GL): Shader %d ms, %d GFX %d ms (%d mit Licht ausgelassen)" % [native_ms, prewarmed, play_ms, lit])
 
 # Native GFX mit eigenem Licht (auch in Unter-GFX von Containern)?
 static func _has_light(fx, path: String, depth: int) -> bool:
@@ -780,101 +705,17 @@ static func _has_light(fx, path: String, depth: int) -> bool:
 				return true
 	return false
 
-# Was vorzuwärmen ist, das Nötige zuerst -> [[PackedScene, "map" / "fx"]]: Karten-GFX bis WARM_NEAR_M um die Figur (nach
-# Abstand), die neu geladenen Angriffs-GFX (attack_fx.fresh), dann die übrigen Karten-GFX
-func _warm_list() -> Array:
-	var near = []
-	var far = []
-	var seen = {}
-	var at = player.global_position if player != null else Vector3.ZERO
-	var dist = {}
-	for n in map_root.find_children("*", "Node3D", true, false):
-		var p: String = n.scene_file_path
-		if p == "" or not _map_owned(n) or not p.begins_with("res://ECM_Import/gfx/"):
-			continue
-		var d = (n as Node3D).global_position.distance_to(at)
-		if not dist.has(p) or d < dist[p]:
-			dist[p] = d
-	var paths = dist.keys()
-	paths.sort_custom(func(a, b): return dist[a] < dist[b])
-	for p in paths:
-		var sc = load(p)
-		if sc is PackedScene:
-			(near if dist[p] <= WARM_NEAR_M else far).append([sc, "map"])
-			seen[p] = true
-	var fresh = []
-	if attack_fx != null:
-		for k in attack_fx.fresh:
-			var sc = attack_fx._gfx.get(k)
-			if sc is PackedScene and not seen.has(k):
-				seen[k] = true
-				fresh.append([sc, "fx"])
-	return near + fresh + far
-
-# GFX-Szene zum Vorzeichnen: ohne Klänge, ohne eigenen Takt (Time_Manual: kein Kamerawackeln) -> Knoten oder null
-static func _warm_instance(scene) -> Node3D:
-	var inst = (scene as PackedScene).instantiate() if scene is PackedScene else null
-	if not inst is Node3D:
-		if inst != null:
-			inst.free()
-		return null
-	for c in inst.find_children("*", "", true, false):
-		var sc = c.get_script() as Script
-		if sc != null and sc.resource_path.get_file() == "gfx_sound_170.gd":
-			c.get_parent().remove_child(c)
-			c.free()
-	if "Time_Manual" in inst:
-		inst.Time_Manual = true
-	return inst
-
-# GFX, die nach dem Ladebildschirm neu geladen wurden (Fertigkeit gelernt, Ausrüstung gewechselt, Statuseffekte;
-# attack_fx.gd fresh): unter GL je Bild eine winzig (LATE_WARM_SCALE, unsichtbar: höchstens 4 Pixel) und eingefroren vor der
-# Kamera LATE_WARM_FRAMES Bilder lang zeichnen. GL übersetzt Shader synchron beim ersten Zeichnen; das erste Zaubern einer
-# neu gelernten Fertigkeit hing (破魔斩 im Welt-Test: ein Bild mit ~0,75 s). So liegt ein Teil davon beim Lernen bzw.
-# Ausrüsten (danach ~0,55 s). Den Rest übersetzt GL erst beim ersten Zeichnen im Bild an der Figur (gemessen: weder
-# laufend in einem Neben-Viewport derselben Welt noch eingefroren vor der Kamera vorab; nur das echte Abspielen an der Figur,
-# und das wäre zu sehen - Blitze übernehmen den Maßstab nicht). Native GFX (Performance-Fahrplan 3, C2) haben feste,
-# vorgewärmte Shader und entgehen dem ganz. Vulkan übersetzt im Hintergrund (Ubershader): dort nichts zu tun.
-func _warm_late() -> void:
-	for e in _late_warm.duplicate():
-		e[1] -= 1
-		if e[1] <= 0:
-			_late_warm.erase(e)
-			if is_instance_valid(e[0]):
-				e[0].queue_free()
-	if attack_fx == null or (attack_fx.fresh.is_empty() and _warm_rest.is_empty()):
-		return
-	# Vulkan übersetzt selbst im Hintergrund; ein langsamer Rechner (S1: Szene teurer als WARM_LATE_MS) stockte beim Nachwärmen
-	# länger als beim ersten Zeigen - dort übersetzt GL erst, wenn die GFX wirklich erscheint
-	if RenderingServer.get_current_rendering_method() != "gl_compatibility" or warm_cost_ms > WARM_LATE_MS:
-		attack_fx.fresh.clear()
-		_warm_rest.clear()
-		return
-	var cam = get_viewport().get_camera_3d()
-	if cam == null:
-		return
-	var scene = attack_fx._gfx.get(attack_fx.fresh.pop_front()) if not attack_fx.fresh.is_empty() else _warm_rest.pop_front()
-	var inst = _warm_instance(scene)
-	if inst == null:
-		return
-	inst.name = "Nachwaermen"
-	inst.position = Vector3(0.0, 0.0, -2.0)
-	inst.scale = Vector3.ONE * LATE_WARM_SCALE
-	cam.add_child(inst)
-	_late_warm.append([inst, LATE_WARM_FRAMES])
-	late_warmed += 1
-
 func _hide_loading() -> void:
 	if _load_screen != null:
 		_load_screen.hide_from(aui)
 
-# Ladebildschirm bis die gemeldeten NPCs da und ihre Modelle gebaut sind (dazu veraltete Karten-Effekte neu, B10)
+# Ladebildschirm bis die gemeldeten NPCs da und ihre Modelle gebaut sind
 func _wait_npcs(expected: int) -> void:
 	var t0 = Time.get_ticks_msec()
 	var end = t0 + NPC_WAIT_MS
 	var got = false
-	while Time.get_ticks_msec() < end and (npcs.size() < expected or not _build_queue.is_empty() or not _gfx_queue.is_empty()):
-		if npcs.size() < expected and _build_queue.is_empty() and _gfx_queue.is_empty() \
+	while Time.get_ticks_msec() < end and (npcs.size() < expected or not _build_queue.is_empty()):
+		if npcs.size() < expected and _build_queue.is_empty() \
 				and Time.get_ticks_msec() - maxi(t0, _npc_seen_ms) > NPC_QUIET_MS:
 			_lt("NPC-Daten (%d von %d gemeldeten, Rest nicht mehr in Sicht)" % [npcs.size(), expected])
 			break
@@ -933,13 +774,25 @@ func _load() -> String:
 	movemap = load(MOVEMAP).new()
 	_movemap_thread = Thread.new()
 	_movemap_thread.start(_load_movemap.bind(load(FILES), str(login.settings.value("data_root"))))
+	# Effekt-Manager vor der Karte: ihre Platzhalter beginnen mit dem Einhängen der Kacheln, solange deren Lade-Auftrag die Texturen
+	# noch hält (angelica_tile_loader.gd)
+	attack_fx = AttackFx.new()
+	attack_fx.name = "Angriffe"
+	attack_fx.store = login.get("fx_store") if login != null else null # Vorrat aller Fertigkeits-Effekte (fx_store.gd)
+	add_child(attack_fx)
+	var aerr = attack_fx.setup(str(login.settings.value("data_root")))
+	if aerr != "":
+		warnings.append(aerr)
+		push_error(aerr)
+	_lt("Effekt-Manager")
 	var scene = load(path) as PackedScene
 	if scene == null:
 		return _texts()["map_missing"] % [map_name, path]
 	_lt("Map laden")
-	_share_shaders(scene) # vor dem Instanzieren: gleiche GFX-Shader = ein Objekt (spart das Übersetzen je Kopie)
 	_progress(0.55)
 	map_root = scene.instantiate()
+	if map_root.get_node_or_null(TILES_NODE) == null:
+		_nativize_old(map_root) # Map ohne Kacheln (sehr alter Import)
 	add_child(map_root)
 	_ensure_light()
 	_lt("Map einhängen")
@@ -954,8 +807,7 @@ func _load() -> String:
 	_sun_base = Vector3.ZERO
 	if tiles != null:
 		# Kacheln um den Startpunkt (Lade-Thread, je Bild eine eingehängt); mit ihnen kommt die Kollision
-		tiles.share_hook = _share_shaders
-		tiles.tile_hook = _nativize_tile
+		tiles.tile_hook = _nativize_old
 		tiles.tile_loaded.connect(_on_tile_loaded)
 		tiles.Stage_Budget_Us = 0 # hinter dem Ladebildschirm jede Kachel auf einmal
 		apply_sight(int(login.settings.value("sight")))
@@ -1010,15 +862,11 @@ func _load() -> String:
 	player.thief = int(c["class"]) == SneakFade.THIEF_CLASS
 	apply_sight(int(login.settings.value("sight")))
 	apply_shadow(int(login.settings.value("shadow")))
-	attack_fx = AttackFx.new()
-	attack_fx.name = "Angriffe"
 	if hitch_log == null:
 		hitch_log = HitchLog.new()
 		hitch_log.name = "Haenger"
 		hitch_log.world = self
 		add_child(hitch_log)
-	attack_fx.store = login.get("fx_store") if login != null else null # Vorrat aller Fertigkeits-Effekte (fx_store.gd)
-	add_child(attack_fx)
 	waves = WaterWaves.new()
 	waves.name = "Wasserwellen"
 	waves.attack_fx = attack_fx
@@ -1045,18 +893,7 @@ func _load() -> String:
 	bubbles.name = "Zahlen"
 	bubbles.camera = player.camera
 	overlay.add_child(bubbles)
-	var aerr = attack_fx.setup(str(login.settings.value("data_root")))
-	if aerr != "":
-		warnings.append(aerr)
-	else:
-		attack_fx.prewarm(player.model, _actions(own_equip)) # GFX der eigenen Angriffe (sonst ruckelt der erste)
-		# native Karten-GFX und CoGfx (eigene Figur samt Waffen, schon geladene Kacheln) gegen Platzhalter (C1d); danach baut
-		# die Fabrik Waffen gleich so
-		attack_fx.nativize_tree(map_root)
-		attack_fx.nativize_tree(player.model)
-		if factory != null:
-			factory.nativize = attack_fx.nativize_scene
-		_scan_map_gfx()
+	attack_fx.prewarm(player.model, _actions(own_equip)) # GFX der eigenen Angriffe (sonst ruckelt der erste)
 	if GpuAnim.enabled:
 		GpuAnim.warm_variants()
 	_lt("Angriffs-GFX")
@@ -1472,10 +1309,6 @@ func _building_bodies() -> Array:
 		return map_nodes("KollisionGebaeude")
 	return [_buildings] if _buildings != null else []
 
-# Knoten, die zur Map gehören (Instanzen in der Map-Szene oder in einer Kachel)
-func _map_owned(n: Node) -> bool:
-	return n.owner == map_root or (tiles != null and n.owner != null and n.owner.get_parent() == tiles)
-
 func _default_light() -> void:
 	var sun = DirectionalLight3D.new()
 	sun.name = "Sun"
@@ -1764,10 +1597,6 @@ func _add_npc(e) -> void:
 	var pending = later
 	if later:
 		pass
-	elif scene != null and _stale.has(i["scene"]):
-		scene = null # GFX von einem älteren GFX-Code: erst neu bauen (Warteschlange)
-		pending = true
-		_queue_build(i["scene"], id)
 	elif scene == null:
 		var ecm = npc_data.ecm_of(int(e[1]))
 		if _built.has(ecm):
@@ -1776,7 +1605,7 @@ func _add_npc(e) -> void:
 			pending = true
 			_queue_build(ecm, id)
 	var n = WorldNpc.new()
-	n.setup(e, i, _native_scene(scene), npc_data.display_name(i, int(e[6])), npc_data.name_color(i, int(e[6])), pending)
+	n.setup(e, i, scene, npc_data.display_name(i, int(e[6])), npc_data.name_color(i, int(e[6])), pending)
 	add_child(n)
 	npcs[id] = n
 	if later:
@@ -1798,7 +1627,7 @@ func model_from_ecm(id: int) -> void:
 	if ecm != "" and not _built.has(ecm):
 		_queue_build(ecm, id)
 	else:
-		n.set_model(_native_scene(_built.get(ecm)), float(npc_data.info(n.tid)["scale"]))
+		n.set_model(_built.get(ecm), float(npc_data.info(n.tid)["scale"]))
 
 # Modelle der Warteschlange bauen (je Bild höchstens BUILD_BUDGET_US, mindestens eins); Ring
 # unter dem Ziel und Minimap nachführen
@@ -1814,8 +1643,6 @@ func _process(delta: float) -> void:
 	_update_waves()
 	_update_figure_shadows(delta)
 	_update_day_night(delta)
-	if ready_in_world:
-		_warm_late()
 	MirrorView.face_labels(get_tree(), player.camera if player != null else null) # Namen zur Kamera (mirror_view.gd)
 	if player != null:
 		Pate.update(get_tree(), player.camera, get_viewport().get_visible_rect().size.y, aui.ui_scale())
@@ -1859,61 +1686,21 @@ func _process(delta: float) -> void:
 	var t0 = Time.get_ticks_usec()
 	while not _build_queue.is_empty() and (Time.get_ticks_usec() - t0 < BUILD_BUDGET_US):
 		var key: String = _build_queue[0]
-		# veraltete Modell-Szene: erst ihre GFX-Dateien einzeln (je Schritt eine, über mehrere Bilder), dann zusammenbauen
-		var todo: Array = _stale_files(key) if _stale.has(key) else []
-		if not todo.is_empty():
-			attack_fx._scene(todo.pop_back())
-			continue
 		_build_queue.pop_front()
-		var scene: PackedScene
-		if _stale.has(key):
-			scene = _refresh_model(key)
-			_scenes[key] = scene
-			_stale.erase(key)
-		else:
-			scene = _build_model(key)
-			_built[key] = scene
+		var scene: PackedScene = _build_model(key)
+		_built[key] = scene
 		for id in _waiting.get(key, []):
 			var n = npcs.get(id)
 			if n != null and is_instance_valid(n):
-				n.set_model(_native_scene(scene), float(npc_data.info(n.tid)["scale"]))
+				n.set_model(scene, float(npc_data.info(n.tid)["scale"]))
 		_waiting.erase(key)
-	while _build_queue.is_empty() and not _gfx_queue.is_empty() and (Time.get_ticks_usec() - t0 < BUILD_BUDGET_US):
-		_refresh_map_gfx(_gfx_queue.pop_front())
 
-# Modell (.ecm bzw. veraltete Modell-Szene) für eine NPC-ID in die Bau-Warteschlange
+# Modell (.ecm) für eine NPC-ID in die Bau-Warteschlange
 func _queue_build(key: String, id: int) -> void:
 	if not _waiting.has(key):
 		_waiting[key] = []
 		_build_queue.append(key)
 	_waiting[key].append(id)
-
-# Noch nicht gebaute GFX-Dateien (FxFilePath) der CoGfx einer veralteten Modell-Szene; beim ersten Aufruf aus der .ecm
-func _stale_files(path: String) -> Array:
-	if attack_fx == null or attack_fx.importer == null:
-		return []
-	if typeof(_stale[path]) != TYPE_ARRAY:
-		var files = {}
-		if attack_fx != null and attack_fx.importer != null:
-			var ecm: Dictionary = attack_fx.importer.read_ecm(str(_gfx_refresh._root_meta(_scenes.get(path), "ecm_path", "")))
-			for e in ecm.get("cogfx", []):
-				if int(e.get("type", 0)) == 100 and not e.get("files", []).is_empty():
-					files[str(e["files"][0]).replace("\\", "/")] = true
-		_stale[path] = files.keys()
-	var left: Array = _stale[path]
-	while not left.is_empty() and attack_fx._gfx.has(left[-1]):
-		left.pop_back()
-	return left
-
-# Importierte Modell-Szene mit GFX von einem älteren GFX-Code: CoGfx mit dem aktuellen Code neu (gfx_refresh.gd), die GFX
-# aus dem Cache von attack_fx.gd (je Datei einmal gebaut)
-func _refresh_model(path: String) -> PackedScene:
-	var old: PackedScene = _scenes.get(path)
-	if _gfx_refresh == null or attack_fx == null or attack_fx.importer == null:
-		return old
-	var r: Dictionary = _gfx_refresh.refresh_model(attack_fx.importer, old, attack_fx._scene)
-	refreshed_models += 1
-	return r["scene"]
 
 # Kollision einer Map ohne Kacheln (ältere Importe): Gelände aus den Netzen, Gebäude vorab gespeichert oder im Thread
 func _build_collision(root_dir: String) -> void:
@@ -1948,58 +1735,14 @@ func _build_collision(root_dir: String) -> void:
 			warnings.append("keine Gebäude-Kollision für " + map_name)
 	_lt("Gebäude-Kollision")
 
-# Karten-Effekte aus einem älteren Import (Instanzen von ECM_Import/gfx/... ohne den aktuellen Stand): je Datei merken
-func _scan_map_gfx(top: Node = null) -> void:
-	if _gfx_refresh == null or map_root == null:
-		return
-	var seen = {}
-	for n in (map_root if top == null else top).find_children("*", "Node3D", true, false):
-		var p: String = n.scene_file_path
-		if p == "" or not _map_owned(n) or _gfx_refresh.gfx_path(p) == "":
-			continue
-		if not seen.has(p):
-			seen[p] = _gfx_refresh.outdated(load(p) as PackedScene)
-			if seen[p] and not _map_gfx.has(p):
-				_map_gfx[p] = []
-				_gfx_queue.append(p)
-		if seen[p]:
-			_map_gfx[p].append(n)
+# Kachel bzw. Map eines alten Imports (vor K1, nur im Projekt) vor dem Einhängen: Knoten-GFX gegen Platzhalter (C1d). Neue Importe
+# tragen den Stempel an der Wurzel
+func _nativize_old(root: Node3D) -> void:
+	if attack_fx != null and _gfx_refresh != null and not OS.has_feature("template") \
+			and str(root.get_meta(_gfx_refresh.STAMP_META, "")) != _gfx_refresh.stamp():
+		attack_fx.nativize_tree(root)
 
-# Kachel vor dem Einhängen (angelica_tiles.gd tile_hook, Hauptthread): native Karten-GFX gegen Platzhalter (C1d). Kacheln
-# von vor dem Effekt-Manager holt _on_tile_loaded nach (einmal je Kachel)
-func _nativize_tile(tile: Node3D) -> void:
-	if attack_fx != null and attack_fx.fx != null and not tile.has_meta(NATIVIZED_META):
-		tile.set_meta(NATIVIZED_META, true)
-		attack_fx.nativize_tree(tile)
-
-# Modell-Szene eines NPCs mit nativen CoGfx -> Szene mit Platzhaltern (je Szene einmal, attack_fx.gd nativize_scene, C1d)
-func _native_scene(scene: PackedScene) -> PackedScene:
-	if scene == null or attack_fx == null or attack_fx.fx == null:
-		return scene
-	if not _native_scenes.has(scene):
-		_native_scenes[scene] = attack_fx.nativize_scene(scene)
-	return _native_scenes[scene]
-
-# Dasselbe in Schritten (npc_models.gd): schon umgebaut? / hat die Szene native GFX? / im instanzierten Baum tauschen / packen
-func is_prepared(path: String) -> bool:
-	return _native_scenes.has(_scenes.get(path))
-
-func has_native_gfx(scene: PackedScene) -> bool:
-	return attack_fx != null and attack_fx.fx != null and FwGfx.gfx_paths_of(scene).any(attack_fx.native)
-
-func swap_native_gfx(root: Node) -> int:
-	return FwGfx.nativize_tree(root, attack_fx.native)
-
-func pack_native(path: String, root: Node, swapped: int) -> void:
-	var scene = _scenes[path]
-	var neu = PackedScene.new()
-	var ok = swapped > 0 and neu.pack(root) == OK
-	_native_scenes[scene] = neu if ok else scene
-	if ok:
-		attack_fx.nativized_scenes += 1
-	root.free()
-
-# Eine GFX vorbereiten, die gleich in einer Modell-Szene getauscht wird (npc_models.gd: jede für sich, nicht alle in einem Bild)
+# Eine GFX vorbereiten, deren Platzhalter gleich mit einem Modell erscheint (npc_models.gd: jede für sich, nicht alle in einem Bild)
 func prepare_gfx(gfx_path: String) -> void:
 	if attack_fx != null and attack_fx.fx != null:
 		attack_fx.prepare(gfx_path)
@@ -2045,61 +1788,26 @@ func _loops_of_ecm(ecm: String) -> Dictionary:
 		_ecm_loops[ecm] = imp.action_loops(imp.read_ecm(ecm)) if imp != null else {}
 	return _ecm_loops[ecm]
 
-# Nachgeladene Kachel (P5-D): ihre Karten-Effekte aus einem älteren Import wie beim Laden der Map merken
-func _on_tile_loaded(tile: Node3D) -> void:
+func _on_tile_loaded(_tile: Node3D) -> void:
 	note_event("Kacheln")
-	if attack_fx != null:
-		_nativize_tile(tile)
-		_scan_map_gfx(tile)
-
-# Karten-Effekt mit dem aktuellen GFX-Code neu bauen und alle seine Instanzen tauschen (Lage, Tempo, Alpha, Tageszeit,
-# Sichtbarkeit und Laufen wie die alte; angelica_world_objects.gd schaltet sie danach wie gewohnt)
-func _refresh_map_gfx(p: String) -> void:
-	var nodes: Array = _map_gfx.get(p, [])
-	_map_gfx.erase(p)
-	var packed: PackedScene = attack_fx._scene(_gfx_refresh.gfx_path(p)) if attack_fx != null else null
-	if packed == null:
-		return
-	for old in nodes:
-		if not is_instance_valid(old) or old.get_parent() == null:
-			continue
-		var neu = packed.instantiate()
-		var parent = old.get_parent()
-		var idx = old.get_index()
-		var nm = old.name
-		neu.transform = old.transform
-		for k in ["Play_Speed", "Alpha"]:
-			if k in old and k in neu:
-				neu.set(k, old.get(k))
-		for m in old.get_meta_list():
-			if m != _gfx_refresh.STAMP_META:
-				neu.set_meta(m, old.get_meta(m))
-		neu.visible = old.visible
-		neu.process_mode = old.process_mode
-		parent.remove_child(old)
-		old.queue_free()
-		parent.add_child(neu)
-		parent.move_child(neu, idx)
-		neu.name = nm
-	refreshed_gfx += 1
 
 func _build_model(ecm: String) -> PackedScene:
 	note_event("Figuren-Typen")
-	# umgewandelt (Map-Import, Leiste EXPORT: Modelle aller NPC- / Monster-Vorlagen und Hinweis-Modelle) mit aktuellem GFX-Stand
+	# umgewandelt (Map-Import, Leiste EXPORT: Modelle aller NPC- / Monster-Vorlagen und Hinweis-Modelle)
 	var conv: String = npc_data.importer().scene_of(ecm)
 	if conv != "" and ResourceLoader.exists(conv):
 		var packed_conv = load(conv) as PackedScene
-		if packed_conv != null and (_gfx_refresh == null or not _gfx_refresh.outdated(packed_conv)):
-			return packed_conv
+		if packed_conv != null:
+			return _refreshed(packed_conv)
 	var r: Dictionary = npc_data.importer().build_ecm(ecm)
 	if r.has("error"):
 		warnings.append(r["error"])
 		return null
-	# angehängte GFX (CoGfx) wie beim Import, gebaut zur Laufzeit (gfx_refresh.gd, Cache von attack_fx.gd)
+	# angehängte GFX (CoGfx) wie beim Import als Platzhalter (gfx_refresh.gd)
 	if _gfx_refresh != null and attack_fx != null and attack_fx.importer != null:
 		var ecm_data: Dictionary = attack_fx.importer.read_ecm(ecm)
 		if not ecm_data.has("error"):
-			_gfx_refresh.add_cogfx(attack_fx.importer, r["root"], ecm_data, attack_fx._scene)
+			_gfx_refresh.add_cogfx(attack_fx.importer, r["root"], ecm_data)
 	var packed = PackedScene.new()
 	var err = packed.pack(r["root"])
 	r["root"].free()
@@ -2109,11 +1817,8 @@ func _build_model(ecm: String) -> PackedScene:
 	built_models += 1
 	return packed
 
-# Geladene Szene vor dem ersten Instanzieren auf den gemeinsamen Shader-Vorrat umstellen (gfx_parser.gd share_scene,
-# Performance-Fahrplan P1): jedes eigene Shader-Objekt kostet beim Einhängen eigene Arbeit (Vulkan ~12 ms, GL ~7 ms), auch
-# wenn derselbe Text schon übersetzt ist
 # Statische GFX-Vorräte der vorigen Welt freigeben (Performance-Fahrplan P5-A): Shader nach Text, gemerkte Materialien der
-# Modell-GFX, Kopien der Dummy-Partikel. Sie hielten Shader, Materialien, Texturen und übersetzte Grafik-Pipelines jeder
+# Modell-GFX. Sie hielten Shader, Materialien, Texturen und übersetzte Grafik-Pipelines jeder
 # besuchten Map fest (Vulkan: s9 -> s31 -> s1 -> s9 von 2,4 auf 5,9 GB). Die Shader der vorigen Welt zu behalten (gemeinsame
 # GFX) brachte keine Zeit und mehr Speicher (7,8 GB). Beim ersten Betreten ohne Wirkung.
 func _release_world_caches() -> void:
@@ -2121,19 +1826,8 @@ func _release_world_caches() -> void:
 		load(MATERIAL_GUARD).flush() # frische Materialien nie ungezeichnet freigeben (Hänger in Godot)
 	if _gfx_parser != null:
 		_gfx_parser.release_shader_pool()
-	for path in GFX_CACHES:
-		if ResourceLoader.exists(path):
-			load(path).call(GFX_CACHES[path])
-	# Halter des Kopien-Vorrats der Dummy-Partikel schon jetzt anlegen: er wird verzögert eingehängt, und die Kopien der
-	# ersten GFX, die ihre Kopien zurückgibt, gingen sonst verloren statt in den Vorrat (vorher legte ihn meist eine frühere
-	# Knoten-GFX an; seit Performance-Fahrplan 4 S3a laufen viele davon nativ). Nicht in gfx_dummy_particles.gd selbst: jede
-	# Änderung dort macht über den Stempel (gfx_refresh.gd) alle importierten GFX-Szenen veraltet.
-	if ResourceLoader.exists(DUMMY_PARTICLES):
-		load(DUMMY_PARTICLES).call("_pool_holder")
-
-func _share_shaders(scene: PackedScene) -> void:
-	if _gfx_parser != null and scene != null:
-		shaders_shared += _gfx_parser.share_scene(scene)
+	if ResourceLoader.exists(GFX_MODELS):
+		load(GFX_MODELS).release_kept_materials()
 
 # Importierte Modell-Szene (einmal geladen), null wenn nicht importiert
 func _scene(path: String) -> PackedScene:
@@ -2149,13 +1843,14 @@ func scene_loaded(path: String, scene: PackedScene) -> void:
 	if scene == null:
 		missing_models[path] = true
 		return
-	_share_shaders(scene)
-	if _gfx_refresh != null and _gfx_refresh.outdated(scene):
-		_stale[path] = true # GFX von einem älteren GFX-Code (alter Import): _add_npc lässt sie neu bauen (dann Liste der Dateien)
+	_scenes[path] = _refreshed(scene)
 
-# Geladene Szene mit nativen CoGfx zum Einhängen; null = fehlt oder veraltet (_stale)
-func prepared_scene(path: String) -> PackedScene:
-	return _native_scene(_scenes[path]) if not _stale.has(path) else null
+# Modell-Szene eines alten Imports (Knoten-GFX, nur im Projekt) mit Platzhaltern; neue unverändert
+func _refreshed(scene: PackedScene) -> PackedScene:
+	if _gfx_refresh == null or attack_fx == null or attack_fx.importer == null or not _gfx_refresh.outdated(scene):
+		return scene
+	refreshed_models += 1
+	return _gfx_refresh.refresh_model(attack_fx.importer, scene)["scene"]
 
 
 # ====================================================
@@ -2270,11 +1965,9 @@ func _update_ring() -> void:
 			sc = 1.0
 	if _ring == null or idx != _ring_idx or not attack_fx.attached(_ring):
 		_drop_ring()
-		_ring = attack_fx.spawn(RING_GFX[idx], Transform3D(Basis.IDENTITY, node.global_position), self)
+		_ring = attack_fx.spawn(RING_GFX[idx], Transform3D(Basis.IDENTITY, node.global_position))
 		if _ring == null:
 			return
-		if _ring is Node:
-			_ring.name = "Zielring"
 		_ring_idx = idx
 	# MatchSurface (A3DDecalEx: das Decal folgt dem Boden) hier als Ebene: die des Bodens unter dem Ziel (Strahl auf Ebene 1)
 	var up = Vector3.UP
@@ -2286,13 +1979,10 @@ func _update_ring() -> void:
 		at = hit["position"]
 	attack_fx.place(_ring, RING_GFX[idx], Transform3D(Basis(Quaternion(Vector3.UP, up)).scaled(Vector3.ONE * sc), at + up * RING_UP))
 
-# Zielring weg (Knoten oder Griff des Effekt-Managers)
+# Zielring weg
 func _drop_ring() -> void:
-	if typeof(_ring) == TYPE_INT:
-		if attack_fx != null:
-			attack_fx.detach(_ring)
-	elif is_instance_valid(_ring):
-		_ring.queue_free()
+	if attack_fx != null:
+		attack_fx.detach(_ring)
 	_ring = null
 	_ring_idx = -1
 
@@ -2558,7 +2248,6 @@ func _on_transmit(target: int) -> bool:
 		return false
 	if r["data"].get("change", false) and r["data"].get("enter") is Dictionary:
 		ready_in_world = false
-		_warm_rest.clear() # Szenen der alten Karte nicht weiter nachwärmen (S1)
 		if player != null:
 			player.input_enabled = false
 		login.change_world(r["data"]["enter"])
@@ -3560,9 +3249,7 @@ func _on_move_marked(at: Vector3, normal: Vector3) -> void:
 		return
 	attack_fx.detach(move_mark) # Start(true): von vorn
 	var up = normal.normalized() if normal.length() > 0.1 else Vector3.UP
-	move_mark = attack_fx.spawn(MOVE_TARGET_GFX, Transform3D(Basis(Quaternion(Vector3.UP, up)), at + up * MOVE_TARGET_UP), self)
-	if move_mark is Node:
-		move_mark.name = "Klickziel"
+	move_mark = attack_fx.spawn(MOVE_TARGET_GFX, Transform3D(Basis(Quaternion(Vector3.UP, up)), at + up * MOVE_TARGET_UP))
 
 # Wellen an der Oberfläche um die eigene und die anderen Figuren im Wasser (water_waves.gd)
 func _update_waves() -> void:
@@ -4399,8 +4086,6 @@ func _refresh_mine_glow() -> void:
 		var want = i.get("mine", false) and task != 0 and quest_data.is_active(task) and not quest_data.can_finish(task)
 		if want and not _mine_glow.has(id):
 			var g = attack_fx.spawn_on(TASK_MINE_GFX, n)
-			if g is Node:
-				g.name = "Quest_Glitzer"
 			if g != null:
 				_mine_glow[id] = g
 		elif not want and _mine_glow.has(id):

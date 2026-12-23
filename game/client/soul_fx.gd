@@ -31,7 +31,7 @@ var attack_fx # attack_fx.gd: spawn / place / detach (Kugeln), attach_for (Wirbe
 var started = 0 # Kugeln gestartet (Tests)
 var absorbed = 0 # Kugeln angekommen
 var absorb_bone = "" # Knochen, an dem der letzte Wirbel hing (Tests)
-var _orbs: Array = [] # {node (Knoten oder Griff), gfx, fig, pos, ref, left, stage}
+var _orbs: Array = [] # {node (Griff), gfx, fig, pos, ref, left, stage}
 
 
 # Kugeln vom Todesort from zur Figur fig: counts = Anzahl je Art (n aus info.soul), size / delay aus der Monster-Vorlage
@@ -43,7 +43,7 @@ func add(fig: Node3D, from: Vector3, counts: Array, size: float, delay: float) -
 		for i in int(counts[kind]):
 			if _orbs.size() >= MAX_ORBS:
 				return n
-			var node = attack_fx.spawn(GFX[kind], Transform3D(Basis.IDENTITY, from), self, true) # Maßstab = DedaultScale
+			var node = attack_fx.spawn(GFX[kind], Transform3D(Basis.IDENTITY, from)) # Maßstab = DedaultScale
 			if node == null:
 				break
 			var deg = TAU * randf()

@@ -18,6 +18,7 @@ extends Node
 
 const PLAYER = "res://addons/PWE-Manager/ECM/angelica_player.gd"
 const LocalPlayer = preload("local_player.gd")
+const FwGfx = preload("res://addons/PWE-Manager/Runtime/fw_gfx.gd")
 const ModelLight = preload("res://addons/PWE-Manager/ECM/angelica_model_light.gd")
 const FOV = 30.0
 const TURN_SPEED = 120.0 # Grad je Sekunde
@@ -30,10 +31,12 @@ var viewport: SubViewport
 var camera: Camera3D
 var pivot: Node3D
 var model # angelica_player.gd
+var fx = null # Effekt-Manager dieser eigenen 3D-Welt (GFX der Ausrüstung)
 var screen_x = 0.5
 var close_up = false
 var warnings: Array = []
 var _data_root = ""
+var _active = true
 var _key = ""
 var _turn = 0
 var _zoom_dir = 0
@@ -88,6 +91,9 @@ func show_char(race: int, gender: int, cls: int, look: Dictionary) -> String:
 	clear()
 	if model == null:
 		model = load(PLAYER).new(_data_root)
+		fx = FwGfx.world_manager(viewport, model.importer)
+		if fx != null:
+			fx.set_process(_active)
 	var err = model.build(race, gender, cls, look)
 	_take_warnings()
 	if err != "":
@@ -105,6 +111,9 @@ func set_equipment(equip: Dictionary) -> void:
 
 func set_active(on: bool) -> void:
 	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS if on else SubViewport.UPDATE_DISABLED
+	_active = on
+	if fx != null:
+		fx.set_process(on) # Fenster zu: ihre Effekte ruhen
 
 func clear() -> void:
 	_key = ""
