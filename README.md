@@ -190,6 +190,14 @@ an editor plugin that reads the original game data, plus a playable client/serve
   entry *GFX Ausführen* and the import of a single `.gfx` as a scene no longer exist; the button in *ECM-GFX-MAP* now opens an
   effect in the **GFX-Player**, which can also put it into the open scene. Maps that were imported before 2026-12-23 have to be
   converted again (**EXPORT** or *ECM-GFX-MAP*); the game says so instead of loading forever.
+- Smoother walking with OpenGL: map tiles and NPC models now load in background threads there too, as they already did with
+  Vulkan. Loading used to block the game for every new tile and every new kind of NPC. On the same walk through Port Kalaires,
+  limited to four CPU threads like a small laptop, the red spikes in the F11 graph dropped from about 32 to 9 – 17 per
+  minute. (Threaded loading used to freeze the OpenGL client; the cause was a deadlock in Godot 4.7, which the tile loader
+  now avoids.)
+- Fixed a 75 ms hitch with OpenGL when the first larger effect model or the first lamp came into view. The graphics driver only
+  finishes a shader when it is drawn for the first time; the loading screen now looks around once, with and without a light, so
+  this happens there. It costs about one second when you first enter the world.
 - Needs a new **EXPORT** (the effect packs have a new version, and all models and maps are converted again).
 
 **Settings**
