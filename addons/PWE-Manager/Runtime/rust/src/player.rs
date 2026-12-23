@@ -191,7 +191,7 @@ impl FwGfxPlayer {
                 // Blitz 150 / 152: Ecken aller Vierecke im Raum der GFX
                 let mut q = Quad::default();
                 let g_scale = world.basis.col_a().length();
-                crate::ltn::lightning_quads(lt, self.time_ms as f32, p.global_loop, cam, g_scale, 1.0, &mut q, &mut |qd: &Quad| {
+                crate::ltn::lightning_quads(lt, self.time_ms as f32, p.global_loop, cam, g_scale, 1.0, None, &mut q, &mut |qd: &Quad| {
                     for k in 0..4 {
                         out.push(Vector3::new(qd.pos[k][0], qd.pos[k][1], qd.pos[k][2]));
                     }
@@ -292,6 +292,7 @@ pub fn element_info(p: &Program, i: usize) -> VarDictionary {
             put(&mut d, "src_one", e.has(EL_SRC_ONE));
             put(&mut d, "z_off", e.has(EL_NO_ZTEST));
             put(&mut d, "warp", e.has(EL_WARP));
+            put(&mut d, "gpu", crate::ltn::on_gpu(e)); // G5: der Effekt-Manager zeichnet ihn im Partikel-Shader
             put(&mut d, "priority", e.priority as i64);
             return d;
         }

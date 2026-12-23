@@ -21,12 +21,16 @@
 //       Partikel-Elements, Zeile trail_row (TRAIL_MARK), ein Platz ist ein Stück am Band eines Partikels - seine Bahn rechnet
 //       eval_particle des Shaders. 神族水之乐章地面风.gfx kostete auf dem Prozessor 3,1 ms je Bild.
 //   Ringe 140 und Paraboloide 190 (G5): nur eine Zeile (ring_row, RING_MARK), ohne Block; ein Platz ist ein Segment.
+//   Blitze 150 / 152 (G5): Zeile ltn_row (LTN_MARK), dazu je Bild ihre Punkte hinter den Lage-Geschichten (ltn_data: Kopf von
+//       3 Texeln, dann je Paar Ort und w); ein Platz ist ein Viereck zwischen zwei Paaren. Das Teure, das Rauschen der Punkte
+//       (ltn.rs build_path), rechnet der Prozessor nur je neuem Pfad (Interval, meist 100 ms) und behält es (PathCache).
 // Prozessor je Bild: eine Zeile je Emitter statt je Partikel - unabhängig von der Pool-Größe.
 
 use godot::classes::image::Format as ImgFormat;
 use godot::classes::rendering_server::{MultimeshTransformFormat, ShadowCastingSetting};
 use godot::classes::{Image, ImageTexture, Material, RenderingServer};
 use godot::prelude::*;
+use std::collections::HashMap;
 
 use crate::program::*;
 
@@ -40,6 +44,9 @@ pub const GRID_MARK: f32 = -2.0; // Zeile eines Gitters (Texel 0.w; Partikel: Ve
 pub const RIBBON_MARK: f32 = -3.0; // Zeile eines Bands 110
 pub const TRAIL_MARK: f32 = -4.0; // Zeile der Bänder an den Partikeln eines Elements
 pub const RING_MARK: f32 = -5.0; // Zeile eines Rings 140 / Paraboloids 190
+pub const LTN_MARK: f32 = -6.0; // Zeile eines Blitzes 150 / 152
+pub const LTN_HEAD: usize = 3; // Texel vor den Punkten eines Blitzes
+const PATHS_MAX: usize = 2048; // so viele Blitz-Pfade je Hälfte des Speichers (meist 20 Punkte zu 16 Byte)
 const MIN_INSTANCES: usize = 256;
 
 type T4 = [f32; 4];
@@ -135,6 +142,85 @@ pub fn ring_reach(r: &Ring, st: &crate::ring::RingState) -> f32 {
         (st.r_bot.abs().max(st.r_top.abs()), st.y_bot.abs().max(st.y_top.abs()))
     };
     (a * a + b * b).sqrt()
+}
+
+// G5: Zeile eines Blitzes (ltn.rs LtnState): 0 (erster Platz, Versatz seiner Daten hinter den Zeilen, Vierecke, LTN_MARK),
+// 1 (Elementzeit ms, Schalter: 1 gebogen / 2 UseNormal / 4 UVExchg / 8 Schweif blendet aus, aktive Zeit ms, ms je Punkt),
+// 2 - 4 Lage in der Welt, 5 Farbe (samt Alpha der GFX), 6 Bildkoordinaten, 7 (Breite Anfang, Ende, Mitte, Leben der Punkte ms)
+pub fn ltn_row(l: &Lightning, st: &crate::ltn::LtnState, slots: usize, data_off: usize, gfx_alpha: f32, world: &Transform3D) -> [T4; EMIT_ROW] {
+    let m = world.basis.rows;
+    let o = world.origin;
+    let c = st.color;
+    let bent = crate::ltn::curved(l);
+    let per = crate::ltn::grow_step(l);
+    let flags = if bent { 1.0 } else { 0.0 } + if bent && l.lt(LT_USE_NORMAL) { 2.0 } else { 0.0 }
+        + if l.has(EL_UV_EXCHG) { 4.0 } else { 0.0 } + if l.lt(LT_TAIL_FADE) && per > 0.0 { 8.0 } else { 0.0 };
+    [
+        [slots as f32, data_off as f32, (st.pairs - 1) as f32, LTN_MARK],
+        [st.t_el, flags, st.lx_t, per],
+        [m[0].x, m[0].y, m[0].z, o.x],
+        [m[1].x, m[1].y, m[1].z, o.y],
+        [m[2].x, m[2].y, m[2].z, o.z],
+        [c[0].max(0.0), c[1].max(0.0), c[2].max(0.0), c[3] * gfx_alpha],
+        st.uv,
+        [l.width[0] * st.scale, l.width[1] * st.scale, l.width[2] * st.scale, crate::ltn::verts_life(l)],
+    ]
+}
+
+// Daten eines Blitzes: (Alpha Anfang, Ende, Mitte, erster gezeigter Punkt), (Kamera im Raum der GFX bzw. Normal, Versatz unten),
+// (Richtung am ersten Paar, Versatz oben), dann die Paare (ltn.rs points)
+pub fn ltn_data(l: &Lightning, st: &crate::ltn::LtnState, path: &crate::ltn::Path, cam: [f32; 3], out: &mut Vec<T4>) {
+    let side = crate::ltn::sides(l);
+    let face = if crate::ltn::curved(l) && l.lt(LT_USE_NORMAL) { l.normal } else { cam };
+    let at = out.len();
+    out.push([l.alpha[0], l.alpha[1], l.alpha[2], st.first as f32]);
+    out.push([face[0], face[1], face[2], side[0]]);
+    out.push([0.0; 4]);
+    let d = crate::ltn::points(l, st, path, cam, out);
+    out[at + 2] = [d[0], d[1], d[2], side[1]];
+}
+
+// Kugel um einen Blitz samt halber Breite (Mitte, Radius) im Raum der GFX
+pub fn ltn_sphere(l: &Lightning, st: &crate::ltn::LtnState, path: &crate::ltn::Path) -> (Vector3, f32) {
+    let side = crate::ltn::sides(l);
+    let wide = l.width.iter().fold(0.0f32, |a, w| a.max(w.abs())) * st.scale.abs() * side[0].abs().max(side[1].abs());
+    if crate::ltn::curved(l) {
+        return (Vector3::new(path.center[0], path.center[1], path.center[2]), path.radius + wide);
+    }
+    let (a, b) = (Vector3::new(st.vs[0], st.vs[1], st.vs[2]), Vector3::new(st.ve[0], st.ve[1], st.ve[2]));
+    ((a + b) * 0.5, (b - a).length() * 0.5 + path.radius * st.amp.abs() + wide)
+}
+
+// Pfade der Blitze (Vorlage, Blitz, Anfang im Rauschen, Wellen) -> Punkte: gelten für alle Instanzen einer Vorlage und kehren bei
+// jedem Durchlauf wieder. Zwei Hälften: ist die neue voll, wird sie zur alten; was noch gebraucht wird, wandert zurück - so
+// rechnet nie ein Bild alle Pfade auf einmal neu
+#[derive(Default)]
+pub struct PathCache {
+    new: HashMap<(u32, u32, u32, u32), crate::ltn::Path>,
+    old: HashMap<(u32, u32, u32, u32), crate::ltn::Path>,
+    pub built: i64, // je gerechnete Pfade
+}
+
+impl PathCache {
+    pub fn get(&mut self, tpl: usize, index: usize, l: &Lightning, st: &crate::ltn::LtnState) -> &crate::ltn::Path {
+        let key = (tpl as u32, index as u32, st.f_start.to_bits(), st.fwaves.to_bits());
+        if !self.new.contains_key(&key) {
+            let path = self.old.remove(&key).unwrap_or_else(|| {
+                self.built += 1;
+                crate::ltn::build_path(l, st.f_start, st.fwaves)
+            });
+            if self.new.len() >= PATHS_MAX {
+                self.old = std::mem::take(&mut self.new);
+            }
+            self.new.insert(key, path);
+        }
+        &self.new[&key]
+    }
+
+    pub fn clear(&mut self) {
+        self.new.clear();
+        self.old.clear();
+    }
 }
 
 // G5: Kugel um alle Punkte eines Gitters (Mitte, Radius) im Raum der Punkte - Hülle des Bündels und Reichweite der Vorlage

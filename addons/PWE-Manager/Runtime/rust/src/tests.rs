@@ -1620,7 +1620,7 @@ fn lightnings() {
     let quads = |l: &Lightning, t: f32| {
         let mut q = Quad::default();
         let mut v: Vec<([[f32; 3]; 4], [[f32; 4]; 4])> = Vec::new();
-        crate::ltn::lightning_quads(l, t, gl, [0.0, 5.0, 0.0], 1.0, 1.0, &mut q, &mut |qd: &Quad| {
+        crate::ltn::lightning_quads(l, t, gl, [0.0, 5.0, 0.0], 1.0, 1.0, None, &mut q, &mut |qd: &Quad| {
             v.push(([qd.pos[0], qd.pos[1], qd.pos[2], qd.pos[3]], qd.ccol))
         });
         v
@@ -1652,8 +1652,90 @@ fn lightnings() {
     assert!((w[3].0[2][1] - 3.0).abs() < 1e-4 && (w[7].0[2][1]).abs() < 1e-4, "Zickzack: S -> E -> S");
     // nach dem Ende (einmal abgespielt) nichts
     let mut late = 0;
-    crate::ltn::lightning_quads(g, 2500.0, NO_LOOP_MS, [0.0, 5.0, 0.0], 1.0, 1.0, &mut Quad::default(), &mut |_q: &Quad| late += 1);
+    crate::ltn::lightning_quads(g, 2500.0, NO_LOOP_MS, [0.0, 5.0, 0.0], 1.0, 1.0, None, &mut Quad::default(), &mut |_q: &Quad| late += 1);
     assert_eq!(late, 0);
+}
+
+// G5: Blitz im Partikel-Shader (fw_gfx.gd ltn_vertex) aus Zeile und Daten = Vierecke des Prozessor-Wegs, alles in der Kugel
+#[test]
+fn ltn_row_like_quads() {
+    use godot::prelude::{Basis, EulerOrder, Transform3D, Vector3};
+    let c = compile(LIGHTNING);
+    let (bent, straight) = (&c.program.lightnings[0], &c.program.lightnings[1]);
+    let gl = c.program.global_loop;
+    let mut free = bent.clone(); // zur Kamera, ganze Länge, Band oben
+    free.lflags = LT_CURVED;
+    free.amplitude = 0.4;
+    free.render_side = 1;
+    free.flags |= EL_UV_EXCHG | EL_U_REV;
+    let mut plain = free.clone();
+    plain.kind = 150;
+    plain.flags |= EL_TILE | EL_V_REV;
+    plain.speed1 = 0.4;
+    let world = Transform3D::new(Basis::from_euler(EulerOrder::XYZ, Vector3::new(0.3, 1.1, -0.4)) * 1.7, Vector3::new(10.0, -4.0, 7.0));
+    let cam = [0.4f32, 5.0, 2.0];
+    let mut paths = crate::gpu::PathCache::default();
+    let ends = Some(([0.5, 0.0, 0.2], [2.0, 1.0, -3.0]));
+    let mut ext = straight.clone();
+    ext.lflags |= LT_EXT_POS;
+    for (name, l, ends) in [("152 wachsend", bent, None), ("152", &free, None), ("150 gebogen", &plain, None), ("150 gerade", straight, None),
+        ("150 Endpunkte", &ext, ends)] {
+        let t = 650.0;
+        assert!(crate::ltn::on_gpu(l), "{name}");
+        let st = crate::ltn::ltn_state(l, t, gl, 1.7, ends).expect(name);
+        let mut data = vec![[9.0f32; 4]; 7];
+        let row = crate::gpu::ltn_row(l, &st, 5, data.len(), 0.5, &world);
+        let path = paths.get(0, l as *const _ as usize, l, &st);
+        crate::gpu::ltn_data(l, &st, path, cam, &mut data);
+        let (mid, rad) = crate::gpu::ltn_sphere(l, &st, path);
+        let quads = st.pairs - 1;
+        assert_eq!(row[0], [5.0, 7.0, quads as f32, crate::gpu::LTN_MARK], "{name}");
+        assert_eq!(data.len(), 7 + crate::gpu::LTN_HEAD + st.pairs, "{name}");
+        let (r1, uvm, e7) = (row[1], row[6], row[7]);
+        let (d0, d1, d2) = (data[7], data[8], data[9]);
+        let v3 = |t: [f32; 4]| Vector3::new(t[0], t[1], t[2]);
+        let bit = |b: i32| (r1[1] as i32) & b != 0;
+        let between = |r: f32, s: f32, m: f32, e: f32| if r < 0.5 { s + (m - s) * r * 2.0 } else { m + (e - m) * (r - 0.5) * 2.0 };
+        let corner = |slot: usize, cx: f32, cy: f32| -> (Vector3, [f32; 2], f32) {
+            let i = slot + (cy + 0.5) as usize;
+            let p = data[10 + i];
+            let ratio = i as f32 / row[0][2];
+            let along = if bit(1) { ratio } else { p[3] };
+            let dir = if bit(1) && i > 0 { v3(p) - v3(data[9 + i]) } else { v3(d2) };
+            let face = if bit(2) { v3(d1) } else { v3(p) - v3(d1) };
+            let up = dir.cross(face);
+            let n = up.length();
+            let mut w = if n > 0.000001 { between(along, e7[0], e7[2], e7[1]) * (if cx > 0.5 { d1[3] } else { d2[3] }) / n } else { 0.0 };
+            if bit(1) {
+                w *= p[3];
+            }
+            let mut a = between(along, d0[0], d0[2], d0[1]);
+            if bit(8) {
+                a *= 1.0 - (r1[2] - (d0[3] + i as f32 + 1.0) * r1[3]).clamp(0.0, e7[3]) / e7[3];
+            }
+            let uv = [ratio * uvm[0] + uvm[1], cx * uvm[2] + uvm[3]];
+            let v = v3(p) + up * w;
+            let m = |k: usize| row[k][0] * v.x + row[k][1] * v.y + row[k][2] * v.z + row[k][3];
+            (Vector3::new(m(2), m(3), m(4)), if bit(4) { [uv[1], uv[0]] } else { uv }, a * row[5][3])
+        };
+        let mut slot = 0;
+        crate::ltn::lightning_quads(l, t, gl, cam, 1.7, 0.5, ends, &mut Quad::default(), &mut |qd: &Quad| {
+            for (k, c) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].iter().enumerate() {
+                let (p, uv, a) = corner(slot, c.0, c.1);
+                let q = Vector3::new(qd.pos[k][0], qd.pos[k][1], qd.pos[k][2]);
+                assert!((p - world * q).length() < 0.0002, "{name} Viereck {slot} Ecke {k}: {p} statt {}", world * q);
+                assert!((uv[0] - qd.uv[k][0]).abs() < 0.0001 && (uv[1] - qd.uv[k][1]).abs() < 0.0001, "{name} UV {uv:?} statt {:?}", qd.uv[k]);
+                assert!((a - qd.ccol[k][3]).abs() < 0.0001, "{name} Alpha {a} statt {}", qd.ccol[k][3]);
+                assert!((q - mid).length() <= rad + 0.0001, "{name}: Ecke außerhalb der Kugel");
+            }
+            slot += 1;
+        });
+        assert_eq!(slot, quads, "{name}: Vierecke");
+        assert!(slot <= crate::ltn::max_quads(l), "{name}");
+        // derselbe Pfad bis zum nächsten Neubau
+        paths.get(0, l as *const _ as usize, l, &st);
+    }
+    assert_eq!(paths.built, 5, "je Blitz ein Pfad");
 }
 
 // Modell 160 (S3d): additiv, AlphaCmp, WriteZ, Aktion mit 2 Durchläufen, blendet über 105 aus, Rad_2D, bewegt sich (100)

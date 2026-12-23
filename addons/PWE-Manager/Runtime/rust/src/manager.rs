@@ -78,7 +78,7 @@ const COST_RING: usize = 1;
 const COST_RIBBON: usize = 2;
 const COST_GRID: usize = 3;
 const COST_PARTICLE: usize = 4;
-const COST_OTHER: usize = 5; // Blitze und Bänder auf dem Prozessor (je Instanz)
+const COST_OTHER: usize = 5; // Blitze (Zeilen, Pfade) und was sonst noch auf dem Prozessor läuft
 const COST_FLUSH: usize = 6; // Bündel schreiben (Prozessor-Flächen)
 const COST_FLUSH_GPU: usize = 7; // Emitter-Tabelle und GPU-Bündel
 const COST_STATE: usize = 8; // Zeit, Lage und Alpha aller Instanzen samt ihrer Kinder (Teil A)
@@ -145,6 +145,7 @@ struct Template {
     ring_pbatch: Vec<Option<usize>>, // G5: Ringe -> GPU-Bündel
     ribbon_pbatch: Vec<Option<RibbonSlot>>, // G5: Bänder über die Grafikkarte
     grid_pbatch: Vec<Option<(usize, i32, Vector3, f32)>>, // G5: Gitter -> GPU-Bündel, Versatz seines Blocks, Kugel um seine Punkte
+    ltn_pbatch: Vec<Option<usize>>, // G5: Blitze -> GPU-Bündel
     reach_frame: u64,             // G3: Bild, in dem zuletzt eine Instanz die Partikel-Reichweite gemessen hat
     subs: Option<Vec<Option<usize>>>, // Container: Vorlage der Unter-GFX je Container (beim ersten Start gesucht)
     dummy_elems: Vec<(usize, usize)>, // DummyEle: (Partikel-Element, Dummy-Container)
@@ -263,6 +264,7 @@ pub struct FwGfxManager {
     pwarm_pending: Vec<(usize, Transform3D)>,
     quad_rid: Option<Rid>,      // Viereck der MultiMeshes
     trail_data: Vec<[f32; 4]>,  // Lage-Geschichten dieses Bilds (hinter den Emitter-Zeilen)
+    ltn_paths: gpu::PathCache,  // G5: Punkte der Blitze bis zum nächsten Neubau
     last_pslots: i64,           // im letzten Bild gezeichnete GPU-Partikel-Plätze
     frame: u64,                 // Zähler der advance()-Aufrufe
     max_level: u8,              // tiefste Ebene einer Kind-Instanz bisher
@@ -651,6 +653,12 @@ impl FwGfxManager {
                         &inst.world, cam, &pcam, scale));
                     self.cost.stop(c, COST_GRID, tpl.grid_pbatch.len());
                 }
+                if !tpl.ltn_pbatch.is_empty() {
+                    let c = self.cost.start();
+                    ext = ext.max(ltn_rows(tpl, inst.tpl, &mut self.pbatches, &mut self.trail_data, &mut self.ltn_paths, inst.time_ms,
+                        inst.once, inst.eff_alpha, inst.eff_fading, &inst.world, cam, scale, &inst.ltn_ends));
+                    self.cost.stop(c, COST_OTHER, tpl.ltn_pbatch.len());
+                }
                 let mut trail_at = None; // Platz der Lage-Geschichte dieser Instanz in der Emitter-Tabelle
                 if !tpl.ribbon_pbatch.is_empty() {
                     let c = self.cost.start();
@@ -853,6 +861,7 @@ impl FwGfxManager {
             }
         }
         self.templates.clear();
+        self.ltn_paths.clear();
         self.by_hash.clear();
         self.insts.clear();
         self.free_slots.clear();
@@ -1283,7 +1292,7 @@ impl FwGfxManager {
         self.templates.push(Template {
             path: path.to_string(), hash: h, prog, end_ms, materials: None, elem_batch: Vec::new(), batch_quads: Vec::new(), in_use: 0,
             radius: 0.0, learned_ms: 0.0, learn_need, trail_step_ms, gpu: false, elem_pbatch: Vec::new(), prog_off: Vec::new(),
-            ring_pbatch: Vec::new(), ribbon_pbatch: Vec::new(), grid_pbatch: Vec::new(),
+            ring_pbatch: Vec::new(), ribbon_pbatch: Vec::new(), grid_pbatch: Vec::new(), ltn_pbatch: Vec::new(),
             reach_frame: u64::MAX, subs: None, dummy_elems, dummy_reach: 0.0, dummy_learned_ms: 0.0, sound_streams: Vec::new(),
             model_protos: Vec::new(), model_pool: Vec::new(),
         });
@@ -1415,6 +1424,13 @@ impl FwGfxManager {
             pt.data.extend(block);
             self.prog_dirty = true;
         }
+        // G5: Blitze über dieselben Bündel, ohne Block (gpu.rs ltn_row / ltn_data)
+        let first_ltn = first_grid + ngrid;
+        let mut ltn_pbatch = Vec::new();
+        for j in 0..if gpu { self.templates[t].prog.lightnings.len() } else { 0 } {
+            let m = mats.get(first_ltn + j).cloned().flatten().filter(|_| crate::ltn::on_gpu(&self.templates[t].prog.lightnings[j]));
+            ltn_pbatch.push(m.map(|m| self.pbatch_of(&m, scenario)));
+        }
         // Vierecke je Element und Instanz: Decal 1 (Kreuz 102: 2), Partikel ihr Pool (auf der GPU: keine), Ring seine Segmente
         let per: Vec<usize> = self.templates[t].prog.decals.iter().map(|d| if d.kind == 102 { 2 } else { 1 })
             .chain(self.templates[t].prog.particles.iter().map(|q| if gpu { 0 } else { q.pool as usize }))
@@ -1444,6 +1460,10 @@ impl FwGfxManager {
                 elem_batch.push(None); // Gitter im GPU-Bündel
                 continue;
             }
+            if gpu && i >= first_ltn && crate::ltn::on_gpu(&self.templates[t].prog.lightnings[i - first_ltn]) {
+                elem_batch.push(None); // Blitz im GPU-Bündel
+                continue;
+            }
             let Some(Some(m)) = mats.get(i) else {
                 elem_batch.push(None);
                 continue;
@@ -1468,6 +1488,7 @@ impl FwGfxManager {
         tpl.ring_pbatch = ring_pbatch;
         tpl.ribbon_pbatch = ribbon_pbatch;
         tpl.grid_pbatch = grid_pbatch;
+        tpl.ltn_pbatch = ltn_pbatch;
         true
     }
 
@@ -2380,20 +2401,8 @@ fn fill(tpl: &Template, batches: &mut [Batch], cost: &mut Cost, quad: &mut Quad,
             continue;
         }
         let batch = &mut batches[*b];
-        // Endpunkte vom Spiel (ID_PARAM_LTN_POS1 / 2): Orte in der Welt, mit Pos1Enable / Pos2Enable ohne Keypoint-Lage
-        let moved = if ltn_ends.iter().any(|e| e.0 == lt.name) && lt.lt(crate::program::LT_EXT_POS) {
-            let inv = world.affine_inverse();
-            let mut l = lt.clone();
-            for e in ltn_ends.iter().filter(|e| e.0 == lt.name) {
-                let p = inv * e.2;
-                *(if e.1 == 0 { &mut l.start_pos } else { &mut l.end_pos }) = [p.x, p.y, p.z];
-            }
-            Some(l)
-        } else {
-            None
-        };
-        let lt = moved.as_ref().unwrap_or(lt);
-        crate::ltn::lightning_quads(lt, time_ms as f32, global_loop, cam_local, g_scale, gfx_alpha, quad, &mut |q: &Quad| {
+        let ends = given_ends(lt, ltn_ends, &world);
+        crate::ltn::lightning_quads(lt, time_ms as f32, global_loop, cam_local, g_scale, gfx_alpha, ends, quad, &mut |q: &Quad| {
             for k in 0..4 {
                 ext = ext.max(local(&q.pos[k]));
             }
@@ -2566,6 +2575,60 @@ fn ring_rows(tpl: &Template, pbatches: &mut [PBatch], time_ms: f64, once: bool, 
         pb.slots += ring::max_quads(r);
         let mid = Vector3::new(st.pos[0] as f32, st.pos[1] as f32, st.pos[2] as f32);
         let rad = gpu::ring_reach(r, &st);
+        pb.grow_bounds(*world * mid, rad * scale + 0.01);
+        ext = ext.max(mid.length() + rad);
+    }
+    ext
+}
+
+// Endpunkte eines geraden Blitzes vom Spiel (ID_PARAM_LTN_POS1 / 2): Orte in der Welt -> Raum der GFX, mit Pos1Enable /
+// Pos2Enable ohne Keypoint-Lage; None = StartPos / EndPos der Datei
+fn given_ends(lt: &crate::program::Lightning, ends: &[(u32, u8, Vector3)], world: &Transform3D) -> Option<([f32; 3], [f32; 3])> {
+    if !lt.lt(crate::program::LT_EXT_POS) || !ends.iter().any(|e| e.0 == lt.name) {
+        return None;
+    }
+    let inv = world.affine_inverse();
+    let mut out = (lt.start_pos, lt.end_pos);
+    for e in ends.iter().filter(|e| e.0 == lt.name) {
+        let p = inv * e.2;
+        *(if e.1 == 0 { &mut out.0 } else { &mut out.1 }) = [p.x, p.y, p.z];
+    }
+    Some(out)
+}
+
+// G5: je sichtbarem Blitz der Instanz eine Zeile der Emitter-Tabelle und seine Punkte (gpu.rs ltn_row, ltn_data) -> weitester
+// Punkt vom Ursprung der GFX (Raum der GFX)
+#[allow(clippy::too_many_arguments)]
+fn ltn_rows(tpl: &Template, t: usize, pbatches: &mut [PBatch], data: &mut Vec<[f32; 4]>, paths: &mut gpu::PathCache, time_ms: f64,
+            once: bool, alpha: f64, fading: bool, world: &Transform3D, cam: Option<Vector3>, scale: f32, ends: &[(u32, u8, Vector3)]) -> f32 {
+    let gfx_alpha = alpha as f32;
+    if gfx_alpha <= HIDE_ALPHA {
+        return 0.0;
+    }
+    let mut ext = 0.0f32;
+    let global_loop = if once { NO_LOOP_MS } else { tpl.prog.global_loop };
+    let g_scale = world.basis.col_a().length();
+    let mut view: Option<[f32; 3]> = None; // Kamera im Raum der GFX
+    for (j, (lt, b)) in tpl.prog.lightnings.iter().zip(tpl.ltn_pbatch.iter()).enumerate() {
+        let Some(b) = b else {
+            continue;
+        };
+        if fading && lt.has(EL_NO_FADE) {
+            continue;
+        }
+        let Some(st) = crate::ltn::ltn_state(lt, time_ms as f32, global_loop, g_scale, given_ends(lt, ends, world)) else {
+            continue;
+        };
+        let cam_local = *view.get_or_insert_with(|| {
+            let l = cam.map(|c| world.affine_inverse() * c).unwrap_or(Vector3::new(0.0, 0.0, 10.0));
+            [l.x, l.y, l.z]
+        });
+        let path = paths.get(t, j, lt, &st);
+        let pb = &mut pbatches[*b];
+        pb.rows.extend_from_slice(&gpu::ltn_row(lt, &st, pb.slots, data.len(), gfx_alpha, world));
+        pb.slots += st.pairs - 1;
+        gpu::ltn_data(lt, &st, path, cam_local, data);
+        let (mid, rad) = gpu::ltn_sphere(lt, &st, path);
         pb.grow_bounds(*world * mid, rad * scale + 0.01);
         ext = ext.max(mid.length() + rad);
     }

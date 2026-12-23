@@ -825,6 +825,37 @@ vec3 ring_vertex(int R, int slot, vec2 corner, out vec4 color, out vec2 uv) {
 	return xfp(em(R + 2), em(R + 3), em(R + 4), v);
 }
 
+// Anfang -> Mitte -> Ende (v = Anfang, Ende, Mitte)
+float ltn_mid(float t, vec3 v) {
+	return t < 0.5 ? mix(v.x, v.z, t * 2.0) : mix(v.z, v.y, (t - 0.5) * 2.0);
+}
+
+// Blitz 150 / 152 (G5, gpu.rs ltn_row / ltn_data; Vergleichsrechnung ltn.rs lightning_quads): Ecke des Vierecks slot
+vec3 ltn_vertex(int R, int D, int slot, vec2 corner, out vec4 color, out vec2 uv) {
+	vec4 r1 = em(R + 1); // Elementzeit, Schalter, aktive Zeit, ms je Punkt
+	vec4 uvm = em(R + 6);
+	vec4 e7 = em(R + 7); // Breiten, Leben der Punkte
+	vec4 d0 = em(D); // Alphas, erster gezeigter Punkt
+	vec4 d1 = em(D + 1); // Kamera im Raum der GFX bzw. Normal, Versatz unten
+	vec4 d2 = em(D + 2); // Richtung am ersten Paar, Versatz oben
+	bool bent = bit(r1.y, 1);
+	int i = slot + int(corner.y + 0.5);
+	vec4 p = em(D + 3 + i);
+	float ratio = float(i) / em(R).z;
+	float along = bent ? ratio : p.w;
+	vec3 dir = bent && i > 0 ? p.xyz - em(D + 2 + i).xyz : d2.xyz;
+	vec3 up = cross(dir, bit(r1.y, 2) ? d1.xyz : p.xyz - d1.xyz);
+	float l = length(up);
+	up = l > 0.000001 ? up * ((bent ? p.w : 1.0) / l) : vec3(0.0);
+	float alpha = ltn_mid(along, d0.xyz);
+	if (bit(r1.y, 8)) alpha *= 1.0 - clamp(r1.z - (d0.w + float(i) + 1.0) * r1.w, 0.0, e7.w) / e7.w;
+	color = em(R + 5);
+	color.a = clamp(color.a * alpha, 0.0, 1.0);
+	uv = vec2(ratio, corner.x) * uvm.xz + uvm.yw;
+	if (bit(r1.y, 4)) uv = uv.yx;
+	return xfp(em(R + 2), em(R + 3), em(R + 4), p.xyz + up * (ltn_mid(along, e7.xyz) * (corner.x > 0.5 ? d1.w : d2.w)));
+}
+
 void vertex() {
 	v_alive = 0.0;
 	v_dis_t = 0.0;
@@ -849,7 +880,8 @@ void vertex() {
 	bool band = r0.w < -3.5 && r0.w > -4.5; // Bänder an Partikeln (ptrail.rs): Partikel-Element im Block des Bands
 	if (r0.w < -1.5 && !band) {
 		if (used) {
-			if (r0.w < -4.5) world = ring_vertex(R, si, UV, v_color, v_uv);
+			if (r0.w < -5.5) world = ltn_vertex(R, int(em(0).x) + P, si, UV, v_color, v_uv);
+			else if (r0.w < -4.5) world = ring_vertex(R, si, UV, v_color, v_uv);
 			else if (r0.w < -2.5) world = ribbon_vertex(R, P, si, UV, v_color, v_uv);
 			else world = grid_vertex(R, P, si, UV, v_color, v_uv);
 			v_dis_t = r1.x;{TL3}
@@ -1210,7 +1242,7 @@ static func _dress(player: Node3D, key: String, textures: Callable) -> Node3D:
 # Material über alle GFX (C3: der Manager zeichnet je Material ein Bündel). Eine Textur, die es in den Spieldaten nicht gibt
 # (49 Dateien, 132 GFX), hält nichts auf: das Original zeichnet dann weiß mal Farbe (A3DGFXRenderSlotMan::RegisterSlot PS_NO_TEX,
 # m_pNoTex) wie die Knoten. strict: lädt eine vorhandene nicht, [] (der Manager spielt die GFX dann nicht)
-# gpu_particles (G3 / G5, Effekt-Manager): Partikel (120 - 125), Gitter, Bänder und Ringe (element_info "gpu") bekommen den GPU-Shader
+# gpu_particles (G3 / G5, Effekt-Manager): Partikel (120 - 125), Gitter, Bänder, Ringe und Blitze (element_info "gpu") bekommen den GPU-Shader
 # (PARTICLE_SHADER)
 static func element_materials(infos: Array, textures: Callable = Callable(), strict: bool = false,
 		gpu_particles: bool = false) -> Array:

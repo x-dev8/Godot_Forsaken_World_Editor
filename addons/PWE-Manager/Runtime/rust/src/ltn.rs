@@ -8,6 +8,10 @@
 //   gerade 150   StartPos -> EndPos in der Lage des Keypoints (Pos1Enable / Pos2Enable: wie sie sind), LightNum Blitze im
 //                Zickzack; Ausschlag und Wellen in m der Welt (durch den Maßstab der GFX)
 //   gebogen 152  wie 150 gebogen, dazu nachwachsende Punkte, Schweif, Band oben / mittig / unten
+// Aufteilung (G5): ltn_state = Zustand zu einer Zeit, build_path = die zitternden Punkte mit dem Rauschen (gelten bis zum
+// nächsten Neubau, Interval ms), lightning_quads = Vierecke daraus auf dem Prozessor (Abspieler, Vergleich). Der
+// Effekt-Manager behält die Pfade und lässt den Rest den Partikel-Shader rechnen (gpu.rs ltn_block / ltn_row, fw_gfx.gd
+// ltn_vertex).
 
 use crate::eval::{elem_time, Quad};
 use crate::kpeval;
@@ -176,234 +180,296 @@ fn iup(l: &Lightning, k: usize) -> V3 {
     l.curve[k * 3 + 2]
 }
 
-// Vierecke des Blitzes zur GFX-Zeit active (ms) im Raum der GFX; cam = Kamera im Raum der GFX, g_scale = Maßstab der GFX
-// in der Welt (gerader Blitz: Ausschlag in m der Welt), gfx_alpha schon mit DefaultAlpha. out bekommt jedes Viereck (Farbe
-// je Ecke).
-#[allow(clippy::too_many_arguments)]
-pub fn lightning_quads(l: &Lightning, active: f32, global_loop: f32, cam: V3, g_scale: f32, gfx_alpha: f32, q: &mut Quad,
-                       out: &mut dyn FnMut(&Quad)) {
-    q.warp_tl = false; // Blitze kennen keinen Warp (A3DGFXLightning ohne DrawToBuffer)
+// Zustand eines Blitzes zu einer Zeit
+pub struct LtnState {
+    pub t_el: f32,       // ms seit StartTime
+    pub color: [f32; 4], // Farbe des Keypoints (Alpha ohne das der GFX)
+    pub scale: f32,      // Scale des Keypoints (Breite)
+    pub f_start: f32,    // Anfang im Rauschen: je Pfad-Neubau (Interval ms) eine ganze Zahl 0 .. 1022
+    pub fwaves: f32,     // Wellen über die ganze Länge
+    pub first: usize,    // 152: erster gezeigter Punkt
+    pub pairs: usize,    // Punktpaare (Vierecke + 1), mindestens 2
+    pub lx_t: f32,       // 152: aktive Zeit in ms (nachwachsende Punkte, Schweif)
+    pub vs: V3,          // gerade: Anfang und Ende im Raum der GFX, Ausschlag
+    pub ve: V3,
+    pub amp: f32,
+    pub uv: [f32; 4],    // Bildkoordinaten: (Anteil * x + y, unten 1 / oben 0 * z + w), danach Tausch
+}
+
+pub fn curved(l: &Lightning) -> bool {
+    l.lt(LT_CURVED) && l.curve.len() == (l.segs as usize + 1) * 3
+}
+
+// 152 gebogen (A3DGFXLightningEx): Zeit je nachwachsendem Punkt in ms, 0 = wächst nicht
+pub fn grow_step(l: &Lightning) -> f32 {
+    if l.kind == 152 && curved(l) && l.lt(LT_APPEND) {
+        (l.kp0_span / (l.segs + 1) as f32).trunc()
+    } else {
+        0.0
+    }
+}
+
+pub fn verts_life(l: &Lightning) -> f32 {
+    l.verts_life.max(1.0)
+}
+
+// Versatz des Bands unten / oben in Breiten: 150 mittig, 152 nach renderside
+pub fn sides(l: &Lightning) -> [f32; 2] {
+    match if l.kind == 152 && curved(l) { l.render_side } else { 0 } {
+        1 => [0.0, 2.0],
+        2 => [-2.0, 0.0],
+        _ => [-1.0, 1.0],
+    }
+}
+
+// Rechnet der Effekt-Manager ihn im Partikel-Shader?
+pub fn on_gpu(l: &Lightning) -> bool {
+    valid(l) && !l.keypoints.is_empty() && l.lt(LT_CURVED) == curved(l)
+}
+
+// g_scale = Maßstab der GFX in der Welt (gerader Blitz: Ausschlag in m der Welt), ends = Anfang und Ende vom Spiel (Raum der GFX)
+// statt StartPos / EndPos. None: er zeichnet gerade nichts
+pub fn ltn_state(l: &Lightning, active: f32, global_loop: f32, g_scale: f32, ends: Option<(V3, V3)>) -> Option<LtnState> {
     if !valid(l) || l.keypoints.is_empty() {
-        return;
+        return None;
     }
     let cur = elem_time(l.start, l.total, l.repeat, l.delay, active, global_loop);
     if !(l.has(EL_ENDLESS) || (cur >= l.start && cur <= l.total)) {
-        return;
+        return None;
     }
     let elapsed = (cur - l.start).max(0.0);
-    q.t_el = elapsed; // S3f: Elementzeit (Pixel-Shader)
     let mut st = kpeval::evaluate(&l.keypoints, elapsed as f64);
     if !crate::bind::apply(l.bind.as_deref(), &mut st, active as f64, global_loop as f64) {
-        return; // BindEle: Ziel nicht aktiv
+        return None; // BindEle: Ziel nicht aktiv
     }
-    let k_scale = st.scale as f32;
-    let k_color = st.color.map(|v| v as f32);
-    let curved = l.lt(LT_CURVED) && l.curve.len() == (l.segs as usize + 1) * 3;
-
     // Pfad-Neubau alle Interval ms
-    let noise = Noise { seed: l.seed as f32, buf: l.buf_len.max(1.0), amp: l.noise_amp, wave: l.noise_wave, pers: l.persistence,
-        oct: l.octaves as i32 };
-    let interval = l.interval.max(50.0);
-    let epoch = (elapsed / interval).floor();
-    let f_start = (ltn_rnd(epoch, noise.seed) * 1023.0).floor();
-    let mut amp = l.amplitude;
+    let epoch = (elapsed / l.interval.max(50.0)).floor();
     let segs = l.segs as usize;
-    let sf = segs as f32;
-    let (w_start, w_end, w_mid) = (l.width[0] * k_scale, l.width[1] * k_scale, l.width[2] * k_scale);
-    let (a_start, a_end, a_mid) = (l.alpha[0], l.alpha[1], l.alpha[2]);
-    let use_normal = l.lt(LT_USE_NORMAL);
-    let face = |p: V3| if use_normal { l.normal } else { sub(p, cam) };
-
-    let mut pairs: Vec<Pair> = Vec::with_capacity(segs * l.light_num as usize + 1);
-    // Versatz unten / oben (in Breiten): 150 mittig, 152 nach renderside
-    let mut offs = [-1.0f32, 1.0];
-    if l.kind == 152 && curved {
-        // --- A3DGFXLightningEx: aktive Zeit (ResetLoopEnd: je Wiederholung neu), nachwachsende Punkte, Schweif ---
-        let lx_t = if l.total <= 0.0 || l.has(EL_ENDLESS) {
-            elapsed
-        } else {
-            let t_g = if l.repeat >= 0.0 { gmod(active, global_loop.max(0.001)) } else { active };
-            let t_s = (t_g - l.start).max(0.0);
-            let loop_active = (l.total - l.start).max(0.001);
-            let loop_full = loop_active + l.delay.max(0.0);
-            let mut lx_loop = (t_s / loop_full).floor();
-            let lx_in = gmod(t_s, loop_full).min(loop_active);
-            if l.repeat >= 0.0 {
-                lx_loop = lx_loop.min(l.repeat - 1.0);
-            }
-            if l.lt(LT_RESET_LOOP) { lx_in } else { lx_loop * loop_active + lx_in }
-        };
-        let life = l.verts_life.max(1.0);
-        let n_pairs = segs + 1;
-        let mut first = 0usize;
-        let mut count = n_pairs as i64;
-        let mut per = 0.0f32;
-        let grow = l.lt(LT_APPEND);
-        if grow {
-            per = (l.kp0_span / n_pairs as f32).trunc();
-            if per <= 0.0 {
-                count = 0;
+    let mut out = LtnState {
+        t_el: elapsed,
+        color: st.color.map(|v| v as f32),
+        scale: st.scale as f32,
+        f_start: (ltn_rnd(epoch, l.seed as f32) * 1023.0).floor(),
+        fwaves: 0.0,
+        first: 0,
+        pairs: segs + 1,
+        lx_t: 0.0,
+        vs: [0.0; 3],
+        ve: [0.0; 3],
+        amp: l.amplitude,
+        uv: uv_map(l, elapsed),
+    };
+    if curved(l) {
+        out.fwaves = l.curve_len / l.wave_len.max(0.000001);
+        if l.kind == 152 {
+            // A3DGFXLightningEx: aktive Zeit (ResetLoopEnd: je Wiederholung neu), nachwachsende Punkte, Schweif
+            out.lx_t = if l.total <= 0.0 || l.has(EL_ENDLESS) {
+                elapsed
             } else {
-                let added = (n_pairs as f32).min((lx_t / per).floor()) as i64;
+                let t_g = if l.repeat >= 0.0 { gmod(active, global_loop.max(0.001)) } else { active };
+                let t_s = (t_g - l.start).max(0.0);
+                let loop_active = (l.total - l.start).max(0.001);
+                let loop_full = loop_active + l.delay.max(0.0);
+                let mut lx_loop = (t_s / loop_full).floor();
+                let lx_in = gmod(t_s, loop_full).min(loop_active);
+                if l.repeat >= 0.0 {
+                    lx_loop = lx_loop.min(l.repeat - 1.0);
+                }
+                if l.lt(LT_RESET_LOOP) { lx_in } else { lx_loop * loop_active + lx_in }
+            };
+            if l.lt(LT_APPEND) {
+                let per = grow_step(l);
+                if per <= 0.0 {
+                    return None;
+                }
+                let added = ((segs + 1) as f32).min((out.lx_t / per).floor()) as i64;
                 if l.lt(LT_TAIL_GONE) {
-                    first = ((lx_t - life) / per).floor().max(0.0) as usize;
+                    out.first = ((out.lx_t - verts_life(l)) / per).floor().max(0.0) as usize;
                 }
-                count = (added - first as i64).max(0);
+                out.pairs = (added - out.first as i64).max(0) as usize;
             }
-        }
-        if count <= 0 {
-            return;
-        }
-        let count = count as usize;
-        let fwaves = l.curve_len / l.wave_len.max(0.000001);
-        let fseg = fwaves / sf;
-        let k0 = first.min(segs);
-        let rand_pos = |k: usize| -> V3 {
-            let fin = k as f32 / sf;
-            let x = f_start + k as f32 * fseg;
-            let qr = quat_axis(idir(l, k + 1), noise.perlin(x, 0.0) * TAU);
-            add(ipos(l, k + 1), mul(quat_rot(qr, iup(l, k)), ltn_filter(l.filter, fin, noise.perlin(x, 1.0)) * amp))
-        };
-        let mut last = ipos(l, k0);
-        let mut last_up = safe_norm(cross(idir(l, k0), face(last)));
-        for vis in 0..count {
-            if vis > 0 {
-                let nidx = k0 + vis;
-                let p = if vis == count - 1 { ipos(l, nidx) } else { rand_pos(nidx) };
-                let mut nu = safe_norm(cross(sub(p, last), face(p)));
-                if dot(nu, last_up) < 0.0 {
-                    nu = mul(nu, -1.0);
-                }
-                last = p;
-                last_up = nu;
-            }
-            let ratio = if count > 1 { vis as f32 / (count - 1) as f32 } else { 0.0 };
-            let (width, mut alpha) = if vis == 0 {
-                (w_start, a_start)
-            } else if vis == count - 1 {
-                (w_end, a_end)
-            } else {
-                (ltn_mid(ratio, w_start, w_mid, w_end), ltn_mid(ratio, a_start, a_mid, a_end))
-            };
-            if l.lt(LT_TAIL_FADE) && grow && per > 0.0 {
-                let age = (lx_t - (k0 + vis + 1) as f32 * per).clamp(0.0, life);
-                alpha *= 1.0 - age / life;
-            }
-            pairs.push(Pair { pos: last, up: last_up, width, alpha, ratio });
-        }
-        offs = match l.render_side {
-            1 => [0.0, 2.0],
-            2 => [-2.0, 0.0],
-            _ => [-1.0, 1.0],
-        };
-    } else if curved {
-        // --- RenderCurveMethod: entlang des Kurvenpfads, ohne Keypoint-Lage ---
-        let fwaves = l.curve_len / l.wave_len.max(0.000001);
-        let fseg = fwaves / sf;
-        let last_pair = (segs * l.light_num as usize) as f32;
-        let mut last = ipos(l, 0);
-        let mut last_up = safe_norm(cross(idir(l, 0), face(last)));
-        for i in 0..=segs {
-            if i > 0 {
-                let p = if i >= segs {
-                    ipos(l, segs)
-                } else {
-                    let k = i - 1;
-                    let fin = k as f32 / sf;
-                    let x = f_start + k as f32 * fseg;
-                    let qr = quat_axis(idir(l, k + 1), noise.perlin(x, 0.0) * TAU);
-                    add(ipos(l, k + 1), mul(quat_rot(qr, iup(l, k)), ltn_filter(l.filter, fin, noise.perlin(x, 1.0)) * amp))
-                };
-                let mut nu = safe_norm(cross(sub(p, last), face(p)));
-                if dot(nu, last_up) < 0.0 {
-                    nu = mul(nu, -1.0);
-                }
-                last = p;
-                last_up = nu;
-            }
-            let ratio = i as f32 / last_pair;
-            let (width, alpha) = if i == 0 {
-                (w_start, a_start)
-            } else if i == segs {
-                (w_end, a_end)
-            } else {
-                (ltn_mid(ratio, w_start, w_mid, w_end), ltn_mid(ratio, a_start, a_mid, a_end))
-            };
-            pairs.push(Pair { pos: last, up: last_up, width, alpha, ratio });
         }
     } else {
-        // --- gerade: GetTranMatrix(kp); Pos1Enable / Pos2Enable: Positionen wie sie sind ---
-        let k_dir = st.dir.map(|v| v as f32);
+        // gerade: GetTranMatrix(kp); Pos1Enable / Pos2Enable: Positionen wie sie sind
+        let rot = quat_mul(st.dir.map(|v| v as f32), quat_axis([0.0, 0.0, 1.0], st.rad as f32));
         let k_pos = st.pos.map(|v| v as f32);
-        let rot = quat_mul(k_dir, quat_axis([0.0, 0.0, 1.0], st.rad as f32));
+        let (s, e) = ends.unwrap_or((l.start_pos, l.end_pos));
         let ext = l.lt(LT_EXT_POS);
-        let vs = if ext { l.start_pos } else { add(quat_rot(rot, l.start_pos), k_pos) };
-        let ve = if ext { l.end_pos } else { add(quat_rot(rot, l.end_pos), k_pos) };
-        let d = sub(ve, vs);
-        let dist = length(d);
-        let dir = safe_norm(d);
-        let up = calc_vert_vec(dir);
-        // Angelica rechnet den geraden Blitz in Weltkoordinaten: Abstand und Ausschlag in m der Welt
+        out.vs = if ext { s } else { add(quat_rot(rot, s), k_pos) };
+        out.ve = if ext { e } else { add(quat_rot(rot, e), k_pos) };
+        // Angelica rechnet den geraden Blitz in Weltkoordinaten: Abstand und Ausschlag in m der Welt. Gerundet, damit eine
+        // gedrehte GFX (Maßstab mit Rundungsfehlern) ihren Pfad behält
         let w_scale = g_scale.max(0.000001);
-        amp /= w_scale;
-        let fwaves = dist * w_scale / l.wave_len.max(0.000001);
-        let fseg = fwaves / sf;
-        let n = segs * l.light_num as usize;
-        let last_pair = n as f32;
-        for i in 0..=n {
-            let n_mod = i % (segs * 2);
-            let ratio = i as f32 / last_pair;
-            let pair = if n_mod == 0 {
-                Pair { pos: vs, up: safe_norm(cross(dir, sub(vs, cam))), width: w_start, alpha: a_start, ratio }
-            } else if n_mod == segs {
-                Pair { pos: ve, up: safe_norm(cross(dir, sub(ve, cam))), width: w_end, alpha: a_end, ratio }
-            } else {
-                // Zickzack: gerade Blitze laufen S -> E, ungerade E -> S
-                let n_mod_seg = i % segs;
-                let portion = (if (i / segs) % 2 == 1 { segs - n_mod_seg } else { n_mod_seg }) as f32 / sf;
-                let n_count = i - ((i - 1) / segs + 1);
-                let fin = n_count as f32 / sf;
-                let x = f_start + n_count as f32 * fseg;
-                let rand_up = quat_rot(quat_axis(dir, noise.perlin(x, 0.0) * TAU), up);
-                let pos = add(add(vs, mul(dir, portion * dist)), mul(rand_up, ltn_filter(l.filter, fin, noise.perlin(x, 1.0)) * amp));
-                Pair {
-                    pos,
-                    up: safe_norm(cross(dir, sub(pos, cam))),
-                    width: ltn_mid(portion, w_start, w_mid, w_end),
-                    alpha: ltn_mid(portion, a_start, a_mid, a_end),
-                    ratio,
-                }
-            };
-            pairs.push(pair);
-        }
+        out.amp /= w_scale;
+        out.fwaves = (length(sub(e, s)) * w_scale / l.wave_len.max(0.000001) * 1024.0).round() / 1024.0;
+        out.pairs = segs * l.light_num as usize + 1;
     }
-    if pairs.len() < 2 {
-        return;
-    }
+    if out.pairs < 2 { None } else { Some(out) }
+}
 
-    // Bildkoordinaten (Rahmen der Ringe): Bildfolge ab StartTime bzw. Kacheln, dann Tausch
+// Bildkoordinaten (Rahmen der Ringe): Bildfolge ab StartTime bzw. Kacheln, Spiegeln
+fn uv_map(l: &Lightning, elapsed: f32) -> [f32; 4] {
     let cols = l.tex_col.max(1.0);
     let rows = l.tex_row.max(1.0);
-    let interval_tex = l.tex_interval.max(1.0);
-    let frame = gmod((elapsed / interval_tex).floor(), cols * rows);
-    let tile = l.has(EL_TILE);
-    let shift = [elapsed / 1000.0 * l.speed1, elapsed / 1000.0 * l.speed2];
-    let uv_of = |ratio: f32, side: usize| -> [f32; 2] {
-        let cu = if l.has(EL_U_REV) { 1.0 - ratio } else { ratio };
-        let cv = if (side == 0) != l.has(EL_V_REV) { 1.0 } else { 0.0 };
-        let mut uv = if tile {
-            [cu * cols + shift[0], cv * rows + shift[1]]
-        } else {
-            [(gmod(frame, cols) + cu) / cols, ((frame / cols).floor() + cv) / rows]
-        };
-        if l.has(EL_UV_EXCHG) {
-            uv = [uv[1], uv[0]];
-        }
-        uv
+    let mut uv = if l.has(EL_TILE) {
+        [cols, elapsed / 1000.0 * l.speed1, rows, elapsed / 1000.0 * l.speed2]
+    } else {
+        let frame = gmod((elapsed / l.tex_interval.max(1.0)).floor(), cols * rows);
+        [1.0 / cols, gmod(frame, cols) / cols, 1.0 / rows, (frame / cols).floor() / rows]
     };
+    if l.has(EL_U_REV) {
+        uv = [-uv[0], uv[1] + uv[0], uv[2], uv[3]];
+    }
+    if l.has(EL_V_REV) {
+        uv = [uv[0], uv[1], -uv[2], uv[3] + uv[2]];
+    }
+    uv
+}
+
+// Die zitternden Punkte eines Pfads. Gebogen: Punkt k (0 .. Segs - 1) = Kurvenpunkt k + 1 mit Ausschlag, im Raum der GFX; Kugel
+// um Kurve und Punkte. Gerade: je Zwischenpunkt der Ausschlag (Anteil auf "oben", Anteil quer dazu) ohne Amplitude; Radius =
+// größter Ausschlag
+pub struct Path {
+    pub points: Vec<[f32; 4]>,
+    pub center: V3,
+    pub radius: f32,
+}
+
+pub fn build_path(l: &Lightning, f_start: f32, fwaves: f32) -> Path {
+    let noise = Noise { seed: l.seed as f32, buf: l.buf_len.max(1.0), amp: l.noise_amp, wave: l.noise_wave, pers: l.persistence,
+        oct: l.octaves as i32 };
+    let segs = l.segs as usize;
+    let sf = segs as f32;
+    let fseg = fwaves / sf;
+    // Drehung um den Pfad und Ausschlag am Zwischenpunkt n
+    let jitter = |n: usize| -> (f32, f32) {
+        let x = f_start + n as f32 * fseg;
+        (noise.perlin(x, 0.0) * TAU, ltn_filter(l.filter, n as f32 / sf, noise.perlin(x, 1.0)))
+    };
+    if !curved(l) {
+        let points: Vec<[f32; 4]> = (0..(segs - 1) * l.light_num as usize).map(|n| {
+            let (a, d) = jitter(n);
+            [a.cos() * d, a.sin() * d, 0.0, 0.0]
+        }).collect();
+        let radius = points.iter().map(|p| (p[0] * p[0] + p[1] * p[1]).sqrt()).fold(0.0, f32::max);
+        return Path { points, center: [0.0; 3], radius };
+    }
+    let points: Vec<[f32; 4]> = (0..segs).map(|k| {
+        let (a, d) = jitter(k);
+        let p = add(ipos(l, k + 1), mul(quat_rot(quat_axis(idir(l, k + 1), a), iup(l, k)), d * l.amplitude));
+        [p[0], p[1], p[2], 0.0]
+    }).collect();
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for p in (0..=segs).map(|k| ipos(l, k)).chain(points.iter().map(|p| [p[0], p[1], p[2]])) {
+        for a in 0..3 {
+            lo[a] = lo[a].min(p[a]);
+            hi[a] = hi[a].max(p[a]);
+        }
+    }
+    Path { points, center: mul(add(lo, hi), 0.5), radius: length(sub(hi, lo)) * 0.5 }
+}
+
+// Punktpaare des Blitzes in diesem Bild an out (Raum der GFX; cam = Kamera dort), je Paar (Ort, w). Gebogen: w = Vorzeichen
+// der Bandrichtung - das Band dreht sich von Paar zu Paar nie um mehr als 90 Grad, das geht nur der Reihe nach; gerade: w =
+// Anteil auf der Strecke Anfang -> Ende. Rückgabe: Richtung am ersten Paar (gerade: überall)
+pub fn points(l: &Lightning, st: &LtnState, path: &Path, cam: V3, out: &mut Vec<[f32; 4]>) -> V3 {
+    let segs = l.segs as usize;
+    if curved(l) {
+        // --- RenderCurveMethod / A3DGFXLightningEx: entlang des Kurvenpfads, ohne Keypoint-Lage ---
+        let ex = l.kind == 152;
+        let dir = idir(l, st.first);
+        let mut last = ipos(l, st.first);
+        let mut last_up = safe_norm(cross(dir, face(l, last, cam)));
+        out.push([last[0], last[1], last[2], 1.0]);
+        for i in 1..st.pairs {
+            let k = st.first + i;
+            let p = if i == st.pairs - 1 {
+                ipos(l, k)
+            } else {
+                // 152 nimmt den Zufallspunkt eins weiter (rand_pos(nidx) des Knoten-Shaders)
+                let q = path.points[if ex { k } else { k - 1 }];
+                [q[0], q[1], q[2]]
+            };
+            let mut nu = safe_norm(cross(sub(p, last), face(l, p, cam)));
+            let mut sign = 1.0;
+            if dot(nu, last_up) < 0.0 {
+                nu = mul(nu, -1.0);
+                sign = -1.0;
+            }
+            out.push([p[0], p[1], p[2], sign]);
+            last = p;
+            last_up = nu;
+        }
+        return dir;
+    }
+    // --- gerade: gerade Blitze laufen S -> E, ungerade E -> S (Zickzack) ---
+    let d = sub(st.ve, st.vs);
+    let dir = safe_norm(d);
+    let up = mul(calc_vert_vec(dir), st.amp);
+    let across = cross(dir, up);
+    for i in 0..st.pairs {
+        let n_mod = i % (segs * 2);
+        let (p, portion) = if n_mod == 0 {
+            (st.vs, 0.0)
+        } else if n_mod == segs {
+            (st.ve, 1.0)
+        } else {
+            let m = i % segs;
+            let portion = (if (i / segs) % 2 == 1 { segs - m } else { m }) as f32 / segs as f32;
+            let o = path.points[i - ((i - 1) / segs + 1)];
+            (add(add(st.vs, mul(d, portion)), add(mul(up, o[0]), mul(across, o[1]))), portion)
+        };
+        out.push([p[0], p[1], p[2], portion]);
+    }
+    dir
+}
+
+// Wogegen sich das Band dreht: UseNormal (nur gebogen) oder der Blick zum Punkt
+fn face(l: &Lightning, p: V3, cam: V3) -> V3 {
+    if l.lt(LT_USE_NORMAL) && curved(l) { l.normal } else { sub(p, cam) }
+}
+
+// Vierecke des Blitzes zur GFX-Zeit active (ms) im Raum der GFX; cam = Kamera im Raum der GFX, g_scale und ends wie ltn_state,
+// gfx_alpha schon mit DefaultAlpha. out bekommt jedes Viereck (Farbe je Ecke). Dieselbe Rechnung wie fw_gfx.gd ltn_vertex.
+#[allow(clippy::too_many_arguments)]
+pub fn lightning_quads(l: &Lightning, active: f32, global_loop: f32, cam: V3, g_scale: f32, gfx_alpha: f32, ends: Option<(V3, V3)>,
+                       q: &mut Quad, out: &mut dyn FnMut(&Quad)) {
+    q.warp_tl = false; // Blitze kennen keinen Warp (A3DGFXLightning ohne DrawToBuffer)
+    let Some(st) = ltn_state(l, active, global_loop, g_scale, ends) else {
+        return;
+    };
+    q.t_el = st.t_el; // S3f: Elementzeit (Pixel-Shader)
+    let mut pts = Vec::with_capacity(st.pairs);
+    let first_dir = points(l, &st, &build_path(l, st.f_start, st.fwaves), cam, &mut pts);
+    let bent = curved(l);
+    let (per, life) = (grow_step(l), verts_life(l));
+    let fade = l.lt(LT_TAIL_FADE) && per > 0.0;
+    let pairs: Vec<Pair> = (0..st.pairs).map(|i| {
+        let pos = [pts[i][0], pts[i][1], pts[i][2]];
+        let dir = if bent && i > 0 { sub(pos, [pts[i - 1][0], pts[i - 1][1], pts[i - 1][2]]) } else { first_dir };
+        let up = safe_norm(cross(dir, face(l, pos, cam)));
+        let ratio = i as f32 / (st.pairs - 1) as f32;
+        let along = if bent { ratio } else { pts[i][3] };
+        let mut alpha = ltn_mid(along, l.alpha[0], l.alpha[2], l.alpha[1]);
+        if fade {
+            let age = (st.lx_t - (st.first + i + 1) as f32 * per).max(0.0).min(life);
+            alpha *= 1.0 - age / life;
+        }
+        Pair {
+            pos,
+            up: if bent { mul(up, pts[i][3]) } else { up },
+            width: ltn_mid(along, l.width[0], l.width[2], l.width[1]) * st.scale,
+            alpha,
+            ratio,
+        }
+    }).collect();
+
+    let offs = sides(l);
     let corner = |p: &Pair, side: usize| -> (V3, [f32; 4], [f32; 2]) {
         let pos = add(p.pos, mul(p.up, p.width * offs[side]));
-        (pos, [k_color[0], k_color[1], k_color[2], p.alpha * k_color[3] * gfx_alpha], uv_of(p.ratio, side))
+        let uv = [p.ratio * st.uv[0] + st.uv[1], (if side == 0 { st.uv[2] } else { 0.0 }) + st.uv[3]];
+        (pos, [st.color[0], st.color[1], st.color[2], p.alpha * st.color[3] * gfx_alpha],
+            if l.has(EL_UV_EXCHG) { [uv[1], uv[0]] } else { uv })
     };
     q.visible = true;
     q.corners = 4;
