@@ -26,6 +26,7 @@ pub mod bind;
 pub mod compile;
 pub mod copies;
 pub mod draw;
+pub mod elmap;
 pub mod eval;
 pub mod gfxmodel;
 pub mod gpu;
@@ -360,6 +361,24 @@ impl FwGfxRuntime {
             Err(e) => compiled_dict(compile::Compiled { program: Default::default(), problems: vec![format!("Modell: {}", e)],
                 notes: vec![], subs: vec![] }),
         }
+    }
+
+    /// Je Element des Modells seine Teile im Kompilat als PackedInt32Array aus Paaren (Art, Platz) für FwGfxManager.set_hidden
+    /// (GFX-Player, elmap.rs); leer = zeichnet nichts
+    #[func]
+    fn element_map(model: VarDictionary) -> VarArray {
+        let mut out = VarArray::new();
+        if let Ok(g) = model::from_dictionary(&model) {
+            for parts in elmap::element_map(&g) {
+                let mut a = PackedInt32Array::new();
+                for (kind, j) in parts {
+                    a.push(kind as i32);
+                    a.push(j as i32);
+                }
+                out.push(&a.to_variant());
+            }
+        }
+        out
     }
 
     /// .gfx-Text (UTF-8) -> Kompilat. ok = alles nativ möglich; sonst problems (die GFX bleibt Knoten-Szene).

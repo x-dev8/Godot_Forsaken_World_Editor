@@ -2449,3 +2449,84 @@ fn modell_aktion_und_konstanten() {
     near(e[3][0], 1.0); // negatives Intervall hält den Wert davor
     near(e[4][0], 3.5); // Intervall 0: 10 je Sekunde
 }
+
+// GFX-Player (K2, elmap.rs): Element der Datei -> Teile im Kompilat, samt Dummys (Container, Band)
+#[test]
+fn element_zuordnung() {
+    use crate::elmap::{self, element_map};
+    let el = |id: i32, name: &str, more: &str| format!("GFXELEMENTID: {id}\nName: {name}\n{more}StartTime: 0\nKEYPOINTCOUNT: 1\n\
+        InterpolateMode: 0\nTimeSpan: -1\nPosition: 0, 0, 0\nColor: -1\nScale: 1\nDirection: 0, 0, 0, 1\nRad_2D: 0\nCtrlMethodCount: 0\n");
+    let decal = "SrcBlend: 5\nDestBlend: 2\nRepeatCount: 1\nRepeatDelay: 0\nTexFile: x.dds\nWidth: 1\nHeight: 1\n";
+    let part = "Quota: 5\nParticleWidth: 1\nParticleHeight: 1\nEmissionRate: 5\nTTL: 1\nAffectorCount: 0\n";
+    let src = format!("MOXTVersion: 101\nPlaySpeed: 1\nDefaultAlpha: 1\nDedaultScale: 1\nGFXELEMENTCOUNT: 7\n{}{}{}{}{}{}{}",
+        el(123, "a", &format!("TexFile: x.dds\nDummyEle: d\n{part}")), el(100, "b", decal),
+        el(200, "d", "GfxPath: sub.gfx\nIsDummy: 1\n"), el(200, "e", "GfxPath: sub2.gfx\n"), el(100, "c", decal),
+        el(110, "t", "TexFile: x.dds\nIsDummy: 1\nSegLife: 500\nOrgPos1: 0, 1, 0\nOrgPos2: 0, -1, 0\n"),
+        el(123, "g", &format!("TexFile: x.dds\nDummyEle: t\n{part}")));
+    let g = text::parse(&src);
+    let m = element_map(&g);
+    let p = compile(&src).program;
+    assert_eq!((p.decals.len(), p.particles.len(), p.containers.len(), p.ribbons.len()), (2, 2, 2, 1));
+    assert_eq!(m[0], vec![(elmap::PARTICLE, 0)]);
+    assert_eq!(m[1], vec![(elmap::DECAL, 0)]);
+    assert_eq!(m[2], vec![(elmap::CONTAINER, 0)]);
+    assert_eq!(m[3], vec![(elmap::CONTAINER, 1)]);
+    assert_eq!(m[4], vec![(elmap::DECAL, 1)]);
+    assert_eq!(m[5], vec![(elmap::RIBBON, 0)]);
+    assert_eq!(m[6], vec![(elmap::PARTICLE, 1), (elmap::RIBBON, 0)]);
+}
+
+// ... und über alle GFX (FWGX_DUMP): jedes Teil gehört zu einem Element, die Element-Art passt dazu
+#[test]
+fn element_zuordnung_alle() {
+    use crate::elmap::{self, element_map};
+    let Ok(dir) = std::env::var("FWGX_DUMP") else {
+        return;
+    };
+    let (mut n, mut leer, mut teile) = (0, 0, 0);
+    let mut stack = vec![std::path::PathBuf::from(&dir)];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let f = e.unwrap().path();
+            if f.is_dir() {
+                stack.push(f);
+                continue;
+            }
+            if !f.extension().map(|x| x.eq_ignore_ascii_case("gfx")).unwrap_or(false) {
+                continue;
+            }
+            let g = text::parse(&std::fs::read_to_string(&f).unwrap_or_default());
+            let p = crate::compile::compile_parsed(&g).program;
+            let m = element_map(&g);
+            let want = [p.decals.len(), p.particles.len(), p.rings.len(), p.ribbons.len(), p.grids.len(), p.lights.len(),
+                p.containers.iter().filter(|c| c.cflags & CO_ELEMENT == 0).count(), p.lightnings.len(), p.models.len(), p.sounds.len()];
+            let mut got = vec![std::collections::BTreeSet::new(); elmap::KINDS];
+            for (e, parts) in g.elements.iter().zip(m.iter()) {
+                leer += parts.is_empty() as usize;
+                for (kind, j) in parts {
+                    teile += 1;
+                    got[*kind].insert(*j);
+                    let fits: &[i32] = match *kind {
+                        elmap::DECAL => &[100, 101, 102],
+                        elmap::PARTICLE => &[120, 121, 122, 123, 124, 125],
+                        elmap::RING => &[140, 190],
+                        elmap::RIBBON => &[110, 180, 220, 120, 121, 122, 123, 124, 125],
+                        elmap::GRID => &[210, 211],
+                        elmap::LIGHT => &[130],
+                        elmap::CONTAINER => &[200, 140, 160, 190],
+                        elmap::LIGHTNING => &[150, 152],
+                        elmap::MODEL => &[160, 230],
+                        _ => &[170],
+                    };
+                    assert!(fits.contains(&e.id), "{}: Art {} an Element {}", f.display(), kind, e.id);
+                }
+            }
+            for k in 0..elmap::KINDS {
+                let have = if k == elmap::CONTAINER { got[k].iter().filter(|j| p.containers[**j].cflags & CO_ELEMENT == 0).count() } else { got[k].len() };
+                assert_eq!(have, want[k], "{}: Art {}", f.display(), k);
+            }
+            n += 1;
+        }
+    }
+    println!("Zuordnung: {n} GFX, {teile} Teile, {leer} Elemente ohne Teil");
+}

@@ -63,6 +63,7 @@ use crate::copies;
 use crate::draw::{Batch, HIDE_ALPHA};
 use crate::gfxmodel::{self, ModelSet};
 use crate::gpu::{self, DataTex, PBatch, EMIT_ROW, EMIT_ROWS, EMIT_W, PROG_W};
+use crate::elmap;
 use crate::eval::{self, Quad};
 use crate::head::{self, Shake};
 use crate::kpeval::{self, KpState, LightState};
@@ -132,8 +133,10 @@ struct RibbonSlot {
 
 // G5: Decals, Gitter und Ringe einer Unter-GFX als Kopien an Partikeln (copies.rs), gemeinsam für alle Instanzen
 struct CopySet {
+    tpl: usize,                       // Vorlage der Unter-GFX
     need: f32,                        // Tabellen reichen bis zu dieser Zeit einer Kopie (ms)
     elems: Vec<(usize, i32, usize)>,  // je Element: GPU-Bündel, Versatz seines Blocks, Vierecke je Kopie
+    owners: Vec<(usize, usize)>,      // ... und welches Element der Vorlage es ist (Art elmap::*, Platz)
     reach: f32,                       // weitester Punkt vom Ursprung einer Kopie
     alone: bool,                      // sonst nichts in der Unter-GFX: keine Kind-Instanzen
     frames: Vec<[f32; 4]>,            // Kopien dieses Bilds (copies.rs frame)
@@ -141,8 +144,12 @@ struct CopySet {
     hi: [f32; 3],
 }
 
+// GFX-Player (K2): in der Vorschau ausgeblendete Teile einer Vorlage, je Art (elmap::*) ihr Platz
+struct Hidden([Vec<bool>; elmap::KINDS]);
+
 struct Template {
     path: String,
+    hidden: Option<Box<Hidden>>, // set_hidden(); im Spiel immer None
     hash: u64,
     prog: Program,
     end_ms: f32,
@@ -174,6 +181,13 @@ struct Template {
     model_protos: Vec<Option<Gd<Node3D>>>,    // S3d: je Modell-Element der Halter zum Kopieren (set_models; None = kein Modell)
     model_pool: Vec<Vec<Gd<Node3D>>>,         // S3d: je Modell-Element freie Halter (Kinder des Managers, versteckt)
     model_sets: Vec<Option<ModelSet>>,        // G5: je Modell-Element seine Flächen auf der Grafikkarte (set_model_meshes)
+}
+
+impl Template {
+    // Teil j der Art kind ausgeblendet? Gerechnet wird er nicht, seine Zeit läuft weiter (alles hängt an der Uhr)
+    fn off(&self, kind: usize, j: usize) -> bool {
+        self.hidden.as_ref().is_some_and(|h| h.0[kind].get(j).copied().unwrap_or(false))
+    }
 }
 
 enum Bind {
@@ -213,6 +227,7 @@ struct Inst {
     eff_fading: bool,              // blendet aus (Elemente mit CanDoFadeOut 0 sind weg)
     // S3k: Endpunkte gerader Blitze vom Spiel (Name des Elements als Hash, 0 Anfang / 1 Ende, Ort in der Welt)
     ltn_ends: Vec<(u32, u8, Vector3)>,
+    mute: bool,                    // Unter-GFX eines ausgeblendeten Containers (set_hidden): ihre Klänge schweigen
     tint: [f32; 3],                // S3h: Farbe des Partikels an einer Element-Kopie (Ring, Modell), sonst weiß
     sounds: Vec<SoundSlot>,        // S3a: je Klang-Element der Vorlage
     shake: Option<Box<Shake>>,     // S3a: Kamerawackeln (nur oberste Instanzen mit ShakeCam)
@@ -658,7 +673,7 @@ impl FwGfxManager {
                 let tpl = &self.templates[inst.tpl];
                 if !inst.lights.is_empty() {
                     let global_loop = if inst.once { NO_LOOP_MS } else { tpl.prog.global_loop } as f64;
-                    lights_set += update_lights(&tpl.prog.lights, &mut inst.lights, inst.shown, inst.time_ms, global_loop,
+                    lights_set += update_lights(tpl, &mut inst.lights, inst.shown, inst.time_ms, global_loop,
                         &inst.world, &frustum, &mut rs);
                 }
                 if !inst.shown {
@@ -898,6 +913,13 @@ impl FwGfxManager {
     #[func]
     fn release(&mut self) {
         self.clear();
+        // Modell-Flächen zuerst: ihre Materialien zeigen auf die Datentextur der Emitter-Tabelle (emit), sonst fragt Godot unter Vulkan
+        // beim Freigeben nach einer Textur, die es nicht mehr gibt ("uninitialized RID")
+        for tm in self.templates.iter_mut() {
+            for mut set in std::mem::take(&mut tm.model_sets).into_iter().flatten() {
+                set.free();
+            }
+        }
         let mut rs = RenderingServer::singleton();
         for l in std::mem::take(&mut self.light_pool) {
             rs.free_rid(l.inst);
@@ -930,9 +952,6 @@ impl FwGfxManager {
         }
         self.emit = None;
         for tm in self.templates.iter_mut() {
-            for mut set in std::mem::take(&mut tm.model_sets).into_iter().flatten() {
-                set.free();
-            }
             for pool in std::mem::take(&mut tm.model_pool) {
                 for mut n in pool {
                     if n.is_instance_valid() {
@@ -1086,6 +1105,38 @@ impl FwGfxManager {
                 None => -1.0,
             }
         }).collect()
+    }
+
+    /// GFX-Player (K2): Teile einer GFX in diesem Manager ausblenden - parts = Paare (Art, Platz) aus FwGfxRuntime.element_map
+    /// (elmap.rs), leer = alles zeigen. Gilt sofort für alle Instanzen dieser GFX, auch als Unter-GFX; die Zeit läuft weiter
+    #[func]
+    fn set_hidden(&mut self, path: GString, parts: PackedInt32Array) {
+        let Some(t) = self.template(&path.to_string()) else {
+            return;
+        };
+        let mut h = Hidden(Default::default());
+        for pair in parts.as_slice().chunks_exact(2) {
+            let (kind, j) = (pair[0] as usize, pair[1] as usize);
+            if let Some(list) = h.0.get_mut(kind).filter(|_| pair[1] >= 0) {
+                if list.len() <= j {
+                    list.resize(j + 1, false);
+                }
+                list[j] = true;
+            }
+        }
+        self.templates[t].hidden = if parts.is_empty() { None } else { Some(Box::new(h)) };
+        for tm in self.templates.iter_mut() {
+            tm.learned_ms = 0.0; // was ausgeblendet war, hat die Reichweite nicht gelernt
+            tm.dummy_learned_ms = 0.0;
+        }
+    }
+
+    /// GFX-Player (K2): so viele ms (Zeit dieser GFX, vor dem Tempo) muss die Vorschau vor einer Stelle nachrechnen, damit Bänder
+    /// und Partikel, die in der Welt zurückbleiben, dort stimmen: nötig, wo sich etwas bewegt - Unter-GFX in Containern, die GFX
+    /// selbst nur mit moving. 0 = das Bild hängt allein an der Zeit
+    #[func]
+    fn memory_ms(&mut self, path: GString, moving: bool) -> f64 {
+        self.template(&path.to_string()).map(|t| self.memory_of(t, moving, 0)).unwrap_or(0.0)
     }
 
     /// Container: Griffe der Kind-Instanzen je Container (-1 = keine: Unter-GFX fehlt, zu tief oder Kreis) - für Tests
@@ -1504,7 +1555,7 @@ impl FwGfxManager {
             0.0
         };
         self.templates.push(Template {
-            path: path.to_string(), hash: h, prog, end_ms, materials: None, elem_batch: Vec::new(), batch_quads: Vec::new(), in_use: 0,
+            path: path.to_string(), hidden: None, hash: h, prog, end_ms, materials: None, elem_batch: Vec::new(), batch_quads: Vec::new(), in_use: 0,
             radius: 0.0, learned_ms: 0.0, learn_need, trail_step_ms, gpu: false, elem_pbatch: Vec::new(), prog_off: Vec::new(),
             ring_pbatch: Vec::new(), ribbon_pbatch: Vec::new(), grid_pbatch: Vec::new(), ltn_pbatch: Vec::new(),
             reach_frame: u64::MAX, subs: None, dummy_elems, dummy_reach: 0.0, dummy_learned_ms: 0.0, sound_streams: Vec::new(),
@@ -1746,19 +1797,19 @@ impl FwGfxManager {
         let decal_batch: Vec<Option<usize>> = mats.into_iter().map(|m| m.map(|m| self.pbatch_of(&m, scenario))).collect();
         let tpl = &self.templates[st];
         let p = &tpl.prog;
-        let mut flats: Vec<(usize, copies::Flat)> = Vec::new();
+        let mut flats: Vec<(usize, copies::Flat, (usize, usize))> = Vec::new();
         let made: Result<(), &str> = (|| {
-            for (d, b) in p.decals.iter().zip(decal_batch.iter()) {
+            for (j, (d, b)) in p.decals.iter().zip(decal_batch.iter()).enumerate() {
                 let f = copies::decal_block(d, need)?;
-                flats.extend(b.map(|b| (b, f)));
+                flats.extend(b.map(|b| (b, f, (elmap::DECAL, j))));
             }
-            for (r, b) in p.rings.iter().zip(tpl.ring_pbatch.iter()) {
+            for (j, (r, b)) in p.rings.iter().zip(tpl.ring_pbatch.iter()).enumerate() {
                 let f = copies::ring_block(r, need)?;
-                flats.extend(b.map(|b| (b, f)));
+                flats.extend(b.map(|b| (b, f, (elmap::RING, j))));
             }
-            for (g, s) in p.grids.iter().zip(tpl.grid_pbatch.iter()) {
+            for (j, (g, s)) in p.grids.iter().zip(tpl.grid_pbatch.iter()).enumerate() {
                 let f = copies::grid_block(g, s.map(|s| s.1).unwrap_or(0), need)?;
-                flats.extend(s.map(|s| (s.0, f)));
+                flats.extend(s.map(|s| (s.0, f, (elmap::GRID, j))));
             }
             Ok(())
         })();
@@ -1772,8 +1823,10 @@ impl FwGfxManager {
         }
         let pt = self.prog.get_or_insert_with(|| DataTex::new(PROG_W));
         let mut elems = Vec::with_capacity(flats.len());
+        let mut owners = Vec::with_capacity(flats.len());
         let mut reach = 0.0f32;
-        for (b, f) in flats {
+        for (b, f, o) in flats {
+            owners.push(o);
             elems.push((b, pt.data.len() as i32, f.quads));
             pt.data.extend(f.data);
             reach = reach.max(f.reach);
@@ -1781,7 +1834,7 @@ impl FwGfxManager {
         self.prog_dirty = true;
         // Reichweite der Vorlage: die Kind-Instanzen lernen sie nur aus dem, was sie selbst zeichnen
         self.templates[st].radius = self.templates[st].radius.max(reach);
-        let set = CopySet { need, elems, reach, alone, frames: Vec::new(), lo: [f32::MAX; 3], hi: [f32::MIN; 3] };
+        let set = CopySet { tpl: st, need, elems, owners, reach, alone, frames: Vec::new(), lo: [f32::MAX; 3], hi: [f32::MIN; 3] };
         let k = match self.templates[st].copy_set {
             Some(k) => {
                 self.copy_sets[k] = set;
@@ -1812,7 +1865,10 @@ impl FwGfxManager {
             let n = set.frames.len() / copies::FRAME;
             let off = self.trail_data.len();
             self.trail_data.append(&mut set.frames);
-            for &(b, prog, quads) in &set.elems {
+            for (&(b, prog, quads), &(kind, j)) in set.elems.iter().zip(set.owners.iter()) {
+                if self.templates[set.tpl].off(kind, j) {
+                    continue;
+                }
                 let pb = &mut self.pbatches[b];
                 pb.rows.extend_from_slice(&gpu::copy_row(pb.slots, prog, n, quads, off));
                 pb.slots += n * quads;
@@ -1915,7 +1971,7 @@ impl FwGfxManager {
                     life_fade: 0.0, fading: None, bind: Bind::World, world: Transform3D::IDENTITY, shown: false,
                     lights: Vec::new(), check_in: 0.0, hist: Vec::new(), idle: false, level: 0, kids: Vec::new(), dkids: Vec::new(),
                     dcopy: Vec::new(), births: Vec::new(), copy: false,
-                    eff_alpha: 1.0, eff_fading: false, ltn_ends: Vec::new(), tint: [1.0; 3], sounds: Vec::new(), shake: None, models: Vec::new(),
+                    eff_alpha: 1.0, eff_fading: false, ltn_ends: Vec::new(), mute: false, tint: [1.0; 3], sounds: Vec::new(), shake: None, models: Vec::new(),
                 });
                 self.insts.len() - 1
             }
@@ -1934,7 +1990,7 @@ impl FwGfxManager {
             check_in: (i % 30) as f64 * CULL_REFRESH / 30.0, // Nachrechnen ausgelassener Instanzen über die Bilder verteilt
             hist: std::mem::take(&mut self.insts[i].hist), // Speicher wiederverwenden
             idle: false,
-            level, kids: Vec::new(), dkids: Vec::new(), dcopy: Vec::new(), births: Vec::new(), copy, eff_alpha: 1.0, eff_fading: false, ltn_ends: Vec::new(), tint: [1.0; 3], sounds, shake, models: Vec::new(),
+            level, kids: Vec::new(), dkids: Vec::new(), dcopy: Vec::new(), births: Vec::new(), copy, eff_alpha: 1.0, eff_fading: false, ltn_ends: Vec::new(), mute: false, tint: [1.0; 3], sounds, shake, models: Vec::new(),
         };
         self.insts[i].hist.clear();
         // S3d: Modell-Halter je Modell-Element (aus dem Vorrat der Vorlage, sonst Kopie des Halters von set_models)
@@ -1995,6 +2051,21 @@ impl FwGfxManager {
             self.insts[i].births = births;
         }
         i
+    }
+
+    fn memory_of(&mut self, t: usize, moving: bool, level: u8) -> f64 {
+        let mut ms = if moving { self.templates[t].trail_step_ms * (TRAIL_N - 1) as f64 } else { 0.0 };
+        if level < MAX_NESTING {
+            for (j, s) in self.subs_of(t).into_iter().enumerate() {
+                let c = &self.templates[t].prog.containers[j];
+                let Some(st) = s.filter(|_| c.cflags & CO_DUMMY == 0) else {
+                    continue;
+                };
+                let speed = (c.play_speed * self.templates[st].prog.play_speed).abs().max(0.01) as f64;
+                ms = ms.max(self.memory_of(st, true, level + 1) / speed);
+            }
+        }
+        ms
     }
 
     // Vorlagen der Unter-GFX je Container (einmal gesucht; None = in keinem Paket)
@@ -2195,12 +2266,16 @@ impl FwGfxManager {
     // Klänge einer Instanz ein Bild weiter (gfx_sound_170.gd apply_time / _sync_sound / _update_distance)
     fn tick_sounds(&mut self, i: usize, listener: Option<Vector3>) {
         let t = self.insts[i].tpl;
-        let (time, once, world) = (self.insts[i].time_ms, self.insts[i].once, self.insts[i].world);
+        let (time, once, world, mute) = (self.insts[i].time_ms, self.insts[i].once, self.insts[i].world, self.insts[i].mute);
         let global_loop = if once { NO_LOOP_MS } else { self.templates[t].prog.global_loop } as f64;
         let mut slots = std::mem::take(&mut self.insts[i].sounds);
         let n = slots.len().min(self.templates[t].prog.sounds.len());
         for j in 0..n {
             let so = &mut slots[j];
+            let silent = mute || self.templates[t].off(elmap::SOUND, j);
+            if silent {
+                self.free_player(so); // wieder eingeblendet: hörbar ab dem nächsten Start
+            }
             let (st, lp, streams, max_dist, two_d) = {
                 let def = &self.templates[t].prog.sounds[j];
                 (sound::play_state(def, time, global_loop), sound::local_pos(def, time, global_loop),
@@ -2229,7 +2304,7 @@ impl FwGfxManager {
                     so.pick = sound::new_pick(&self.templates[t].prog.sounds[j], streams, so, &mut self.rng);
                 }
                 self.free_player(so);
-                if let Some(pick) = so.pick {
+                if let Some(pick) = so.pick.filter(|_| !silent) {
                     let mut player = self.take_player(two_d);
                     let stream = self.templates[t].sound_streams[j][pick.index].clone();
                     so.vol_db = sound::start(&mut player, &stream, &pick, &self.templates[t].prog.sounds[j], at);
@@ -2277,7 +2352,8 @@ impl FwGfxManager {
         let inst = &self.insts[i];
         let prog = &self.templates[inst.tpl].prog;
         let def = prog.models.get(j)?;
-        if !inst.shown || inst.eff_alpha <= HIDE_ALPHA as f64 || (inst.eff_fading && def.has(EL_NO_FADE)) {
+        if !inst.shown || inst.eff_alpha <= HIDE_ALPHA as f64 || (inst.eff_fading && def.has(EL_NO_FADE))
+            || self.templates[inst.tpl].off(elmap::MODEL, j) {
             return None;
         }
         let global_loop = if inst.once { NO_LOOP_MS } else { prog.global_loop } as f64;
@@ -2395,6 +2471,7 @@ impl FwGfxManager {
         let mut count = 0;
         let p = &self.insts[i];
         let (t, time, once, world, alpha, shown, fading) = (p.tpl, p.time_ms, p.once, p.world, p.eff_alpha, p.shown, p.eff_fading);
+        let mute = p.mute;
         let learned = {
             let tp = &self.templates[t];
             tp.dummy_learned_ms >= tp.learn_need && tp.dummy_reach > 0.0 && dk.iter().all(|slots| slots.first().map(|&k| {
@@ -2432,13 +2509,15 @@ impl FwGfxManager {
             let (pj, cj) = tpl.dummy_elems[n];
             let part = &tpl.prog.particles[pj];
             let c = &tpl.prog.containers[cj];
+            let off = tpl.off(elmap::PARTICLE, pj) || tpl.off(elmap::CONTAINER, cj);
             for &k in slots {
                 insts[k].shown = false;
                 insts[k].eff_fading = fading;
+                insts[k].mute = mute || off;
             }
             let mut set = dcopy[n].map(|k| &mut sets[k]);
             let st = tpl.subs.as_ref().and_then(|s| s[cj]);
-            let Some(st) = st.filter(|_| shown && (!slots.is_empty() || set.is_some()) && !(fading && part.has(EL_NO_FADE))) else {
+            let Some(st) = st.filter(|_| shown && !off && (!slots.is_empty() || set.is_some()) && !(fading && part.has(EL_NO_FADE))) else {
                 continue;
             };
             let set_reach = set.as_ref().map(|s| s.reach).unwrap_or(0.0);
@@ -2543,7 +2622,7 @@ impl FwGfxManager {
     fn drive_kids(&mut self, i: usize) {
         let kids = std::mem::take(&mut self.insts[i].kids);
         let p = &self.insts[i];
-        let (t, time, world, alpha, shown, fading) = (p.tpl, p.time_ms, p.world, p.eff_alpha, p.shown, p.eff_fading);
+        let (t, time, world, alpha, shown, fading, mute) = (p.tpl, p.time_ms, p.world, p.eff_alpha, p.shown, p.eff_fading, p.mute);
         if p.idle {
             // läuft der eigene Container nicht, laufen die Unter-GFX auch nicht (A3DGFXContainer::TickAnimation tickt sie
             // dann nicht) - sonst stünden sie mit der Lage von vorher im Ursprung (Speichen im Runenring)
@@ -2561,8 +2640,10 @@ impl FwGfxManager {
             }
             let c = &self.templates[t].prog.containers[j];
             let sub = &self.templates[self.insts[k].tpl].prog;
+            let off = self.templates[t].off(elmap::CONTAINER, j);
             let kid = &mut self.insts[k];
             kid.eff_fading = fading;
+            kid.mute = mute || off;
             if fading && c.has(EL_NO_FADE) {
                 kid.shown = false; // CanDoFadeOut 0 (gfx_data_node.gd start_fade_out)
                 continue;
@@ -2584,7 +2665,7 @@ impl FwGfxManager {
             }
             kid.time_ms = sub_ms * c.play_speed as f64 * sub.play_speed as f64;
             kid.eff_alpha = st.color[3] * alpha;
-            kid.shown = shown && kid.eff_alpha > HIDE_ALPHA as f64; // A3DGFXEx::Render: so durchsichtig gar nicht
+            kid.shown = shown && !off && kid.eff_alpha > HIDE_ALPHA as f64; // A3DGFXEx::Render: so durchsichtig gar nicht
         }
         self.insts[i].kids = kids;
     }
@@ -2717,7 +2798,7 @@ fn fill(tpl: &Template, batches: &mut [Batch], cost: &mut Cost, quad: &mut Quad,
         let Some(Some(b)) = tpl.elem_batch.get(e) else {
             continue;
         };
-        if fading && d.has(EL_NO_FADE) {
+        if (fading && d.has(EL_NO_FADE)) || tpl.off(elmap::DECAL, e) {
             continue;
         }
         eval::evaluate(d, time_ms as f32, global_loop, cam_local, quad);
@@ -2741,7 +2822,7 @@ fn fill(tpl: &Template, batches: &mut [Batch], cost: &mut Cost, quad: &mut Quad,
         let Some(Some(b)) = tpl.elem_batch.get(nd + j) else {
             continue;
         };
-        if fading && part.has(EL_NO_FADE) {
+        if (fading && part.has(EL_NO_FADE)) || tpl.off(elmap::PARTICLE, j) {
             continue;
         }
         let batch = &mut batches[*b];
@@ -2759,7 +2840,7 @@ fn fill(tpl: &Template, batches: &mut [Batch], cost: &mut Cost, quad: &mut Quad,
         let Some(Some(b)) = tpl.elem_batch.get(nr + j) else {
             continue;
         };
-        if fading && r.has(EL_NO_FADE) {
+        if (fading && r.has(EL_NO_FADE)) || tpl.off(elmap::RING, j) {
             continue;
         }
         let batch = &mut batches[*b];
@@ -2777,6 +2858,9 @@ fn fill(tpl: &Template, batches: &mut [Batch], cost: &mut Cost, quad: &mut Quad,
         let Some(Some(b)) = tpl.elem_batch.get(nb + j) else {
             continue;
         };
+        if tpl.off(elmap::RIBBON, j) {
+            continue;
+        }
         if rb.rflags & RB_DUMMY != 0 {
             // Bänder an den Partikeln eines Elements (S3h): mit ihm sichtbar
             let part = &tpl.prog.particles[rb.emitter as usize];
@@ -2809,7 +2893,7 @@ fn fill(tpl: &Template, batches: &mut [Batch], cost: &mut Cost, quad: &mut Quad,
         let Some(Some(b)) = tpl.elem_batch.get(ng + j) else {
             continue;
         };
-        if fading && gd.has(EL_NO_FADE) {
+        if (fading && gd.has(EL_NO_FADE)) || tpl.off(elmap::GRID, j) {
             continue;
         }
         let batch = &mut batches[*b];
@@ -2827,7 +2911,7 @@ fn fill(tpl: &Template, batches: &mut [Batch], cost: &mut Cost, quad: &mut Quad,
         let Some(Some(b)) = tpl.elem_batch.get(nl + j) else {
             continue;
         };
-        if fading && lt.has(EL_NO_FADE) {
+        if (fading && lt.has(EL_NO_FADE)) || tpl.off(elmap::LIGHTNING, j) {
             continue;
         }
         let batch = &mut batches[*b];
@@ -2860,7 +2944,7 @@ fn emit_rows(tpl: &Template, pbatches: &mut [PBatch], trail_data: &mut Vec<[f32;
         let Some(Some(b)) = tpl.elem_pbatch.get(j) else {
             continue;
         };
-        if fading && part.has(EL_NO_FADE) {
+        if (fading && part.has(EL_NO_FADE)) || tpl.off(elmap::PARTICLE, j) {
             continue;
         }
         let Some((v_time, t_now, emitted, en)) = peval::emission(part, time_ms as f32, global_loop) else {
@@ -2913,11 +2997,11 @@ fn ribbon_rows(tpl: &Template, pbatches: &mut [PBatch], trail_data: &mut Vec<[f3
     }
     let mut ext = 0.0f32;
     let global_loop = if once { NO_LOOP_MS } else { tpl.prog.global_loop };
-    for (r, slot) in tpl.prog.ribbons.iter().zip(tpl.ribbon_pbatch.iter()) {
+    for (j, (r, slot)) in tpl.prog.ribbons.iter().zip(tpl.ribbon_pbatch.iter()).enumerate() {
         let Some(RibbonSlot { batch, off, center: c, radius: rad, step, from }) = slot else {
             continue;
         };
-        if r.rflags & RB_DUMMY != 0 || (fading && r.has(EL_NO_FADE)) {
+        if r.rflags & RB_DUMMY != 0 || (fading && r.has(EL_NO_FADE)) || tpl.off(elmap::RIBBON, j) {
             continue; // Bänder an Partikeln: trail_rows
         }
         let trail = trail.filter(|t| r.rflags & RB_WORLD != 0 && t.n > 1);
@@ -2955,12 +3039,12 @@ fn trail_rows(tpl: &Template, pbatches: &mut [PBatch], trail_data: &mut Vec<[f32
         return;
     }
     let global_loop = if once { NO_LOOP_MS } else { tpl.prog.global_loop };
-    for (r, slot) in tpl.prog.ribbons.iter().zip(tpl.ribbon_pbatch.iter()) {
+    for (j, (r, slot)) in tpl.prog.ribbons.iter().zip(tpl.ribbon_pbatch.iter()).enumerate() {
         let Some(RibbonSlot { batch: b, off, .. }) = slot.filter(|_| r.rflags & RB_DUMMY != 0) else {
             continue;
         };
         let part = &tpl.prog.particles[r.emitter as usize];
-        if fading && part.has(EL_NO_FADE) {
+        if (fading && part.has(EL_NO_FADE)) || tpl.off(elmap::RIBBON, j) {
             continue; // mit seinem Emitter sichtbar
         }
         let Some((_, t_now, emitted, en)) = peval::emission(part, time_ms as f32, global_loop) else {
@@ -2990,11 +3074,11 @@ fn ring_rows(tpl: &Template, pbatches: &mut [PBatch], time_ms: f64, once: bool, 
     }
     let mut ext = 0.0f32;
     let global_loop = if once { NO_LOOP_MS } else { tpl.prog.global_loop };
-    for (r, b) in tpl.prog.rings.iter().zip(tpl.ring_pbatch.iter()) {
+    for (j, (r, b)) in tpl.prog.rings.iter().zip(tpl.ring_pbatch.iter()).enumerate() {
         let Some(b) = b else {
             continue;
         };
-        if fading && r.has(EL_NO_FADE) {
+        if (fading && r.has(EL_NO_FADE)) || tpl.off(elmap::RING, j) {
             continue;
         }
         let Some(st) = ring::ring_state(r, time_ms as f32, global_loop) else {
@@ -3043,7 +3127,7 @@ fn ltn_rows(tpl: &Template, t: usize, pbatches: &mut [PBatch], data: &mut Vec<[f
         let Some(b) = b else {
             continue;
         };
-        if fading && lt.has(EL_NO_FADE) {
+        if (fading && lt.has(EL_NO_FADE)) || tpl.off(elmap::LIGHTNING, j) {
             continue;
         }
         let Some(st) = crate::ltn::ltn_state(lt, time_ms as f32, global_loop, g_scale, given_ends(lt, ends, world)) else {
@@ -3077,11 +3161,11 @@ fn grid_rows(tpl: &Template, pbatches: &mut [PBatch], time_ms: f64, once: bool, 
     let mut ext = 0.0f32;
     let global_loop = if once { NO_LOOP_MS } else { tpl.prog.global_loop };
     let mut view: Option<([f32; 3], [[f32; 3]; 2])> = None; // Kamera im Raum der GFX: nur für 211 und RotFromView
-    for (g, slot) in tpl.prog.grids.iter().zip(tpl.grid_pbatch.iter()) {
+    for (j, (g, slot)) in tpl.prog.grids.iter().zip(tpl.grid_pbatch.iter()).enumerate() {
         let Some((b, off, c, r)) = slot else {
             continue;
         };
-        if fading && g.has(EL_NO_FADE) {
+        if (fading && g.has(EL_NO_FADE)) || tpl.off(elmap::GRID, j) {
             continue;
         }
         let (cam_local, axes) = if g.gflags & (GR_SCREEN | GR_ROT_FROM_VIEW) != 0 {
@@ -3383,11 +3467,11 @@ fn local_xform(st: &LightState) -> Transform3D {
 
 // Lichter einer Instanz rechnen und setzen (nur Änderungen; Reichweite außerhalb des Bildes: ruht) -> gesetzte
 #[allow(clippy::too_many_arguments)]
-fn update_lights(defs: &[Light], slots: &mut [LightSlot], shown: bool, time_ms: f64, global_loop: f64, world: &Transform3D,
+fn update_lights(tpl: &Template, slots: &mut [LightSlot], shown: bool, time_ms: f64, global_loop: f64, world: &Transform3D,
                  frustum: &[Plane], rs: &mut Gd<RenderingServer>) -> i64 {
     let mut n = 0;
-    for (l, s) in defs.iter().zip(slots.iter_mut()) {
-        if !shown {
+    for (j, (l, s)) in tpl.prog.lights.iter().zip(slots.iter_mut()).enumerate() {
+        if !shown || tpl.off(elmap::LIGHT, j) {
             if s.visible {
                 rs.instance_set_visible(s.inst, false);
                 s.visible = false;
