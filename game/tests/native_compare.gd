@@ -258,6 +258,26 @@ const RIBBON_LIST = [
 	["人物/技能/法师/冥想_手效果.gfx", true, 0.35, 1.5], # Warp-Band (auf dem Prozessor steckt die Stärke in 8-Bit-Farben)
 	["怪物/击中/噩梦击中子.gfx", false], # Bänder auf Pfaden
 ]
+# Blitze 150 / 152 im Shader des Effekt-Managers (G5) gegen denselben Blitz auf dem Prozessor, mit Rauschen (beide lesen dieselben
+# Punkte): Einträge wie in RIBBON_LIST
+const LTN_LIST = [
+	["人物/技能/战士/斩击_攻击子效果01_魔版.gfx", false], # 152, Band nach oben, Normal
+	["怪物/技能/勒漠尔技能二刀光.gfx", false], # 152, Band nach unten
+	["人物/技能/战士/战士_拦截_地面.gfx", true], # 4 x 152 nachwachsend, Schweif blendet aus, Normal, Tausch
+	["人物/技能/血袭者/聚影斩_闪电.gfx", true], # 4 x 152 nachwachsend mit ResetLoopEnd
+	["人物/武器效果/重甲战士_拦截刀光.gfx", false], # Kacheln, U spiegeln
+	["人物/技能/法师/落雷术呤唱手上雷电子效果.gfx", true], # 150 gebogen, V spiegeln, Tausch
+	["人物/技能/战士/雷霆一击_电弧.gfx", true], # 150 gerade in der Keypoint-Lage
+	["策划联入/神魔策划特效/宝石副本_水晶攻击效果.gfx", false], # 150 gerade, mehrere Blitze im Zickzack
+	["怪物/怪物身上效果/宠物_漂浮鬼身体连接闪电.gfx", true], # dasselbe, Endpunkte vom Spiel (LTN_END_POS)
+	["怪物/技能/毁灭战神_技能攻击3外圈轨子效果.gfx", false], # Auflösen (溶解.sdr)
+	["怪物/技能/巨蛇切娅技能3刀光总.gfx", true], # Auflösen (溶解.sdr)
+	["怪物/怪物身上效果/思想家亚希_身上效果.gfx", false], # 6 Blitze, "Warp: 1" zeichnet normal
+	["界面/信仰升级按钮箭头.gfx", false], # die teuersten auf dem Prozessor (0,8 - 1,1 ms je Bild)
+	["怪物/怪物身上效果/火之幽灵火圈.gfx", false],
+	["策划联入/乐章激昂.gfx", true],
+	["人物/技能/刺客/buff秘术痛电弧合.gfx", true],
+]
 # Einträge der GFX_LIST, die mit Absicht anders laufen als die Knoten (wie das Original): Abspieler gegen Manager, die Knoten
 # nur zur Auskunft - Warp-Band (S3j) nur im gezeigten Stück, die Knoten zeichnen das ganze Netz
 # deckend und überdecken dort das andere Band
@@ -404,6 +424,10 @@ func _run() -> void:
 	for j in RIBBON_LIST.size():
 		if not _skip(base + j):
 			await _compare_ribbons.callv([base + j] + RIBBON_LIST[j])
+	base += RIBBON_LIST.size()
+	for j in LTN_LIST.size():
+		if not _skip(base + j):
+			await _compare_ribbons(base + j, LTN_LIST[j][0], LTN_LIST[j][1], 0.35, GPU_MAX_MEAN, "Blitze")
 	if bench:
 		await _bench(GFX_LIST[BENCH_GFX])
 	await _finish()
@@ -603,7 +627,7 @@ func _compare(idx: int, path: String, bound := false, why := "BindEle wie das Or
 		gpu_parts = gpu_parts or int(info.get("kind", 0)) in [120, 121, 122, 123, 124, 125] or bool(info.get("gpu", false)) # G3, G5
 	gpu_parts = gpu_parts and bool(mgr.gpu_particles)
 	_check("%d Effekt-Manager = %s%s: Abweichung Mittel bis %.3f" % [idx, "Knoten" if direct else "Abspieler",
-		" (Partikel / Bänder / Gitter / Ringe auf der GPU)" if gpu_parts else "", mgr_mean],
+		" (Partikel / Bänder / Gitter / Ringe / Blitze auf der GPU)" if gpu_parts else "", mgr_mean],
 		mgr_mean <= float(MANAGER_LIMIT.get(idx, GPU_MAX_MEAN if gpu_parts else MANAGER_MAX_MEAN)))
 	native.queue_free()
 	node.queue_free()
@@ -736,8 +760,8 @@ func _pack_of(path: String) -> Dictionary:
 		todo.append_array(Array(ClassDB.class_call_static("FwGfxRuntime", "compile_gfx", texts[key])["subs"]))
 	return ClassDB.class_call_static("FwGfxRuntime", "build_pack", texts)
 
-# G5: Bänder im Shader = Bänder auf dem Prozessor, Bild für Bild; moving: die GFX fährt und dreht sich (Lage-Geschichte)
-func _compare_ribbons(idx: int, path: String, moving: bool, zoom := 0.35, limit := GPU_MAX_MEAN) -> void:
+# G5: Bänder (what: Blitze) im Shader = auf dem Prozessor, Bild für Bild; moving: die GFX fährt und dreht sich (Lage-Geschichte)
+func _compare_ribbons(idx: int, path: String, moving: bool, zoom := 0.35, limit := GPU_MAX_MEAN, what := "Bänder") -> void:
 	var built = _pack_of(path)
 	var key = path.to_lower()
 	var mgrs = []
@@ -756,6 +780,11 @@ func _compare_ribbons(idx: int, path: String, moving: bool, zoom := 0.35, limit 
 			return
 		mgrs.append(m)
 		hs.append(m.play(key, Transform3D.IDENTITY))
+	if path in LTN_END_POS:
+		for line in Parser._decoder().read_lines(Sources.gfx_file(path)):
+			if str(line).begins_with("Name: "):
+				for k in 2:
+					mgrs[k].set_lightning_end(hs[k], str(line).substr(6).strip_edges().hash(), 1, Vector3(0.5, 2.0, 0.3))
 	var length = maxf(1000.0, float(mgrs[0].loop_length_ms(key)) * float(mgrs[0].file_speed(key)))
 	var place = func(t: float) -> Transform3D:
 		if not moving:
@@ -806,8 +835,8 @@ func _compare_ribbons(idx: int, path: String, moving: bool, zoom := 0.35, limit 
 		var d: PackedFloat64Array = ClassDB.class_call_static("FwGfxRuntime", "image_diff", imgs[1].get_data(), imgs[0].get_data(), FLOOR, BIG)
 		worst = maxf(worst, d[0])
 		pixels += int(d[3])
-	_check("%d %s%s: Bänder Grafikkarte = Prozessor, Abweichung Mittel bis %.3f, Effekt-Pixel %d, Prozessor-Zeit je Bild %.0f statt %.0f µs" % [
-		idx, path, ", bewegt" if moving else "", worst, pixels, float(usec[0]) / (steps + 1), float(usec[1]) / (steps + 1)],
+	_check("%d %s%s: %s Grafikkarte = Prozessor, Abweichung Mittel bis %.3f, Effekt-Pixel %d, Prozessor-Zeit je Bild %.0f statt %.0f µs" % [
+		idx, path, ", bewegt" if moving else "", what, worst, pixels, float(usec[0]) / (steps + 1), float(usec[1]) / (steps + 1)],
 		worst <= limit and pixels > 0)
 	for m in mgrs:
 		m.queue_free()
