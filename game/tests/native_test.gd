@@ -2550,6 +2550,8 @@ func _check_bone_lightning() -> void:
 	var left = figs[0].find_children("CoGfx_Param", "", true, false).size()
 	var was = Gpu.Uhr.manual
 	Gpu.Uhr.manual = true
+	var back = Gpu.Bank.background
+	Gpu.Bank.background = false # hier laufen keine Bilder, die auf den Arbeits-Thread warten
 	var ok = true
 	for i in 2:
 		var f = Gpu.adopt(figs[i], [neu, packed][i], [])
@@ -2582,6 +2584,7 @@ func _check_bone_lightning() -> void:
 				worst[1] = maxf(worst[1], hook.call(l["bone"]).distance_to(at))
 				count[1] += 1
 	Gpu.Uhr.manual = was
+	Gpu.Bank.background = back
 	_check("Blitze an Knochen: %d Platzhalter mit Endpunkten am Drachen (Knoten-GFX übrig %d), je %s Enden zu 3 Zeiten höchstens %.4f m neben ihrem Haken, als Knoten-GFX %.4f m (Haken bis %.1f m neben der Ruhelage)" % [
 		slots.size(), left, str(count), worst[0], worst[1], moved], ok and slots.size() == 10 and left == 0 and count == [60, 60]
 		and worst[0] < 0.02 and worst[1] < 0.02 and moved > 3.0)

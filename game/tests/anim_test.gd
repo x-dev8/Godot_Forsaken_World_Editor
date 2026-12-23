@@ -67,6 +67,7 @@ func _run() -> void:
 		r["root"].free()
 		scenes[p] = packed
 	GpuAnim.Uhr.manual = true
+	GpuAnim.Bank.background = false # ohne Bilder: Aktionen sofort; im Hintergrund wie im Spiel: _gpu_prebake
 	for gpu in [false, true]:
 		GpuAnim.enabled = gpu
 		mode = "GPU: " if gpu else "Player: "
@@ -79,6 +80,7 @@ func _run() -> void:
 	_gpu_adopted()
 	_gpu_hooks()
 	_gpu_rebase()
+	GpuAnim.Bank.background = true
 	await _gpu_prebake()
 	await _gpu_pixels()
 	GpuAnim.Uhr.manual = false
@@ -400,29 +402,27 @@ func _gpu_rebase() -> void:
 	n.free()
 	m.free()
 
-# Vorbacken im Hintergrund: ein neuer Modell-Typ backt sein Stehen sofort, die übrigen NPC-Aktionen ein Arbeits-Thread;
-# danach braucht Gehen / Angriff / Treffer kein Backen im Hauptthread mehr
+# Backen im Hintergrund (H5): der Hauptthread backt nichts; ein neuer Modell-Typ ist unsichtbar, bis der Arbeits-Thread sein
+# Stehen hat, und läuft dann, als hätte es gleich begonnen. Eine Aktion, die nicht vorgebacken ist, kommt auf Anfrage
 func _gpu_prebake() -> void:
 	GpuAnim.clear_banks()
 	var n = _npc(MUMIE, true)
 	var bank = n.fig.bank
-	var sync0 = bank.sync_bakes
-	var first0 = bank.first_frames
-	var stand_preview = bank.previews.has("站立")
+	var hidden = n.fig.mis.all(func(m): return not m.visible) and n.act_now() == "站立"
+	GpuAnim.tick(0.3) # vergeht, während gebacken wird
 	var end = Time.get_ticks_msec() + 20000
 	while not GpuAnim.Uhr.baking.is_empty() and Time.get_ticks_msec() < end:
 		await process_frame
 	var want = GpuAnim.NPC_ACTIONS.filter(func(a): return bank.has(a))
 	var baked = want.filter(func(a): return bank.actions.has(a))
-	var stand_ok = n.fig.current != "站立" or n.fig._a.y > 0 # eine im ersten Bild wartende Figur läuft jetzt mit der ganzen Aktion
+	var stand_ok = n.fig.current == "站立" and n.fig._a.y > 0 and n.fig.mis.all(func(m): return m.visible) and absf(n.act_time() - 0.3) < 0.01
 	n.move_to(Vector3.ZERO, Vector3(0, 0, 3), 1.0)
 	n.play_attack()
 	n.play_hurt()
 	var freed = bank.img == null or DisplayServer.get_name() == "headless" # ohne Grafik bleibt die Kopie
-	_check("Vorbacken: %d von %d NPC-Aktionen im Hintergrund (%.0f ms), im Hauptthread ganz %d (danach %d), nur erstes Bild %d (站立 %s, läuft jetzt ganz %s), Arbeitsspeicher frei %s" % [
-		baked.size(), want.size(), bank.worker_ms, sync0, bank.sync_bakes, first0, str(stand_preview), str(stand_ok), str(freed)],
-		GpuAnim.Uhr.baking.is_empty() and baked.size() == want.size() and sync0 <= 1 and bank.sync_bakes == sync0 and freed
-		and first0 <= 1 and stand_ok)
+	_check("Backen im Hintergrund: %d von %d NPC-Aktionen (%.0f ms), im Hauptthread %d, bis zum Stehen unsichtbar %s, dann sichtbar mit richtiger Zeit %s, Arbeitsspeicher frei %s" % [
+		baked.size(), want.size(), bank.worker_ms, bank.sync_bakes, str(hidden), str(stand_ok), str(freed)],
+		GpuAnim.Uhr.baking.is_empty() and baked.size() == want.size() and bank.sync_bakes == 0 and hidden and stand_ok and freed)
 	# später eine weitere Aktion: Textur von der Grafikkarte zurückgelesen, die alten Zeilen bleiben
 	var other = ""
 	for a in bank.names:
@@ -432,12 +432,14 @@ func _gpu_prebake() -> void:
 	var rows0 = bank.rows
 	if other != "":
 		n.fig.play(other, 0.0, 1)
+		_bake_done(bank)
 	var ref = bank._sample("站立", n.model.get_node("Skeleton3D"), n.anim)
 	var e = bank.actions["站立"]
-	var px = bank.img.get_pixel(0, int(e[0])) if bank.img != null else Color()
+	var backs = bank.readbacks
+	var px = bank._image().get_pixel(0, int(e[0])) # nach dem Backen wieder frei
 	var d = Vector4(px.r, px.g, px.b, px.a).distance_to(Vector4(ref["data"][0], ref["data"][1], ref["data"][2], ref["data"][3]))
 	_check("weitere Aktion '%s' danach: zurückgelesen %d, Zeilen %d -> %d, alte Zeile 站立 weicht %.4f ab" % [
-		other, bank.readbacks, rows0, bank.rows, d], other != "" and bank.readbacks == (0 if DisplayServer.get_name() == "headless" else 1)
+		other, backs, rows0, bank.rows, d], other != "" and backs == (0 if DisplayServer.get_name() == "headless" else 1)
 		and bank.rows > rows0 and d < 0.01)
 	n.free()
 

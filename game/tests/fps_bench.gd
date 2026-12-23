@@ -29,6 +29,16 @@ extends SceneTree
 #                           Materialien neu); --schatten_alt = ohne S14 (alte Tabelle auch unter OpenGL) zum Vergleich
 #   --sicht_stufen=3,6,10 --schatten_stufen=0,1,2,3,4   Stufen-Tabelle (A3) statt der Einzel-Blicke: je Paar alle Blicke,
 #                           --tabelle_frames=200, --tabelle_settle=5 s nach dem Nachladen der Kacheln
+#   --laufen[=x,z;x,z;...]  Ruckler beim Spielen (H5) statt der Blicke: die Figur läuft per Autoroute über die Punkte (Vorgabe
+#                           WALK), jedes Bild einzeln aufgeteilt. Ausreißer nach der Regel des Diagramms (frame_graph.gd), aber
+#                           an der Rechenzeit (Physik + Takt, ohne Render-Thread auch Zeichnen) - so darf die Bildrate
+#                           begrenzt sein: --fps=240. Mit Render-Thread meldet Godot das Ende des Zeichnens erst im nächsten
+#                           Bild, darin steckt das Warten auf die Bildraten-Grenze; das Warten auf ihn zählt zum Takt
+#   --figuren=sofort --backen=sofort   zum Vergleich: neue Figuren im selben Bild aufbauen, Aktionen im Hauptthread backen
+#   --threads               beim Laufen je Spitze die Rechenzeit der Threads (rechnet der Hauptthread oder wartet er?)
+#   --verlauf               beim Laufen jede Sekunde Speicher und Warteschlangen (Nachladen der Figuren, Quests, Animationen)
+#   --klicks                danach (oder allein, ohne --laufen) je 6 Mal: Karte auf / zu, Klick auf die Karte und die Minimap, dazu je
+#                           2 Lebens- und Manatränke; je Mal das längste der nächsten Bilder und jedes, das auffällt
 # Ausgabe je Blick: Bild (FPS, längstes), Hauptthread (frame_split.gd: Physik / Takt / Zeichnen / Rest), Zeichnen CPU / GPU
 # des Viewports, Aufrufe, Objekte, Dreiecke, Effekt-Manager; Knoten (node_census.gd): gesamt / im Baum, mit Skript, takten,
 # ein- / ausgehängt je Sekunde. Am Ende: beim Betreten eingehängte Knoten, Tabelle der Skript-Dateien (Anzahl, takten,
@@ -51,6 +61,10 @@ const TOP_SCRIPTS = 15
 const FwGfx = preload("res://addons/PWE-Manager/Runtime/fw_gfx.gd")
 const GFX_HEAD = "gfx_data_node.gd" # Kopf einer Knoten-GFX
 # Kostenaufteilung (A2, --gruppen): Schlüssel -> Name in der Ausgabe
+const FrameGraph = preload("../client/frame_graph.gd")
+const NpcModels = preload("../client/npc_models.gd")
+# Weg für --laufen in s1 (x, z): vom Platz am Hafen über den ersten Teleporter und zurück
+const WALK = [Vector2(-225.6, 1.1), Vector2(-44.5, -108.9), Vector2(111.8, 215.8), Vector2(-234.6, -28.9)]
 const GROUPS = {"gelaende": "Gelände", "gebaeude": "Gebäude", "objekte": "Objekte", "knoten_gfx": "Knoten-GFX",
 	"npcs": "NPCs/Figuren", "schatten": "Schatten", "wasser": "Wasser", "oberflaeche": "Oberfläche",
 	# Teile der NPCs / Figuren (W7, nur auf Wunsch: --gruppen=npc_namen,...): Namen und Quest-Symbole, Schatten der Modelle,
@@ -140,6 +154,8 @@ func _vec(key: String, def: Vector3) -> Vector3:
 
 func _run(game: Node) -> void:
 	GpuAnim.enabled = str(args.get("gpu_anim", "an")) != "aus"
+	GpuAnim.Bank.background = str(args.get("backen", "")) != "sofort"
+	NpcModels.enabled = str(args.get("figuren", "")) != "sofort"
 	var port = int(args.get("port", str(PORT)))
 	if str(args.get("server", "eigen")) != "extern":
 		server = TestServer.new(SERVER_DIR, port, ["--debug_commands", "--tageszeit=" + str(args.get("zeit", "05:20"))])
@@ -213,7 +229,7 @@ func _run(game: Node) -> void:
 	_out("Welt %s betreten in %d ms (%s Knoten eingehängt), Sicht %d, Schatten %d, native GFX %s, Ressourcenmonitor %s, GPU-Animation %s (%d Figuren, %d Typen, Hauptthread %d Aktionen %.0f ms, Hintergrund %.0f ms, übernommen %.0f ms, noch %d Typen, %d KB)" % [
 		str(args.get("map", "s1")), enter_ms, _int(enter_added), w.sight_level, w.shadow_level, "an" if fx != null else "aus",
 		"an" if bool(cs.value("resmon")) else "aus", "an" if GpuAnim.enabled else "aus", ga["figures"], ga["banks"],
-		ga["sync"] + ga["first"], ga["bake_ms"], ga["worker_ms"], ga["drain_ms"], ga["baking"], ga["vram"] / 1024])
+		ga["sync"], ga["bake_ms"], ga["worker_ms"], ga["drain_ms"], ga["baking"], ga["vram"] / 1024])
 	var settle = float(args.get("settle", "15"))
 	var a_settle = census.added
 	var r_settle = census.removed
@@ -229,6 +245,13 @@ func _run(game: Node) -> void:
 	var base_yaw = w.player.cam_yaw.rotation.y
 	if args.has("schatten_wechsel"):
 		await _shadow_switches(w)
+	elif args.has("laufen") or args.has("klicks"):
+		Engine.max_fps = int(args.get("fps", "240"))
+		RenderingServer.viewport_set_measure_render_time(vp, false) # das Ablesen hielte den Render-Thread an
+		if str(args.get("laufen", "ohne")) != "ohne":
+			await _walk(w, split)
+		if args.has("klicks"):
+			await _clicks(w, split)
 	elif args.has("sicht_stufen") or args.has("schatten_stufen"):
 		await _level_table(w, vp, fx, split, views, base_yaw)
 	else:
@@ -271,6 +294,211 @@ func _run(game: Node) -> void:
 	_out(_texture_text())
 	_out("BILDRATE OK")
 	_quit(0)
+
+# --- Ruckler (H5) ---
+
+var _rec: Array = [] # je Bild [Zeit µs, Bild, Physik, Takt, Zeichnen (ms), Knoten, Objekte, Ort, Bildnummer]
+var _rec_world = null
+var _rec_split = null
+var _rec_said = 0 # --verlauf: letzte Zeile (Speicher, Warteschlangen)
+var _rec_threaded = false # Render-Thread: Zeichnen nicht mitzählen
+
+# Ein Bild mitschreiben (Signal process_frame, nach frame_split.gd): das zuletzt vollendete
+# Rechenzeit der Threads in ms (Linux, /proc/self/task): [Hauptthread, alle anderen zusammen, der fleißigste Name -> ms]
+var _tids = {} # Thread-Nummer -> Name
+func _thread_ms() -> Dictionary:
+	if _tids.is_empty():
+		var d = DirAccess.open("/proc/self/task")
+		for t in d.get_directories() if d != null else []:
+			_tids[t] = FileAccess.get_file_as_string("/proc/self/task/%s/comm" % t).strip_edges() + " " + t
+	var out = {}
+	for t in _tids:
+		var f = FileAccess.open("/proc/self/task/%s/schedstat" % t, FileAccess.READ)
+		if f != null:
+			out[t] = f.get_line().get_slice(" ", 0).to_int() / 1000000.0
+	return out
+
+# Teile des Takts im letzten Bild in ms: [bis zum ersten Knoten, Knoten, Effekt-Manager darin, danach bis zum Zeichnen]
+class Mark extends Node:
+	var at = 0
+	func _process(_d: float) -> void:
+		at = Time.get_ticks_usec()
+var _marks: Array = []
+var _branches: Array = [] # Marken hinter den Zweigen von Wurzel, Welt und Map
+var _frame_at = 0
+var _draw_at = 0
+func _phases() -> Array:
+	if _marks.is_empty():
+		for prio in [-1000000, 1000000]:
+			var m = Mark.new()
+			m.process_priority = prio
+			get_root().add_child(m)
+			_marks.append(m)
+		RenderingServer.frame_pre_draw.connect(func(): _draw_at = Time.get_ticks_usec())
+		for p in [get_root(), _rec_world, _rec_world.map_root]: # Marken hinter jedem Zweig (die Knoten laufen in Baum-Reihenfolge)
+			for c in p.get_children():
+				if c is Mark or (c.get_script() != null and "quest_icon" in c):
+					continue
+				var m = Mark.new()
+				m.name = "Marke_%s_%s" % [p.name, c.name]
+				p.add_child(m)
+				p.move_child(m, c.get_index() + 1)
+				_branches.append(m)
+	var fx = _rec_world.attack_fx.fx
+	var out = [(_marks[0].at - _frame_at) / 1000.0, (_marks[1].at - _marks[0].at) / 1000.0, fx.last_update_usec() / 1000.0 if fx != null else 0.0,
+		(_draw_at - _marks[1].at) / 1000.0]
+	var parts = []
+	var last = _marks[0].at
+	var order = _branches.filter(is_instance_valid)
+	order.sort_custom(func(a, b): return a.at < b.at)
+	for m in order:
+		if m.at - last > 700:
+			parts.append("%s %.1f" % [str(m.name).trim_prefix("Marke_"), (m.at - last) / 1000.0])
+		last = maxi(last, m.at)
+	if _marks[1].at - last > 700:
+		parts.append("Rest %.1f" % ((_marks[1].at - last) / 1000.0))
+	out.append(", ".join(parts))
+	_frame_at = Time.get_ticks_usec()
+	return out
+
+func _record() -> void:
+	if _rec_world == null or not is_instance_valid(_rec_world) or _rec_world.player == null:
+		return
+	var l: PackedFloat32Array = _rec_split.last
+	if args.has("verlauf") and (_rec.is_empty() or Time.get_ticks_usec() - _rec_said > 1000000):
+		_rec_said = Time.get_ticks_usec()
+		var q = _rec_world.quest_data
+		_out("Verlauf: statisch %.0f MB, Objekte %d, Knoten %d, Modelle offen %s, Quests gelesen %d, Lese-Auftrag %s, Animationen %s" % [
+			Performance.get_monitor(Performance.MEMORY_STATIC) / 1048576.0, int(Performance.get_monitor(Performance.OBJECT_COUNT)),
+			int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)), str(_rec_world.npc_models.busy()), q.tasks.tasks.size(), str(q._read_ids.size()),
+			str(GpuAnim.stats())])
+		_out("Verlauf: " + _rec_world.npc_models.state())
+	_rec.append([Time.get_ticks_usec(), l[0], l[1], l[2], l[3] if not _rec_threaded else 0.0, int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)),
+		int(Performance.get_monitor(Performance.OBJECT_COUNT)), _rec_world.player.global_position, Engine.get_process_frames() - 1,
+		_thread_ms() if args.has("threads") else {}, _phases()])
+
+# Ausreißer in _rec ab Bild from: [Index, Rechenzeit, üblich]
+func _spikes(from: int = 1) -> Array:
+	var out = []
+	var avg = 0.0
+	for i in range(from, _rec.size()):
+		var f: Array = _rec[i]
+		var busy = f[2] + f[3] + f[4]
+		if avg > 0.0 and busy > avg * FrameGraph.SPIKE_FACTOR and busy > avg + FrameGraph.SPIKE_MIN_MS:
+			out.append([i, busy, avg])
+		avg = busy if avg <= 0.0 else lerpf(avg, minf(busy, avg * FrameGraph.SPIKE_FACTOR), minf(1.0, f[1] / 1000.0 / FrameGraph.AVG_SEC))
+	return out
+
+# Klicks und Tränke: Bildzeiten der nächsten Bilder nach jeder Handlung (--klicks). Je Handlung das längste Bild jedes Mals
+func _clicks(w, split) -> void:
+	_rec_world = w
+	_rec_split = split
+	_rec_threaded = _render_thread() == "separate"
+	process_frame.connect(_record)
+	await _frames(120)
+	var h = w.hud
+	var here = func(dx: float): return Vector2(w.player.global_position.x + dx, w.player.global_position.z + dx)
+	var rows = [["Karte auf", 6, 60, func(_k): h.toggle_midmap(), func(): h.close_midmap()],
+		["Karte zu", 6, 60, func(_k): h.close_midmap(), func(): h.toggle_midmap()],
+		["Klick auf die Karte", 6, 120, func(k): h._midmap_click(h.world_to_midmap(here.call(40.0 if k % 2 == 0 else -40.0))), func():
+			w.cancel_route()
+			if not h.midmap_open():
+				h.toggle_midmap()],
+		["Klick auf die Minimap", 6, 120, func(k): h.map_route_requested.emit(here.call(40.0 if k % 2 == 0 else -40.0)), func():
+			w.cancel_route()
+			h.close_midmap()],
+		["Lebenstrank", 2, 900, func(_k): _drink(w, 4534), func(): w.cancel_route()],
+		["Manatrank", 2, 900, func(_k): _drink(w, 4540), Callable()]]
+	await w.session.debug_item(4534, 5)
+	await w.session.debug_item(4540, 5)
+	for r in rows:
+		var tops = []
+		var lines = []
+		for k in int(r[1]):
+			if r[4].is_valid():
+				r[4].call()
+			await _frames(150)
+			_rec.clear()
+			await _frames(60)
+			var from = _rec.size()
+			var usual = _rec.map(func(f): return f[2] + f[3] + f[4])
+			usual.sort()
+			r[3].call(k)
+			await _frames(int(r[2]))
+			var best = -1
+			for i in range(from, _rec.size()):
+				var f = _rec[i]
+				var b = f[2] + f[3] + f[4]
+				if best < 0 or b > _rec[best][2] + _rec[best][3] + _rec[best][4]:
+					best = i
+				if b > usual[usual.size() / 2] + FrameGraph.SPIKE_MIN_MS:
+					lines.append("   %s %d, Bild +%d: %.1f ms (üblich %.1f) = Physik %.1f / Takt %.1f | vor den Knoten %.1f, Knoten %.1f (davon Effekte %.1f), danach %.1f, Zweige: %s" % (
+						[r[0], k + 1, i - from, b, usual[usual.size() / 2], f[2], f[3]] + _rec[i][10]))
+			tops.append(snappedf(_rec[best][2] + _rec[best][3] + _rec[best][4], 0.1))
+		_out("Klicks: %s - längstes Bild je Mal %s ms" % [r[0], str(tops)])
+		for l in lines.slice(0, 14):
+			_out(l)
+	process_frame.disconnect(_record)
+
+func _drink(w, id: int) -> void:
+	for pos in w.hud.inventory["bag"]:
+		if int(w.hud.inventory["bag"][pos][0]) == id:
+			w._use_item(pos)
+			return
+	_out("Klicks: Trank %d nicht in der Tasche" % id)
+
+func _walk(w, split) -> void:
+	var points: Array = WALK
+	var given = str(args["laufen"])
+	if given.contains(","):
+		points = Array(given.split(";")).map(func(p): return Vector2(float(p.get_slice(",", 0)), float(p.get_slice(",", 1))))
+	_rec_world = w
+	_rec_split = split
+	_rec_threaded = _render_thread() == "separate"
+	if w.tiles != null:
+		w.tiles.debug_events = {}
+	w.npc_models.debug_events = {}
+	process_frame.connect(_record)
+	var t0 = Time.get_ticks_msec()
+	for wp in points:
+		var y = w._ground_y(Vector3(wp.x, 400.0, wp.y))
+		if is_nan(y):
+			_out("Laufen: %s ohne Boden" % str(wp))
+			continue
+		var from = _rec.size()
+		w.route_to(Vector3(wp.x, y, wp.y), "Lauf", 0, 1.0, 0, true)
+		await _until(func(): return w.player.following(), 10.0)
+		await _until(func(): return not w.routing(), 200.0)
+		var at: Vector3 = w.player.global_position
+		_out("Laufen nach %s: %.1f m daneben, Bilder %d" % [str(wp), Vector2(at.x - wp.x, at.z - wp.y).length(), _rec.size() - from])
+	process_frame.disconnect(_record)
+	var secs = (Time.get_ticks_msec() - t0) / 1000.0
+	var sp = _spikes()
+	var busy = _rec.map(func(f): return f[2] + f[3] + f[4])
+	busy.sort()
+	_out("Laufen: %d Bilder in %.0f s, Rechenzeit Mitte %.2f ms, 1 %% langsamste ab %.2f ms, 0,1 %% ab %.2f ms; Ausreißer %d = %.1f je Minute" % [
+		_rec.size(), secs, busy[busy.size() / 2], busy[int(busy.size() * 0.99)], busy[int(busy.size() * 0.999)], sp.size(), sp.size() * 60.0 / secs])
+	var ev: Dictionary = w.tiles.debug_events if w.tiles != null and w.tiles.debug_events is Dictionary else {}
+	if w.tiles != null:
+		w.tiles.debug_events = null
+		_out("Laufen: teuerste Teile der Kacheln: %s" % ", ".join(w.tiles.slow_units.map(func(u): return "%s %.1f ms" % [u[1], u[0]])))
+	var fig: Dictionary = w.npc_models.debug_events
+	w.npc_models.debug_events = null
+	for e in sp:
+		if args.has("threads"):
+			var ta: Dictionary = _rec[e[0] - 1][9]
+			var tb: Dictionary = _rec[e[0]][9]
+			var l = []
+			for t in tb:
+				if tb[t] - ta.get(t, tb[t]) > 0.3:
+					l.append([tb[t] - ta.get(t, tb[t]), "Haupt" if int(t) == OS.get_process_id() else _tids[t]])
+			l.sort_custom(func(a, b): return a[0] > b[0])
+			_out("Phasen %d: vor den Knoten %.1f, Knoten %.1f (davon Effekte %.1f), danach %.1f, Zweige: %s" % ([_rec[e[0]][8]] + _rec[e[0]][10]))
+			_out("Threads %d: %s" % [_rec[e[0]][8], ", ".join(l.slice(0, 7).map(func(x): return "%s %.1f" % [x[1], x[0]]))])
+		var f: Array = _rec[e[0]]
+		var b: Array = _rec[e[0] - 1]
+		_out("Spitze Bild %d: %.1f ms (üblich %.1f) = Physik %.1f / Takt %.1f / Zeichnen %.1f | Knoten %+d, Objekte %+d | %s | Kacheln: %s | Figuren: %s" % [f[8], e[1], e[2],
+			f[2], f[3], f[4], f[5] - b[5], f[6] - b[6], str((f[7] as Vector3).round()), str(ev.get(f[8], "-")).left(120), str(fig.get(f[8], "-")).left(160)])
 
 const COST_NAMES = ["Decals", "Ringe", "Bänder", "Gitter", "Partikel", "Blitze und übrige", "Bündel schreiben", "GPU-Bündel",
 	"Zustand", "davon Kopien an Partikeln", "Klänge und Modelle"]
