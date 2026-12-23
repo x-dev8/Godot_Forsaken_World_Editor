@@ -1,3 +1,4 @@
+@tool
 extends RefCounted
 
 # ERZEUGT von tools/area_names/area_names.py aus area_names.tsv - nicht von Hand ändern (Tabelle bearbeiten, neu erzeugen).
