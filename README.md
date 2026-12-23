@@ -11,7 +11,20 @@ an editor plugin that reads the original game data, plus a playable client/serve
 *Click a date to expand.*
 
 <details>
-<summary><b>2026-12-16</b> – faster loading with OpenGL, slow PCs keep their connection while loading, a patcher like the original with graphics settings before the game starts, no more freeze at the shadow slider with OpenGL, the patcher prepares the graphics so the first start runs at full speed, stutter log, effects with sounds, camera shake, every effect of the game in the native runtime, calmer heat shimmer like the original, priest and mage skill fixes, no more freeze at a world change with Vulkan</summary>
+<summary><b>2026-12-16</b> – big performance update (Port Kalaires from about 140–190 to 440–520 FPS), GFX-Player with effect editing, faster loading with OpenGL, slow PCs keep their connection while loading, a patcher like the original with graphics settings before the game starts, no more freeze at the shadow slider with OpenGL, the patcher prepares the graphics so the first start runs at full speed, stutter log, effects with sounds, camera shake, every effect of the game in the native runtime, calmer heat shimmer like the original, priest and mage skill fixes, no more freeze at a world change with Vulkan</summary>
+
+**Big performance update**
+- The game runs about three times as fast in the city of Port Kalaires, and more than 700 FPS are possible in quieter places.
+  Measured on a Ryzen AI Max+ 395 (Radeon 8060S graphics) with Vulkan and without V-sync, before (2026-12-14) and now at the
+  same spot in four directions, with the same settings (view distance 6, shadow level 2) and the same benchmark:
+  - Frames per second: 141–193 → 443–524
+  - Nodes in the scene: 27,229 → 15,881
+  - Nodes with a script: 8,258 → 1,136
+  - Nodes running a script in every frame: 870 → 190
+- Where it comes from: effects no longer consist of nodes with scripts but run in a native runtime written in Rust, with
+  their particles on the graphics card; characters are animated on the graphics card; drawing has its own thread. What is
+  left of the nodes is mostly the user interface, the landscape and the characters.
+- The details are in the sections below, mainly under **Performance**.
 
 **Patcher**
 - The export now puts a patcher next to the game (`PWE-Patcher.x86_64`), built like the original Forsaken World
@@ -1054,6 +1067,16 @@ server restart/reconnect tests and a load test with 25 bots) runs headless and w
 Work in progress, see *Patch Notes* and *Future Plans* at the top.
 
 ## Screenshots
+
+**GFX-Player** (new in the 2026-12-16 patch notes): plays, shows and edits the original effects right in the Godot editor.
+
+<img width="1000" alt="GFX-Player in its own window: a fireball hit on the left, the values of its particle layer on the right" src="screenshots/gfx-player-fireball.jpg" />
+
+<img width="1000" alt="GFX-Player with a magic circle made of 47 elements, each can be hidden or shown alone" src="screenshots/gfx-player-magic-circle.jpg" />
+
+<img width="1400" alt="GFX-Player as a dock on the right side of the Godot editor" src="screenshots/gfx-player-dock.jpg" />
+
+**Editor**
 
 <img width="1400" height="600" alt="GFX editor" src="https://github.com/user-attachments/assets/e9de8fd2-4dd6-4667-a52b-757088faa872" />
 
