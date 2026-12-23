@@ -3322,7 +3322,8 @@ pub(crate) fn model_state(m: &crate::program::Model, active: f64, global_loop: f
     if st.rad != 0.0 {
         q = q * Quaternion::from_axis_angle(Vector3::BACK, st.rad as f32);
     }
-    let mut basis = Basis::from_quaternion(q.normalized());
+    // eine Null-Drehung (von Hand eingetippt) hielte sonst alle Effekte an
+    let mut basis = Basis::from_quaternion(if q.length_squared() > 0.0 { q.normalized() } else { Quaternion::IDENTITY });
     if m.mo(crate::program::MO_FACING) {
         if let Some(dir) = movement_dir(m, span, st.pos) {
             basis = dir_up_basis(dir, basis.col_b());
