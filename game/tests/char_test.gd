@@ -15,6 +15,7 @@ extends SceneTree
 # ====================================================
 
 const Settings = preload("../common/settings.gd")
+const NodeGfx = preload("node_gfx.gd") # Knoten-GFX der Editor-Seite (bis K4) bauen
 const Proto = preload("../common/protocol.gd")
 const LoginScreen = preload("../client/login_screen.gd")
 const PASSWORD = "geheim-123"
@@ -223,7 +224,7 @@ func _gfx_placement() -> void:
 	get_root().add_child(fig)
 	fig.add_child(root)
 	var ecm = imp.read_ecm(boar_path)
-	var n = load("res://addons/PWE-Manager/ECM/gfx_refresh.gd").add_cogfx(imp, root, ecm, func(g): return fx._scene(g))
+	var n = load("res://addons/PWE-Manager/ECM/gfx_refresh.gd").add_cogfx(imp, root, ecm)
 	await _frames(2)
 	var sk: Skeleton3D = root.get_node("Skeleton3D")
 	var head = sk.global_transform * sk.get_bone_global_pose(sk.find_bone("HH_Head")).origin
@@ -240,29 +241,30 @@ func _gfx_placement() -> void:
 	fig.rotation.y = 0.5
 	var ev = {"type": 100, "files": ["人物\\技能\\刺客\\刺击修改_闪光子效果缩放.gfx"], "hook": "", "HookOffset": "0.000000, 0.980000, 1.144272",
 		"HookYaw": "0.898845", "HookPitch": "0.000000", "HookRot": "-0.349066", "BindParent": "1", "GfxScale": "0.800000"}
-	var before = root.get_child_count()
+	var last = func() -> Variant: # Lage des zuletzt gespielten Aktions-GFX der Figur (Griff des Effekt-Managers), null = keins
+		fx.fx.advance(0.0)
+		var l: Array = fx._event_nodes.get(fig.get_instance_id(), [])
+		return fx.placement(l.back()) if not l.is_empty() and fx.attached(l.back()) else null
 	fx._event(ev, fig, root, 2.0)
-	var g: Node3D = root.get_child(root.get_child_count() - 1) if root.get_child_count() > before else null
+	var g = last.call()
 	var want = fig.global_transform * Transform3D(Basis(Quaternion(Vector3.BACK, -0.349066) * Quaternion(Vector3.UP, 0.898845)),
 		Vector3(0, 0.98, 1.144272))
-	var ok1 = g != null and g.global_position.distance_to(want.origin) < 0.01 and g.global_basis.orthonormalized().z.dot(
-		want.basis.z.normalized()) > 0.999 and absf(g.global_basis.get_scale().x - 0.8) < 0.01
+	var ok1 = g != null and g.origin.distance_to(want.origin) < 0.01 and g.basis.orthonormalized().z.dot(
+		want.basis.z.normalized()) > 0.999 and absf(g.basis.get_scale().x - 0.8) < 0.01
 	_check("V1 Ermorden-GFX ohne Haken am Modell: Höhe %.2f, vor der Figur %.2f m, Richtung %s, Größe %.2f (erwartet 0,98 / 1,14 / gedreht / 0,8)" % [
-		g.global_position.y if g != null else -1.0, Vector2(g.position.x, g.position.z).length() if g != null else -1.0,
-		str(g.global_basis.orthonormalized().z.snappedf(0.01)) if g != null else "-", g.global_basis.get_scale().x if g != null else -1.0], ok1)
+		g.origin.y if g != null else -1.0, Vector2(g.origin.x - 10.0, g.origin.z).length() if g != null else -1.0,
+		str(g.basis.orthonormalized().z.snappedf(0.01)) if g != null else "-", g.basis.get_scale().x if g != null else -1.0], ok1)
 	var ice = "人物\\飞行\\冰球飞行.gfx"
 	var ev2 = {"type": 100, "files": [ice], "hook": "HH_Head", "HookOffset": "0.0, 0.0, 0.0", "BindParent": "1", "GfxScale": "1.000000"}
 	fx._event(ev2, fig, root, 2.0)
-	var on_hook: Node3D = null
-	for att in sk.get_children():
-		if att is BoneAttachment3D and not str(att.name).begins_with("CoGfx_") and att.get_child_count() > 0:
-			on_hook = att.get_child(0)
-	var before_fx = fx.get_child_count()
+	var on_hook = last.call()
+	var at_head = on_hook != null and on_hook.origin.distance_to(sk.global_transform * sk.get_bone_global_pose(sk.find_bone("HH_Head")).origin) < 0.01
 	fx._hit({"hit": {"gfx": ice.replace("\\", "/"), "scale": 2.0, "pos": {}}}, fig, fig, fig.get_instance_id(), Callable())
-	var hit: Node3D = fx.get_child(fx.get_child_count() - 1) if fx.get_child_count() > before_fx else null
-	_check("V2 Grundgröße 0,7 (冰球飞行.gfx): am Haken (Knochen 0,3) %.2f, Treffer mit Maßstab 2 %.2f (erwartet 0,70 / 1,40)" % [
-		on_hook.global_basis.get_scale().x if on_hook != null else -1.0, hit.global_basis.get_scale().x if hit != null else -1.0],
-		on_hook != null and absf(on_hook.global_basis.get_scale().x - 0.7) < 0.01 and hit != null and absf(hit.global_basis.get_scale().x - 1.4) < 0.01)
+	fx.fx.advance(0.0)
+	var hit = fx.placement(fx.last_hit_native) if fx.attached(fx.last_hit_native) else null
+	_check("V2 Grundgröße 0,7 (冰球飞行.gfx): am Haken (Knochen 0,3; Ort %s) %.2f, Treffer mit Maßstab 2 %.2f (erwartet 0,70 / 1,40)" % [at_head,
+		on_hook.basis.get_scale().x if on_hook != null else -1.0, hit.basis.get_scale().x if hit != null else -1.0],
+		at_head and absf(on_hook.basis.get_scale().x - 0.7) < 0.01 and hit != null and absf(hit.basis.get_scale().x - 1.4) < 0.01)
 	fig.queue_free()
 	fx.queue_free()
 	await _frames(2)
@@ -306,7 +308,7 @@ func _soul_orbs() -> void:
 		and last.distance_to(Vector3.UP) < 0.01 and arrive > 1.95 and arrive < 2.2 and souls.absorbed == 1)
 	var flat = []
 	for i in 6:
-		var sc: PackedScene = fx._scene("程序联入/目标被选中%s.gfx" % ("" if i == 0 else str(i)))
+		var sc: PackedScene = NodeGfx.scene(fx.importer, "程序联入/目标被选中%s.gfx" % ("" if i == 0 else str(i)))
 		if sc == null:
 			flat.append("fehlt")
 			continue

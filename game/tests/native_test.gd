@@ -57,8 +57,8 @@ extends SceneTree
 # und Decal 100 mit 3D-Warp, Decal 101 auf dem Bildschirm, Ring und Blitze mit "Warp: 1" normal - nativ (element_info) und bei
 # den Knoten (Shader-Text, Zeichenrang); Warp-Shader ohne Nebel; die Textur normalmap\气连续03.dds (5 von 10 Mipmap-Stufen)
 # lädt, das fallende Wasser des Wolfsbrunnens ist mit strengen Texturen nativ.
-# Zaubern (attack_fx.gd launch / resolve, 2026-12-22): Naturwut und Segen des Lebens mit den Zeiten des Servers, nativ und als
-# Knoten-Szene - der Effekt am Ziel läuft je Zaubern nur einmal, die beiden Zahlen der Naturwut kommen mit ihren Blitzen, der Tod
+# Zaubern (attack_fx.gd launch / resolve, 2026-12-22): Naturwut und Segen des Lebens mit den Zeiten des Servers, mit und
+# ohne Laufzeit - der Effekt am Ziel läuft je Zaubern nur einmal, die beiden Zahlen der Naturwut kommen mit ihren Blitzen, der Tod
 # des Ziels nicht vorher; ein abgebrochenes und ein wiederholtes Zaubern halten nichts zurück.
 # S3h - S3k (die letzten Element-Arten, seitdem ist jede GFX der Spieldaten nativ): Kopien von Modellen und Ringen an Partikeln;
 # ECModel 230 - Folge der Grundaktionen mit ihren Durchläufen, dauerhafte GFX (CoGfx) am Modell und Ereignisse der Aktion laufen als
@@ -228,10 +228,10 @@ func _drop_not_native() -> void:
 	_made.clear()
 	Sources.forget_edited()
 
-# Zaubern mit den Zeiten des Servers (Naturwut: Treffer nach 2,0 und 2,5 s, Segen des Lebens nach 2,7 s) - beide Wege zugleich
+# Zaubern mit den Zeiten des Servers (Naturwut: Treffer nach 2,0 und 2,5 s, Segen des Lebens nach 2,7 s) - mit und ohne Laufzeit zugleich
 func _check_cast() -> void:
 	var runs = []
-	for kind in ["nativ", "Knoten"]:
+	for kind in ["nativ", "ohne Laufzeit"]:
 		var a = AttackFx.new()
 		root.add_child(a)
 		var err = a.setup(Sources.data_root())
@@ -239,7 +239,7 @@ func _check_cast() -> void:
 			print("NATIV-TEST: Hinweis  Zaubern (%s) übersprungen: %s" % [kind, err if err != "" else WRATH_GFX + " nicht nativ (Leiste EXPORT)"])
 			a.free()
 			continue
-		if kind == "Knoten" and a.fx != null:
+		if kind == "ohne Laufzeit" and a.fx != null: # keine Effekte (K1): die Wirkungen kommen trotzdem, zu den Zeiten des Servers
 			a.fx.free()
 			a.fx = null
 		var figs = []
@@ -266,6 +266,8 @@ func _check_cast() -> void:
 		var a = r["fx"]
 		var l: Dictionary = r["log"]
 		var want = {"Zahl 1": 350.0 + WRATH_BOLTS[0], "Zahl 2": 350.0 + WRATH_BOLTS[1], "Tod": 350.0 + WRATH_BOLTS[1], "Segen": 2700.0}
+		if r["kind"] == "ohne Laufzeit":
+			want = {"Zahl 1": 2000.0, "Zahl 2": 2500.0, "Tod": 2500.0, "Segen": 2700.0}
 		var ok = r["bound"] == [true, true, true] and a.on_target_plays == 2
 		for k in want: # nie vor dem Einschlag, höchstens wenige Bilder danach
 			ok = ok and l.has(k) and float(l[k]) >= want[k] - 2.0 and float(l[k]) <= want[k] + 120.0
@@ -2413,7 +2415,7 @@ func _check_manager() -> void:
 		pooled > 0 and m.template_count() == 0 and m.batch_count() == 0)
 	m.free()
 
-# C1d: native GFX in einem Baum / einer Szene gegen Platzhalter (fw_gfx.gd nativize_tree / nativize_scene, fw_gfx_slot.gd)
+# C1d: native GFX in einem Baum / einer Szene gegen Platzhalter (fw_gfx.gd nativize_tree, fw_gfx_slot.gd); Szenen mit Platzhaltern (K1)
 func _check_slots(m: Node3D, path: String) -> void:
 	var Slot = load("res://addons/PWE-Manager/Runtime/fw_gfx_slot.gd")
 	var native = func(p): return FwGfx.prepare(m, p)
@@ -2452,9 +2454,11 @@ func _check_slots(m: Node3D, path: String) -> void:
 		and is_equal_approx(slot.alpha, 0.8), nodes0, top.find_children("*", "", true, false).size()], swapped == 1 and is_slot
 		and slot.transform.is_equal_approx(xf) and int(slot.get_meta("valid_time", -1)) == 1 and is_equal_approx(slot.speed, 0.5)
 		and is_equal_approx(slot.alpha, 0.8) and group.get_child_count() == 3 and slot.get_index() == 0)
-	# im Baum: spielt über den Manager an sich gebunden; unsichtbar -> nicht gezeichnet; aus dem Baum -> beendet
-	Slot.manager = m
+	# im Baum: wartet auf den Manager seiner Welt (K1: Kacheln hängen schon, bevor es ihn gibt), spielt dann über ihn an sich
+	# gebunden; unsichtbar -> nicht gezeichnet; aus dem Baum -> beendet
 	self.root.add_child(top)
+	var waits = is_slot and slot.handle == -1
+	var woken = Slot.use(m)
 	m.advance(0.0)
 	var h: int = slot.handle if is_slot else -1
 	var at = m.placement(h).is_equal_approx(slot.global_transform) if h >= 0 else false
@@ -2467,33 +2471,38 @@ func _check_slots(m: Node3D, path: String) -> void:
 	self.root.add_child(top)
 	var again = slot.playing()
 	self.root.remove_child(top)
-	Slot.manager = null
-	_check("Platzhalter im Baum: spielt %s an seiner Lage %s, unsichtbar nicht gezeichnet %s, ausgehängt beendet %s, wieder eingehängt spielt %s" % [
-		h >= 0, at, hidden, stopped, again], h >= 0 and at and hidden and stopped and again)
-	# Szene: neu gepackt mit Platzhalter, ohne native GFX dieselbe
+	Slot.use(null)
+	_check("Platzhalter im Baum: wartet %s, geweckt %d, spielt %s an seiner Lage %s, unsichtbar nicht gezeichnet %s, ausgehängt beendet %s, wieder eingehängt spielt %s" % [
+		waits, woken, h >= 0, at, hidden, stopped, again], waits and woken == 1 and h >= 0 and at and hidden and stopped and again)
+	# eigene 3D-Welt (Figurenvorschau, Kopfbild): ihr eigener Manager, der der Hauptwelt spielt sie nicht
+	Slot.use(m)
+	var vp = SubViewport.new()
+	vp.own_world_3d = true
+	self.root.add_child(vp)
+	var own: Node3D = ClassDB.instantiate(FwGfx.MANAGER)
+	own.add_pack(FwGfx.open_pack(FwGfx.compile_path(path)["data"]))
+	vp.add_child(own)
+	own.set_process(false)
+	var s2 = Slot.new()
+	s2.gfx_path = path
+	vp.add_child(s2)
+	var alone = s2.handle == -1
+	Slot.use_in(own, func(p): FwGfx.prepare(own, p))
+	var mine = s2.playing() and own.alive(s2.handle)
+	vp.free()
+	Slot.use(null)
+	_check("Platzhalter in eigener 3D-Welt: ohne ihren Manager still %s, mit ihm spielt er dort %s" % [alone, mine], alone and mine)
+	# Szene mit Platzhalter: ihre GFX und Dateien stehen in ihrem Zustand (NPC-Modelle, Lade-Threads der Kacheln)
 	var packed = PackedScene.new()
 	var src = Node3D.new()
-	var b2 = Builder.new()
-	var g2: Node3D = b2.build_sub_gfx(path)
-	g2.set_meta(&"gfx_path", path)
-	src.add_child(g2)
-	g2.owner = src
+	var s3 = Slot.new()
+	s3.gfx_path = path
+	src.add_child(s3)
+	s3.owner = src
 	packed.pack(src)
 	src.free()
-	var neu = FwGfx.nativize_scene(packed, native)
-	var inst = neu.instantiate()
-	var in_scene = inst.get_child(0).get_script() == Slot if inst.get_child_count() > 0 else false
-	inst.free()
-	var plain = PackedScene.new()
-	var src2 = Node3D.new()
-	var g3: Node3D = b2.build_sub_gfx(NOT_NATIVE)
-	b2.free()
-	src2.add_child(g3)
-	g3.owner = src2
-	plain.pack(src2)
-	src2.free()
-	_check("Szene: mit nativer GFX neu gepackt %s (Platzhalter darin %s), ohne dieselbe Szene %s" % [neu != packed, in_scene,
-		FwGfx.nativize_scene(plain, native) == plain], neu != packed and in_scene and FwGfx.nativize_scene(plain, native) == plain)
+	var paths = FwGfx.gfx_paths_of(packed)
+	_check("Szene mit Platzhalter: GFX aus ihrem Zustand gelesen %s" % str(paths), paths == [path])
 	top.free()
 
 const DRAGON_ECM = "models\\npcs\\怪物\\boss\\黑龙王boss\\黑龙王boss.ecm" # 10 CoGfx mit je einem Blitz zwischen zwei Haken
@@ -2515,7 +2524,7 @@ class EndsMock extends Node3D:
 	func set_lightning_end(h: int, _name: int, which: int, pos: Vector3) -> void:
 		ends[h][which] = pos
 
-# Blitze an Knochen: Endpunkte an der GPU-Figur gegen die Haken einer zweiten Figur, die Godots AnimationPlayer stellt
+# Blitze an Knochen: Endpunkte an der GPU-Figur (Platzhalter der umgewandelten Szene, K1) gegen die Haken einer zweiten Figur, die Godots AnimationPlayer stellt
 func _check_bone_lightning() -> void:
 	var Slot = load("res://addons/PWE-Manager/Runtime/fw_gfx_slot.gd")
 	var Gpu = load("res://addons/PWE-Manager/ECM/angelica_gpu_anim.gd")
@@ -2533,39 +2542,34 @@ func _check_bone_lightning() -> void:
 		print("NATIV-TEST: Hinweis  Blitze an Knochen übersprungen: GFX-Pakete fehlen (Leiste EXPORT)")
 		m.free()
 		return
-	var neu = FwGfx.nativize_scene(packed, func(p): return FwGfx.prepare(m, p, 0, Callable(imp, "source_texture"), Callable(),
-		Callable(imp, "source_model")))
 	var mock = EndsMock.new()
 	root.add_child(mock)
-	Slot.manager = mock
-	var figs = [] # Platzhalter, Knoten-GFX, Vergleich
-	for sc in [neu, packed, packed]:
-		var n: Node3D = sc.instantiate()
+	Slot.use(mock)
+	var figs = [] # GPU-Figur, Vergleich
+	for i in 2:
+		var n: Node3D = packed.instantiate()
 		n.transform = Transform3D(Basis.from_euler(Vector3(0.0, 0.7, 0.0)), Vector3(3.0, 1.0, -2.0))
 		root.add_child(n)
 		figs.append(n)
-	Slot.manager = null
+	Slot.use(null)
 	var slots = figs[0].find_children("*", "Node3D", true, false).filter(func(n): return n.get_script() == Slot and not n.links.is_empty())
-	var params = figs[1].find_children("CoGfx_Param", "", true, false)
 	var left = figs[0].find_children("CoGfx_Param", "", true, false).size()
 	var was = Gpu.Uhr.manual
 	Gpu.Uhr.manual = true
 	var back = Gpu.Bank.background
 	Gpu.Bank.background = false # hier laufen keine Bilder, die auf den Arbeits-Thread warten
-	var ok = true
-	for i in 2:
-		var f = Gpu.adopt(figs[i], [neu, packed][i], [])
-		ok = ok and f != null and f.play("站立")
+	var f = Gpu.adopt(figs[0], packed, [])
+	var ok = f != null and f.play("站立")
 	var t0: float = Gpu.Uhr.now
-	var sk: Skeleton3D = figs[2].get_node("Skeleton3D")
-	var ap: AnimationPlayer = figs[2].get_node("AnimationPlayer")
+	var sk: Skeleton3D = figs[1].get_node("Skeleton3D")
+	var ap: AnimationPlayer = figs[1].get_node("AnimationPlayer")
 	var rest = {}
 	for b in sk.get_bone_count():
 		rest[b] = sk.get_bone_global_rest(b).origin
 	ap.play("站立")
-	var worst = [0.0, 0.0]
+	var worst = 0.0
 	var moved = 0.0
-	var count = [0, 0]
+	var count = 0
 	for t in [0.31, 0.9, 1.7]:
 		Gpu.set_now(t0 + t)
 		ap.seek(t, true)
@@ -2573,21 +2577,13 @@ func _check_bone_lightning() -> void:
 		for s in slots:
 			s._process(0.0)
 			for l in s.links:
-				worst[0] = maxf(worst[0], hook.call(l[2]).distance_to(mock.ends[s.handle].get(l[1], Vector3.INF)))
+				worst = maxf(worst, hook.call(l[2]).distance_to(mock.ends[s.handle].get(l[1], Vector3.INF)))
 				moved = maxf(moved, sk.get_bone_global_pose(sk.find_bone(l[2])).origin.distance_to(rest[sk.find_bone(l[2])]))
-				count[0] += 1
-		for p in params:
-			p.update_links()
-			for l in p.links:
-				var mesh = p.get_node(l["mesh"])
-				var at: Vector3 = mesh.global_transform * (mesh.material_override.get_shader_parameter(l["uniform"]) as Vector3)
-				worst[1] = maxf(worst[1], hook.call(l["bone"]).distance_to(at))
-				count[1] += 1
+				count += 1
 	Gpu.Uhr.manual = was
 	Gpu.Bank.background = back
-	_check("Blitze an Knochen: %d Platzhalter mit Endpunkten am Drachen (Knoten-GFX übrig %d), je %s Enden zu 3 Zeiten höchstens %.4f m neben ihrem Haken, als Knoten-GFX %.4f m (Haken bis %.1f m neben der Ruhelage)" % [
-		slots.size(), left, str(count), worst[0], worst[1], moved], ok and slots.size() == 10 and left == 0 and count == [60, 60]
-		and worst[0] < 0.02 and worst[1] < 0.02 and moved > 3.0)
+	_check("Blitze an Knochen: %d Platzhalter mit Endpunkten am Drachen (Knoten-GFX übrig %d), %d Enden zu 3 Zeiten höchstens %.4f m neben ihrem Haken (Haken bis %.1f m neben der Ruhelage)" % [
+		slots.size(), left, count, worst, moved], ok and slots.size() == 10 and left == 0 and count == 60 and worst < 0.02 and moved > 3.0)
 	for n in figs:
 		n.free()
 	mock.free()

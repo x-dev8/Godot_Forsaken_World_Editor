@@ -119,13 +119,10 @@ func _run() -> void:
 # Eine Welt wie world_screen.gd _load: Map, Kacheln, ein Stück laufen, freigeben. -> false: mitten im Laden verlassen
 func _world(map: String, fx, cam: Camera3D) -> bool:
 	var scene = load("res://ECM_Import/maps/%s/%s.scn" % [map, map]) as PackedScene
-	Parser.share_scene(scene)
 	var world = scene.instantiate()
 	scene = null
 	root.add_child(world)
 	var tiles = world.get_node("Kacheln")
-	tiles.share_hook = func(s): Parser.share_scene(s)
-	tiles.tile_hook = func(t): fx.nativize_tree(t)
 	tiles.Stage_Budget_Us = 0
 	tiles.Load_Radius = 400.0
 	var r: Rect2 = tiles.Tiles.values().pick_random()[1]

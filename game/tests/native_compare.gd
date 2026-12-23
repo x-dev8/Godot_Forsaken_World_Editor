@@ -239,8 +239,10 @@ const ART_COPY_LIST = [
 	"怪物/怪物身上效果/噩梦精华.gfx", # Albtraum-Essenz: ~50 Kopien einer Unter-GFX mit 5 Gittern (G5)
 	"怪物/通用/小飞船加速火.gfx", # Ringe an Partikeln
 	"怪物/击中/冰封击中.gfx", # Modelle (Eis) an Partikeln
-	"人物/技能/人类男火把动作.gfx", # ECModel 230: Fackel; ihre Flammen (CoGfx) laufen auf eigener Uhr (Aktion und Ereignisse: native_test.gd)
+	"人物/技能/人类男火把动作.gfx", # ECModel 230: Fackel; ihre Flammen (CoGfx, OWN_CLOCK) sind Platzhalter im Modell, die Knoten zeigen sie
+	# seit K1 nicht (Aktion und Ereignisse: native_test.gd)
 ]
+const OWN_CLOCK = ["人物/技能/人类男火把动作.gfx"]
 # Bänder 110 im Shader des Effekt-Managers (G5) gegen dieselbe Rechnung auf dem Prozessor (zweiter Manager ohne gpu_particles), ohne
 # die Knoten: [GFX, bewegt (die GFX fährt dabei und dreht sich: Bind 0 bleibt in der Welt zurück), Bildausschnitt 0 .. 1 der Hülle,
 # erlaubte mittlere Abweichung]
@@ -566,6 +568,8 @@ func _compare(idx: int, path: String, bound := false, why := "BindEle wie das Or
 	root.add_child(mgr)
 	mgr.set_process(false)
 	var key = str(FwGfx.open_pack(c["data"]).paths()[0])
+	for sub in mgr.sub_paths(key): # der Abspieler kennt keine Unter-GFX (Container 200): auch hier nicht nachübersetzen (provide)
+		FwGfx._own_packs[sub.replace("\\", "/").to_lower()] = null
 	var h = mgr.play(key, native.transform) if FwGfx.prepare(mgr, key) else -1
 	mgr.set_alpha(h, 0.0)
 	mgr.advance(0.0)
@@ -736,11 +740,21 @@ func _compare_container(idx: int, path: String, what := "Container", info := fal
 		node.visible = false
 		mgr.set_alpha(h, 1.0)
 		mgr.advance(0.0)
+		if path in OWN_CLOCK: # der Halter reicht Zeit und Alpha erst im nächsten Bild an die GFX am Modell weiter
+			for i in 20:
+				await process_frame
+				mgr.advance(0.05)
 		var b = await _shot()
 		mgr.set_alpha(h, 0.0)
 		mgr.advance(0.0)
 		ref.set_alpha(hr, 1.0)
 		ref.advance(0.0)
+		if path in OWN_CLOCK:
+			await process_frame
+			mgr.advance(0.0)
+			for i in 20:
+				await process_frame
+				ref.advance(0.05)
 		var on_cpu = await _shot()
 		ref_mean = maxf(ref_mean, ClassDB.class_call_static("FwGfxRuntime", "image_diff", on_cpu.get_data(), b.get_data(), FLOOR, BIG)[0])
 		var d: PackedFloat64Array = ClassDB.class_call_static("FwGfxRuntime", "image_diff", a.get_data(), b.get_data(), FLOOR, BIG)
@@ -904,6 +918,8 @@ func _mesh_spheres(n: Node, out: Array) -> void:
 	if n is VisualInstance3D and n.is_visible_in_tree():
 		var b: AABB = n.global_transform * n.get_aabb()
 		out.append([b.get_center(), maxf(0.05, b.size.length() * 0.5)])
+	elif n.get_script() == FwGfx.Slot: # GFX am Modell (Platzhalter, K1): der Manager zeichnet sie, hier zählt der Ort
+		out.append([n.global_position, 0.6])
 	for c in n.get_children(true):
 		_mesh_spheres(c, out)
 

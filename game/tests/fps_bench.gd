@@ -19,7 +19,6 @@ extends SceneTree
 #   --port=29170 --server=eigen | extern  eigen: startet einen Testserver (debug_commands, eigener Ordner); extern: nutzt
 #                           einen laufenden mit debug_commands
 #   --out=<Datei>           Ausgabe (Vorgabe user://bildrate_pruefstand.txt), jede Zeile auch als "BILDRATE: ..." im Log
-#   --fx_nativ=aus          native Effekte aus (attack_fx.gd)
 #   --gpu_anim=aus          Figuren-Animation mit Godots AnimationPlayer statt auf der GPU (W5, angelica_gpu_anim.gd)
 #   --gruppen[=gelaende,...] Kostenaufteilung (A2): je Blick jede Gruppe (GROUPS) einmal aus (unsichtbar und angehalten,
 #                           Schatten: Sonne ohne Schatten), --gruppen_frames=300 Bilder; Ausgabe Unterschied zu "alles an".
@@ -58,14 +57,12 @@ const SERVER_DIR = "user://test_server/bildrate"
 const PASSWORD = "bildrate-123"
 const LOOK = {"face": 0, "mask": 0, "hair": 1, "skin": 0, "hair_color": 0x902E1E}
 const TOP_SCRIPTS = 15
-const FwGfx = preload("res://addons/PWE-Manager/Runtime/fw_gfx.gd")
-const GFX_HEAD = "gfx_data_node.gd" # Kopf einer Knoten-GFX
 # Kostenaufteilung (A2, --gruppen): Schlüssel -> Name in der Ausgabe
 const FrameGraph = preload("../client/frame_graph.gd")
 const NpcModels = preload("../client/npc_models.gd")
 # Weg für --laufen in s1 (x, z): vom Platz am Hafen über den ersten Teleporter und zurück
 const WALK = [Vector2(-225.6, 1.1), Vector2(-44.5, -108.9), Vector2(111.8, 215.8), Vector2(-234.6, -28.9)]
-const GROUPS = {"gelaende": "Gelände", "gebaeude": "Gebäude", "objekte": "Objekte", "knoten_gfx": "Knoten-GFX",
+const GROUPS = {"gelaende": "Gelände", "gebaeude": "Gebäude", "objekte": "Objekte", "effekte": "Effekte",
 	"npcs": "NPCs/Figuren", "schatten": "Schatten", "wasser": "Wasser", "oberflaeche": "Oberfläche",
 	# Teile der NPCs / Figuren (W7, nur auf Wunsch: --gruppen=npc_namen,...): Namen und Quest-Symbole, Schatten der Modelle,
 	# Animation (AnimationPlayer angehalten), Skript-Takt (_process der Figur aus), Modelle unsichtbar (Animation läuft)
@@ -282,7 +279,6 @@ func _run(game: Node) -> void:
 	census.full_pass()
 	_script_table(census, false, "den meisten Takten (Kosten je Bild)")
 	_script_table(census, true, "den meisten Knoten (Kosten beim Anlegen, Speicher)")
-	_gfx_table(w)
 	census.stop()
 	if fx != null:
 		_out("Manager: %d Vorlagen, %d Bündel, Platz %d Vierecke, gezeichnet %d Bündel, Netze angelegt %d" % [fx.template_count(),
@@ -701,15 +697,9 @@ func _group_nodes(w, g: String) -> Array:
 				var p = t.get_node_or_null(part)
 				if p != null:
 					out.append(p)
-		"knoten_gfx":
-			var stack: Array = [w]
-			while not stack.is_empty():
-				var n: Node = stack.pop_back()
-				var sc = n.get_script()
-				if sc != null and str(sc.resource_path).ends_with(GFX_HEAD):
-					out.append(n)
-					continue # Unter-GFX gehen mit
-				stack.append_array(n.get_children())
+		"effekte": # alles zeichnet der Effekt-Manager
+			if w.attack_fx != null and w.attack_fx.fx != null:
+				out.append(w.attack_fx.fx)
 		"npcs":
 			out.append_array(w.npcs.values())
 			out.append_array(w.remotes.values())
@@ -781,48 +771,6 @@ func _level_table(w, vp: RID, fx, split, views: int, base_yaw: float) -> void:
 			_out("  Sicht %2d  Schatten %d | Mittel %6.2f ms (%4.0f FPS) Takt %5.2f Zeichnen %5.2f CPU %5.2f GPU %5.2f Aufrufe %5d | schlechtester %6.2f ms (%4.0f FPS) Takt %5.2f Zeichnen %5.2f CPU %5.2f GPU %5.2f Aufrufe %5d" % [
 				si, sh, avg["wall"], 1000.0 / avg["wall"], avg["process"], avg["draw"], avg["cpu"], avg["gpu"], int(avg["draws"]),
 				worst["wall"], worst["fps"], worst["process"], worst["draw"], worst["cpu"], worst["gpu"], int(worst["draws"])])
-
-# Übrige Knoten-GFX (G8): je Pfad Anzahl, Knoten darunter, wo (Karte / NPC / Figur) und der erste Grund, warum sie nicht
-# nativ läuft (Übersetzer)
-func _gfx_table(w) -> void:
-	var rows = {}
-	for head in _group_nodes(w, "knoten_gfx"):
-		var path = FwGfx.gfx_path_of(head)
-		if path == "":
-			path = "(ohne Pfad) " + str(head.name)
-		if not rows.has(path):
-			var where = "Karte"
-			var p: Node = head.get_parent()
-			while p != null and p != w:
-				if p in w.npcs.values() or p in w.remotes.values():
-					where = "NPC"
-					break
-				if p == w.player:
-					where = "Figur"
-					break
-				p = p.get_parent()
-			rows[path] = [0, 0, where, _gfx_reason(path) if not path.begins_with("(") else "-"]
-		rows[path][0] += 1
-		rows[path][1] += head.find_children("*", "", true, false).size() + 1
-	var keys = rows.keys()
-	keys.sort_custom(func(a, b): return rows[a][1] > rows[b][1])
-	_out("Übrige Knoten-GFX (%d Pfade, %d Köpfe): Anzahl / Knoten / wo / erster Grund" % [keys.size(),
-		keys.reduce(func(acc, k): return acc + rows[k][0], 0)])
-	for k in keys.slice(0, TOP_SCRIPTS):
-		_out("  %-44s %4d %6s  %-5s %s" % [k, rows[k][0], _int(rows[k][1]), rows[k][2], rows[k][3]])
-
-# Erster Grund, warum eine GFX nicht nativ läuft; bei Containern (200) der erste Grund der ersten nicht nativen Unter-GFX
-func _gfx_reason(path: String, depth: int = 0) -> String:
-	var c: Dictionary = FwGfx.compile_path(path)
-	var probs: PackedStringArray = c.get("problems", PackedStringArray())
-	if not probs.is_empty():
-		return probs[0]
-	if depth < 4:
-		for sub in c.get("subs", PackedStringArray()):
-			var why = _gfx_reason(sub, depth + 1)
-			if why != "-":
-				return "Container -> %s: %s" % [str(sub).get_file(), why]
-	return "-"
 
 # Tabelle der Skript-Dateien: Knoten / takten / Physik, die TOP_SCRIPTS ersten und der Rest; bei Skripten ohne eigene Datei
 # ein Knoten als Beispiel

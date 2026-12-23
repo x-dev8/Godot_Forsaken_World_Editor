@@ -116,6 +116,7 @@ const MirrorView = preload("../client/mirror_view.gd")
 const ModelLight = preload("res://addons/PWE-Manager/ECM/angelica_model_light.gd")
 const Gfx = preload("res://addons/PWE-Manager/GFX/gfx_data_node.gd")
 const GfxParserScript = preload("res://addons/PWE-Manager/GFX/gfx_parser.gd")
+const NodeGfx = preload("node_gfx.gd") # Knoten-GFX der Editor-Seite (bis K4) bauen
 const LensFlare = preload("res://game/client/lens_flare.gd")
 const SneakFade = preload("res://game/client/sneak_fade.gd")
 const VESTRY = 14429
@@ -209,8 +210,8 @@ func _run(game: Node) -> void:
 	await _until(func(): return not w.remotes.is_empty(), 5.0)
 	_check("zweiter Spieler erscheint mit Namen", w.remotes.size() == 1 and w.remotes.values()[0].label.text.begins_with("Gast"))
 	await _npcs(w)
-	_gfx_refresh(w)
-	_shader_pool(w)
+	_old_import(w)
+	_map_gfx_native(w)
 	await _fog_and_sight(w)
 	await _fps_limit(w)
 	await _light(w)
@@ -2138,93 +2139,96 @@ func _message_box(h):
 			return c
 	return null
 
-func _gfx_refresh(w) -> void:
+# Alte Importe (vor K1, nur im Projekt) mit Knoten-GFX nachgestellt: ein Modell mit CoGfx und eine Kachel mit einem Karten-Effekt -
+# der Client stellt beide beim Laden auf Platzhalter um (gfx_refresh.gd refresh_model, attack_fx.gd nativize_tree); eine neue
+# Kachel (Stempel an der Wurzel) bleibt unberührt
+func _old_import(w) -> void:
 	var R = w._gfx_refresh
 	if R == null:
 		_check("gfx_refresh.gd fehlt", false)
 		return
+	var Slot = load("res://addons/PWE-Manager/Runtime/fw_gfx_slot.gd")
+	var imp = w.attack_fx.importer
+	var have_orig = DirAccess.dir_exists_absolute(imp.data_root) # ohne Original-Daten (P2f6) gibt es keine .ecm / .gfx
+	if not have_orig:
+		_check("Alte Importe: ohne Original-Daten nicht prüfbar, veraltet geladen %d" % w.refreshed_models, w.refreshed_models == 0)
+		return
 	var model_ok = false
 	var info = "kein Modell mit CoGfx"
-	var have_orig = DirAccess.dir_exists_absolute(w.attack_fx.importer.data_root) # ohne Original-Daten (P2f6) gibt es keine .ecm
-	for path in (w._scenes if have_orig else {}):
+	for path in w._scenes:
 		var sc: PackedScene = w._scenes[path]
-		if sc == null or w._stale.has(path):
-			continue
-		var ecm: Dictionary = w.attack_fx.importer.read_ecm(str(R._root_meta(sc, "ecm_path", "")))
-		if ecm.get("cogfx", []).filter(func(e): return int(e.get("type", 0)) == 100).is_empty():
+		if sc == null:
 			continue
 		var inst = sc.instantiate()
+		var slots = inst.find_children("*", "Node3D", true, false).filter(func(n): return n.get_script() == Slot)
+		if slots.is_empty() or slots.any(func(n): return not n.links.is_empty()):
+			inst.free()
+			continue
+		var want = {}
+		for sl in slots:
+			var at = str(inst.get_path_to(sl))
+			want[at] = [sl.gfx_path, sl.transform, sl.speed, sl.alpha]
+			var node = NodeGfx.scene(imp, sl.gfx_path).instantiate()
+			node.name = "alt"
+			node.transform = sl.transform
+			node.Play_Speed = sl.speed
+			node.Alpha = sl.alpha
+			var nm = sl.name
+			var parent = sl.get_parent()
+			parent.remove_child(sl)
+			sl.free()
+			parent.add_child(node)
+			node.name = nm
+			node.owner = inst
 		inst.remove_meta(R.STAMP_META)
 		var stale = PackedScene.new()
 		stale.pack(inst)
 		inst.free()
-		var r: Dictionary = R.refresh_model(w.attack_fx.importer, stale, w.attack_fx._scene)
-		info = "%s: veraltet %s -> %s, GFX %d neu / %d alt" % [str(path).get_file(), R.outdated(stale), R.outdated(r["scene"]), r["gfx"], r["removed"]]
-		model_ok = R.outdated(stale) and not R.outdated(r["scene"]) and r["gfx"] > 0 and r["gfx"] == r["removed"]
+		var n0: int = w.refreshed_models
+		var neu: PackedScene = w._refreshed(stale)
+		var ni = neu.instantiate()
+		var same = 0
+		for at in want:
+			var sl = ni.get_node_or_null(NodePath(at))
+			if sl != null and sl.get_script() == Slot and sl.gfx_path == want[at][0] and sl.transform.is_equal_approx(want[at][1]) \
+					and is_equal_approx(sl.speed, want[at][2]) and is_equal_approx(sl.alpha, want[at][3]):
+				same += 1
+		ni.free()
+		info = "%s: veraltet %s -> %s, %d / %d Platzhalter wie im neuen Import" % [str(path).get_file(), R.outdated(stale), R.outdated(neu), same, want.size()]
+		model_ok = R.outdated(stale) and not R.outdated(neu) and same == want.size() and w.refreshed_models == n0 + 1 and w._refreshed(sc) == sc
+		w.refreshed_models = n0
 		break
-	var swap_ok = false
-	var swap_info = "kein Karten-Effekt"
-	for n in w.map_root.find_children("*", "Node3D", true, false):
-		var p: String = n.scene_file_path
-		if p == "" or not w._map_owned(n) or R.gfx_path(p) == "" or not n.has_meta("valid_time"):
-			continue
-		var parent = n.get_parent()
-		var nm = n.name
-		var xf: Transform3D = n.transform
-		var vt = n.get_meta("valid_time")
-		var old_id = n.get_instance_id()
-		w._map_gfx[p] = [n]
-		w._refresh_map_gfx(p)
-		var neu = parent.get_node_or_null(NodePath(nm))
-		swap_info = "%s: getauscht %s, Lage gleich %s, Tageszeit %s" % [nm, neu != null and neu.get_instance_id() != old_id,
-			neu != null and neu.transform.is_equal_approx(xf), str(neu.get_meta("valid_time", "-")) if neu != null else "-"]
-		swap_ok = neu != null and neu.get_instance_id() != old_id and neu.transform.is_equal_approx(xf) and neu.get_meta("valid_time", -1) == vt \
-			and not R.outdated(w.attack_fx._scene(R.gfx_path(p)))
-		break
-	if swap_info == "kein Karten-Effekt" and w.refreshed_gfx > 0:
-		# alter Import: der Client hat schon alle Karten-Effekte getauscht -> einer davon trägt den aktuellen Stand und die Tageszeit
-		for n in w.map_root.find_children("*", "Node3D", true, false):
-			if n.has_meta("valid_time") and R.is_gfx(n) and n.scene_file_path == "" and str(n.get_meta(R.STAMP_META, "")) == R.stamp():
-				swap_info = "%s schon beim Laden getauscht (aktueller Stand, Tageszeit %s)" % [n.name, str(n.get_meta("valid_time"))]
-				swap_ok = true
-				break
-	if swap_info == "kein Karten-Effekt":
-		# G8a / G7: alle Karten-Effekte laufen nativ (Platzhalter fw_gfx_slot.gd) - kein alter Knoten-Import mehr zu tauschen
-		var slots = _native_slots(w.map_root, true)
-		if slots > 0:
-			swap_info = "alle Karten-Effekte nativ (%d Platzhalter)" % slots
-			swap_ok = true
-	if not model_ok and info == "kein Modell mit CoGfx" and not have_orig:
-		# ohne Original-Daten (P2f6) gibt es keine .ecm, aus der ein veraltetes Modell neu gebaut würde - und keine alten Importe
-		info = "ohne Original-Daten nicht prüfbar"
-		model_ok = true
-	_check("Alte Importe: beim Laden neu gebaut %d Modelle / %d Karten-Effekte, Warteschlange leer (%d); %s; %s" % [w.refreshed_models,
-		w.refreshed_gfx, w._gfx_queue.size(), info, swap_info], w._gfx_queue.is_empty() and model_ok and swap_ok)
+	var tile = Node3D.new()
+	var lamp = NodeGfx.scene(imp, w.TASK_MINE_GFX).instantiate()
+	tile.add_child(lamp)
+	lamp.name = "Lampe"
+	lamp.set_meta("valid_time", 1)
+	lamp.position = Vector3(1, 2, 3)
+	tile.set_meta(R.STAMP_META, R.stamp())
+	w._nativize_old(tile)
+	var kept = tile.get_node("Lampe") == lamp
+	tile.remove_meta(R.STAMP_META)
+	var n1: int = w.attack_fx.nativized
+	w._nativize_old(tile)
+	var sl = tile.get_node_or_null("Lampe")
+	var tile_ok = kept and sl != null and sl.get_script() == Slot and sl.position == Vector3(1, 2, 3) and sl.get_meta("valid_time", -1) == 1
+	w.attack_fx.nativized = n1
+	tile.free()
+	_check("Alte Importe: %s; Kachel mit Stempel unberührt %s, ohne: Karten-Effekt getauscht %s; geladen waren %d alte Modelle" % [info, kept, tile_ok,
+		w.refreshed_models], model_ok and tile_ok)
 
-# Performance-Fahrplan P1: GFX-Materialien der Map verweisen auf gemeinsame Shader-Dateien (ECM_Import/shaders), gleicher
-# Text = dasselbe Shader-Objekt über alle Szenen; Vorwärmen hinter dem Ladebildschirm nur mit GL
-func _shader_pool(w) -> void:
-	var by_code = {}
-	var files = 0
-	var total = 0
-	var split = 0
-	for gi in w.map_root.find_children("*", "GeometryInstance3D", true, false):
-		var m = gi.material_override as ShaderMaterial
-		if m == null or m.shader == null or not R_is_gfx_material(gi):
-			continue
-		total += 1
-		if m.shader.resource_path.begins_with("res://ECM_Import/shaders/"):
-			files += 1
-		var c: String = m.shader.code
-		if by_code.has(c) and by_code[c] != m.shader:
-			split += 1
-		by_code[c] = m.shader
+# K1: in der Karte und an den Modellen gibt es keine Knoten-GFX mehr, nur Platzhalter; unter GL zeichnet der Ladebildschirm die
+# vorbereiteten GFX einmal vor
+func _map_gfx_native(w) -> void:
+	var slots = _native_slots(w.map_root, true)
+	var nodes = 0
+	for n in w.find_children("*", "Node3D", true, false):
+		var s = n.get_script() as Script
+		if s != null and s.resource_path.begins_with("res://addons/PWE-Manager/GFX/"):
+			nodes += 1
 	var gl = RenderingServer.get_current_rendering_method() == "gl_compatibility"
-	# G8a / G7: laufen alle Karten-Effekte nativ, gibt es keine Knoten-Materialien der Map mehr
-	var slots = _native_slots(w.map_root, false)
-	_check("Shader-Vorrat (P1): %d GFX-Materialien der Map, %d mit Shader-Datei, %d Texte, doppelte Objekte %d, Vorrat %d; vorgewärmt %d (GL %s); native Platzhalter %d" % [
-		total, files, by_code.size(), split, w._gfx_parser.shader_pool_size(), w.prewarmed, gl, slots],
-		(total > 0 or slots > 0) and split == 0 and (files == total or w.refreshed_gfx > 0) and (total == 0 or (w.prewarmed > 0) == gl))
+	_check("Welt ohne Knoten-GFX (K1): %d Karten-Effekte als Platzhalter, Knoten der alten Technik %d; vorgezeichnet %d (GL %s)" % [slots, nodes,
+		w.prewarmed, gl], slots > 0 and nodes == 0 and (w.prewarmed > 0) == gl)
 
 # Platzhalter nativer GFX (fw_gfx_slot.gd) unter root; timed: nur Karten-Effekte mit Tageszeit (valid_time)
 static func _native_slots(root: Node, timed: bool) -> int:
@@ -2235,12 +2239,8 @@ static func _native_slots(root: Node, timed: bool) -> int:
 			n += 1
 	return n
 
-static func R_is_gfx_material(gi: Node) -> bool:
-	var el = gi.get_parent()
-	return el != null and typeof(el.get("parsed_data")) == TYPE_DICTIONARY
-
 func _gfx_order(w) -> void:
-	var sc: PackedScene = w.attack_fx._scene("人物/飞行/飞火球.gfx")
+	var sc: PackedScene = NodeGfx.scene(w.attack_fx.importer, "人物/飞行/飞火球.gfx")
 	var n = sc.instantiate() if sc != null else null
 	var prio = {}
 	var warp_code = ""
@@ -2274,10 +2274,6 @@ func _gfx_order(w) -> void:
 		var samples = int(w.attack_fx.fx.trail_samples(wind))
 		wind_txt = "nativ, %d Proben der Lage-Geschichte" % samples
 		wind_ok = samples >= 1
-	elif wind != null:
-		var drivers = wind.find_children("Lage_Geschichte", "", true, false).size()
-		wind_txt = "Knoten, %d ungebundene Partikel-Netze mit Lage-Geschichte" % drivers
-		wind_ok = drivers >= 3
 	w.attack_fx.detach(wind)
 	_check("Überfall-GFX 加速 an der Figur: %s" % wind_txt, wind_ok)
 	_check("Feuerball: Warp zeichnet zuerst (%d), Kern 101 zuletzt (%d von %s), Warp zeigt nur das verschobene Bild, Partikel mit GFX-Maßstab (%s)" % [
@@ -2286,7 +2282,7 @@ func _gfx_order(w) -> void:
 	# Blitzschläger-Klinge 闪电剑刀效果 (Decal 100, 闪电.dds 1 x 4 mit UVExchg): Tausch erst nach dem Bild der Folge, sonst vier
 	# Blitze nebeneinander ("Dreizack"); Drachen-Blitz 黑龙王BOOS闪电连接 (gerade, Endpunkte an Haken): Ausschlag in Weltmaßen
 	var uv_ok = false
-	var blade: PackedScene = w.attack_fx._scene("人物/技能/战士/闪电剑刀效果.gfx")
+	var blade: PackedScene = NodeGfx.scene(w.attack_fx.importer, "人物/技能/战士/闪电剑刀效果.gfx")
 	if blade != null:
 		var bn = blade.instantiate()
 		for mi in bn.find_children("*", "GeometryInstance3D", true, false):
@@ -2296,7 +2292,7 @@ func _gfx_order(w) -> void:
 				uv_ok = c.find("frame_y / f_rows") > 0 and c.find("final_uv = final_uv.yx") > c.find("frame_y / f_rows")
 		bn.free()
 	var amp_ok = false
-	var ltn: PackedScene = w.attack_fx._scene("怪物/怪物身上效果/黑龙王BOOS闪电连接.gfx")
+	var ltn: PackedScene = NodeGfx.scene(w.attack_fx.importer, "怪物/怪物身上效果/黑龙王BOOS闪电连接.gfx")
 	if ltn != null:
 		var ln = ltn.instantiate()
 		for mi in ln.find_children("Lightning_GFX", "GeometryInstance3D", true, false):
@@ -2786,12 +2782,12 @@ func _skill_chain(w) -> void:
 	await _until(func(): return int(w.casting.get("id", 0)) == SECOND and w.casting.has("end"), 5.0)
 	var t_seen = Time.get_ticks_msec()
 	# Beginn = Antwort des Servers auf das Zaubern (world_screen.gd _casts start), nicht wann der Test es im Bild bemerkt: unter
-	# GL hält das erste Zeichnen der GFX einer neu gelernten Fertigkeit ein Bild lang an (Shader, siehe _warm_late) - das ist
+	# GL hält das erste Zeichnen der GFX einer neu gelernten Fertigkeit ein Bild lang an (Texturen) - das ist
 	# kein Fehler der Verkettung und steht als "Test sah es" daneben
 	var t_next = int(w._casts.get(me, {}).get("start", t_seen)) if int(w._casts.get(me, {}).get("skill", 0)) == SECOND else t_seen
 	var between = hits.call(t_end, t_next)
-	_check("Hieb im Angriff beendet ihn (%s), 破魔斩 vorgemerkt (%d), beginnt %.2f s nach Hiebs Ende (Test sah es nach %.2f s), Normalangriff dazwischen %d; GL: %d GFX nach dem Laden vorgezeichnet" % [
-		str(ended), queued, (t_next - t_end) / 1000.0, (t_seen - t_end) / 1000.0, between.size(), w.late_warmed], ended and queued == SECOND and int(w.casting.get("id", 0)) == SECOND
+	_check("Hieb im Angriff beendet ihn (%s), 破魔斩 vorgemerkt (%d), beginnt %.2f s nach Hiebs Ende (Test sah es nach %.2f s), Normalangriff dazwischen %d" % [
+		str(ended), queued, (t_next - t_end) / 1000.0, (t_seen - t_end) / 1000.0, between.size()], ended and queued == SECOND and int(w.casting.get("id", 0)) == SECOND
 		and t_next - t_end < 500 and between.is_empty())
 	await _shot("19b_skill_chain")
 	# 3. danach Normalangriff (autoattack 0), wieder erst nach dem Ausholen - lebt das Wildschwein noch
@@ -3430,9 +3426,8 @@ func _prayer(w) -> void:
 	var c: Dictionary = w.info["char"]
 	var g16: Array = w.buff_data.gfx(int(c["race"]), int(c["class"]), 16) if w.buff_data != null else []
 	var g16_late = _late_loads(w, [str(g16[0])] if not g16.is_empty() else [])
-	# (Knoten-Szene geladen oder nativ vorbereitet - 免疫控制技.gfx läuft seit G7 nativ)
 	_check("Gebet ohne Nachladen: GFX des Statuseffekts %s vorab geladen (nachgeladen %s)" % [str(g16[0]).get_file() if not g16.is_empty() else "-",
-		str(g16_late)], not g16.is_empty() and (w.attack_fx._gfx.has(str(g16[0])) or w.attack_fx._native.get(str(g16[0]), false))
+		str(g16_late)], not g16.is_empty() and w.attack_fx._native.get(str(g16[0]), false)
 		and g16_late.is_empty())
 	await _shot("24_prayer")
 
@@ -3487,7 +3482,7 @@ func _market(w) -> void:
 	await _items(w)
 
 # Effekt-Vorrat (fx_store.gd, 07.12.): seit dem Programmstart im Hintergrund geladen, beim ersten Betreten fertig (der
-# Ladebildschirm wartet darauf); er hält Texturen, Modelle und Klänge, keine Knoten-Szenen (R1, 22.12.); GFX fremder Klassen
+# Ladebildschirm wartet darauf); er hält Texturen, Modelle und Klänge; GFX fremder Klassen
 # sind beim ersten Abspielen in wenigen ms bereit - alle Dateien kommen aus dem Vorrat
 func _fx_store(ls_node) -> void:
 	var store = ls_node.fx_store
@@ -3498,7 +3493,7 @@ func _fx_store(ls_node) -> void:
 	var c: Dictionary = store.counts
 	if store.mode == "aus": # ohne Fenster / OpenGL: kein Vorrat (Platzhalter-Renderer nicht thread-sicher), alles wie bisher
 		_check("Effekt-Vorrat ohne Fenster bzw. mit OpenGL aus (%s), fertig, leer, an den Angriffs-Effekten" % DisplayServer.get_name(),
-			store.done and store.scenes.is_empty() and store.assets.is_empty() and w.attack_fx.store == store and not store.threads_ok())
+			store.done and store.assets.is_empty() and w.attack_fx.store == store and not store.threads_ok())
 		return
 	var list: Array = JSON.parse_string(FileAccess.get_file_as_string(store.LIST))["gfx"]
 	var fresh = list.filter(func(g): return not w.attack_fx._native.has(g) and not w.attack_fx.fx.is_prepared(g) and not FwGfxRef.has_ecm(w.attack_fx.fx, g))
@@ -3513,11 +3508,11 @@ func _fx_store(ls_node) -> void:
 		var took = (Time.get_ticks_usec() - t0) / 1000.0
 		worst = maxf(worst, took)
 		sum += took
-	_check("Effekt-Vorrat beim Betreten fertig: %d GFX, %d Texturen, %d Modelle, %d Klänge in %d ms, %d Knoten-Szenen (VRAM %d MB, Grenze %d; nicht umgewandelt %d, Fehler %d); %d GFX fremder Klassen: nativ bereit %d, im Mittel %.1f ms, höchstens %.1f ms" % [
-		int(c["gfx"]), int(c["textures"]), int(c["models"]), int(c["sounds"]), store.ms, store.scenes.size(), store.vram_mb, store.BUDGET_MB,
+	_check("Effekt-Vorrat beim Betreten fertig: %d GFX, %d Texturen, %d Modelle, %d Klänge in %d ms (VRAM %d MB, Grenze %d; nicht umgewandelt %d, Fehler %d); %d GFX fremder Klassen: nativ bereit %d, im Mittel %.1f ms, höchstens %.1f ms" % [
+		int(c["gfx"]), int(c["textures"]), int(c["models"]), int(c["sounds"]), store.ms, store.vram_mb, store.BUDGET_MB,
 		int(c["missing"]), int(c["failed"]), fresh.size(), ok, sum / maxi(1, fresh.size()), worst],
 		store.done and int(c["gfx"]) == list.size() and int(c["textures"]) > 500 and int(c["models"]) > 0 and int(c["failed"]) == 0
-		and store.scenes.is_empty() and fresh.size() == 40 and ok == 40 and sum / 40.0 < 10.0 and w.attack_fx.built == built0
+		and fresh.size() == 40 and ok == 40 and sum / 40.0 < 10.0 and w.attack_fx.built == built0 + 40
 		and w.attack_fx.store == store)
 
 # Gratis-Tränke (custom_items.gd FREE_POTIONS, 07.12.): im Reiter "Erhalten" ein Lebens- und ein Manatrank nach der Stufe der
@@ -4014,7 +4009,7 @@ func _key(code: Key, pressed: bool) -> void:
 # Material der Szene bleibt unverändert (Dauer-GFX wiederholen sich weiter); Ende mit RepeatCount / RepeatDelay
 func _play_once(w) -> void:
 	var path = "人物/技能/刺客/刺客_闷棍刀光1.gfx"
-	var scene: PackedScene = w.attack_fx._scene(path)
+	var scene: PackedScene = NodeGfx.scene(w.attack_fx.importer, path)
 	if scene == null:
 		_check("V7 GFX %s geladen" % path, false)
 		return
@@ -4067,7 +4062,7 @@ func _play_once(w) -> void:
 # Alpha (Src_One); Alpha-gemischte Elemente ohne den früheren Faktor 0,7
 func _gfx_colors(w) -> void:
 	var GP = load("res://addons/PWE-Manager/GFX/gfx_parser.gd")
-	var scene: PackedScene = w.attack_fx._scene("人物/技能/刺客/刺客_闷棍刀光1.gfx")
+	var scene: PackedScene = NodeGfx.scene(w.attack_fx.importer, "人物/技能/刺客/刺客_闷棍刀光1.gfx")
 	if scene == null:
 		_check("V7 Farben: GFX geladen", false)
 		return
@@ -4209,62 +4204,36 @@ func _native_fx(w) -> void:
 		elif n.scene_file_path.begins_with("res://ECM_Import/gfx/") and fx.native(FwGfxRef.gfx_path_of(n)):
 			left.append(n.name)
 	await _frames(2)
-	_check("Native Karten-GFX als Platzhalter: %d (getauscht %d, Modell-Szenen %d), spielen %d, an ihrer Lage %d, sichtbar %d (Tageszeit, Abstand) in %d Zeichenaufrufen, native Knoten-GFX übrig %s" % [
-		slots, fx.nativized, fx.nativized_scenes, running, placed, seen, mgr.last_draw_count(), str(left.slice(0, 3))], slots > 0
-		and slots <= fx.nativized and running == slots and placed == running and left.is_empty() and (seen == 0 or mgr.last_draw_count() > 0))
+	_check("Native Karten-GFX als Platzhalter: %d (aus altem Import getauscht %d), spielen %d, an ihrer Lage %d, sichtbar %d (Tageszeit, Abstand) in %d Zeichenaufrufen, native Knoten-GFX übrig %s" % [
+		slots, fx.nativized, running, placed, seen, mgr.last_draw_count(), str(left.slice(0, 3))], slots > 0
+		and running == slots and placed == running and left.is_empty() and (seen == 0 or mgr.last_draw_count() > 0))
 
 func _fade_unbind(w) -> void:
 	var fx = w.attack_fx
-	var scene: PackedScene = fx._scene(w.MOVE_TARGET_GFX)
-	if scene == null:
-		_check("Ausblenden gebundener GFX: GFX geladen", false)
-		return
 	var model = Node3D.new()
 	w.add_child(model)
 	model.global_position = w.player.global_position + Vector3(2, 0, 0)
-	var node: Node3D = scene.instantiate()
-	model.add_child(node)
-	node.position = Vector3(1.0, 1.0, 0.0)
-	node.set_meta("bound", true)
-	node.set_meta("fade_gfx", node)
-	node.set_meta("fade_ms", 400)
+	var h = fx.spawn_on(w.MOVE_TARGET_GFX, model, Transform3D(Basis.IDENTITY, Vector3(1.0, 1.0, 0.0)))
 	await _frames(2)
-	var before = node.global_transform
-	fx.fade_out(node)
+	model.position += Vector3(0, 0, 1)
+	await _frames(2)
+	var size = Basis.from_scale(Vector3.ONE * float(fx.fx.default_scale(w.MOVE_TARGET_GFX)))
+	var bound = fx.placement(h).is_equal_approx(model.global_transform * Transform3D(size, Vector3(1.0, 1.0, 0.0)))
+	var before = fx.placement(h)
+	fx.fade(h, 400)
 	model.rotate_y(PI * 0.5)
 	model.position += Vector3(0, 0, 3)
 	await _frames(2)
-	var kept = is_instance_valid(node) and node.global_transform.is_equal_approx(before)
-	var parent_ok = is_instance_valid(node) and node.get_parent() == fx
-	_check("Ausblendende gebundene GFX bleibt in der Welt stehen (Lage gleich %s, unter attack_fx %s), dreht nicht mit der Figur" % [
-		str(kept), str(parent_ok)], kept and parent_ok)
+	var kept = fx.attached(h) and fx.fading(h) and fx.placement(h).is_equal_approx(before)
+	_check("Ausblendende gebundene GFX bleibt in der Welt stehen (vorher gebunden %s, danach Lage gleich %s), dreht nicht mit der Figur" % [
+		str(bound), str(kept)], bound and kept)
 	await create_timer(0.6).timeout
-	_check("... und ist nach dem Ausblenden weg (%s)" % str(not is_instance_valid(node)), not is_instance_valid(node))
-	# einmal abgespielte GFX an einem eigenen Halter (wie das BoneAttachment3D am Haken): nach dem Lösen ist der Halter weg, ihr
-	# Ende (gfx_finished) gibt die GFX selbst frei - vorher kam es beim freigegebenen Halter an (ERROR "from Object to Object")
-	var holder = Node3D.new()
-	model.add_child(holder)
-	var once: Node3D = scene.instantiate()
-	holder.add_child(once)
-	holder.set_meta("bound", true)
-	holder.set_meta("fade_gfx", once)
-	holder.set_meta("fade_ms", 2000)
-	fx._play_once(once, holder, fx._gfx_done)
-	await _frames(2)
-	fx.fade_out(holder)
-	await _frames(2)
-	var holder_gone = not is_instance_valid(holder)
-	var under_fx = is_instance_valid(once) and once.get_parent() == fx
-	if is_instance_valid(once):
-		once.gfx_finished.emit()
-	await _frames(2)
-	_check("einmal abgespielte GFX am Halter: gelöst unter attack_fx (%s), Halter weg (%s), ihr Ende gibt sie frei (%s)" % [
-		str(under_fx), str(holder_gone), str(not is_instance_valid(once))], under_fx and holder_gone and not is_instance_valid(once))
+	_check("... und ist nach dem Ausblenden weg (%s)" % str(not fx.attached(h)), not fx.attached(h))
 	model.queue_free()
 
 func _gfx_hide(w) -> void:
-	var scene: PackedScene = w.attack_fx._scene("人物/技能/刺客/刺击修改_闪光子效果缩放.gfx")
-	var kehle: PackedScene = w.attack_fx._scene("人物/技能/刺客/刺客技能缴喉.gfx")
+	var scene: PackedScene = NodeGfx.scene(w.attack_fx.importer, "人物/技能/刺客/刺击修改_闪光子效果缩放.gfx")
+	var kehle: PackedScene = NodeGfx.scene(w.attack_fx.importer, "人物/技能/刺客/刺客技能缴喉.gfx")
 	if scene == null or kehle == null:
 		_check("V7 Ende: GFX geladen", false)
 		return
@@ -4337,7 +4306,7 @@ func _gfx_hide(w) -> void:
 # ShaderFile 溶解*.sdr und Muster hat Dis_Mode / Muster / Kurve im Material, die anderen Dis_Mode 0; Kurve von "hou"
 # (Start 0, 4 Ziele 10 / 200 / 200 / 500 ms, 1 Durchlauf, Gesamtzeit 910 ms); der Code steht in jedem GFX-Shader
 func _gfx_dissolve(w) -> void:
-	var scene: PackedScene = w.attack_fx._scene("人物/技能/狼人/狼人_技能缴喉1.gfx")
+	var scene: PackedScene = NodeGfx.scene(w.attack_fx.importer, "人物/技能/狼人/狼人_技能缴喉1.gfx")
 	if scene == null:
 		_check("V7 Auflösen: GFX geladen", false)
 		return
@@ -4383,7 +4352,7 @@ func _gfx_dissolve(w) -> void:
 #  - Modell-Arten am Lykan-Schatten 暗伤模型4.gfx: 高光 = feste Stufen (Dis_Mode 7, Ops SELECTARG1 / ADDSIGNED), streamlight
 #    (Dis_Mode 9) mit c0..c4 aus dem Skript (c2 = 1 nach 0 Durchläufen, c1 läuft 0 -> 1 in 4 s: bei 2 s 0,5)
 func _gfx_pixel_shaders(w) -> void:
-	var scene: PackedScene = w.attack_fx._scene("人物/击中/刺击奇袭_击中效果.gfx")
+	var scene: PackedScene = NodeGfx.scene(w.attack_fx.importer, "人物/击中/刺击奇袭_击中效果.gfx")
 	var fluid = 0
 	var fluid_ok = 0
 	if scene != null:
@@ -4405,7 +4374,7 @@ func _gfx_pixel_shaders(w) -> void:
 	var hl_ok = 0
 	var sl_c = PackedVector4Array()
 	var sl_mid = -1.0
-	var model = w.attack_fx._scene("人物/技能/狼人/暗伤模型4.gfx")
+	var model = NodeGfx.scene(w.attack_fx.importer, "人物/技能/狼人/暗伤模型4.gfx")
 	if model != null:
 		var g = model.instantiate()
 		w.add_child(g)
