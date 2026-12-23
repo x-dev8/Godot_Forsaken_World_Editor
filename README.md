@@ -145,6 +145,11 @@ an editor plugin that reads the original game data, plus a playable client/serve
 - Lightning between two bones of a model (18 models, e.g. the dragons, totems and the god of war) now runs natively as
   well. Since figures are animated by the graphics card, one end of each bolt had stayed at the resting pose of the model,
   so the black dragon in Eclipse Hollow threw long bolts into the landscape. Both ends follow the bones again.
+- Effects that attach a whole small effect to every one of their particles (2,107 effects, e.g. the Nightmare Essence
+  monsters, magic shields, sand pits) now draw the flat surfaces, grids and rings of these copies on the graphics card. The
+  processor only works out where each copy is; one table entry per element serves all copies of all monsters. At the first
+  teleporter in Port Kalaires the effect update takes 0.19 instead of 0.55 ms per frame (546 → 682 FPS without VSync, OpenGL
+  on four threads). Particles, trails, lightning and models inside such copies work as before.
 - Needs a new **EXPORT** (the effect packs have a new version).
 
 **Settings**
