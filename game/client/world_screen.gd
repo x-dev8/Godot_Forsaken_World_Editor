@@ -236,14 +236,17 @@ const RING_UP = 0.08 # m über dem Boden: die Decals liegen in einer Ebene (Matc
 const SOUL_GFX = ["程序联入/绿魂.gfx", "程序联入/黄魂.gfx", "程序联入/魂吸收.gfx"]
 const TEXTS = {
 	"Deu": {"map_missing": "Die Map %s ist nicht importiert.\nIm Editor über die Leiste ECM-GFX-MAP importieren (%s).",
+		"map_old": "Die Map %s lässt sich nicht laden (%s): ein älterer Import, oder die Datei ist beschädigt.\nIm Editor neu umwandeln (Leiste ECM-GFX-MAP oder EXPORT).",
 		"model": "Die Figur konnte nicht gebaut werden: %s",
 		"map_not_here": "Das Gebiet %s ist in diesem Client noch nicht umgewandelt (Leiste ECM-GFX-MAP bzw. EXPORT).",
 		"gfx_missing": "Die Effekt-Laufzeit (fw_gfx) fehlt oder lässt sich auf diesem System nicht laden.\nDas Spiel läuft ohne Effekte. Abhilfe: Client neu exportieren bzw. die Datei neben dem Spiel wiederherstellen."},
 	"Eng": {"map_missing": "Map %s has not been imported.\nImport it in the editor with the ECM-GFX-MAP dock (%s).",
+		"map_old": "Map %s cannot be loaded (%s): it comes from an older import, or the file is damaged.\nConvert it again in the editor (ECM-GFX-MAP or EXPORT dock).",
 		"model": "The character could not be built: %s",
 		"map_not_here": "Region %s has not been converted for this client yet (ECM-GFX-MAP or EXPORT dock).",
 		"gfx_missing": "The effect runtime (fw_gfx) is missing or cannot be loaded on this system.\nThe game runs without effects. Export the client again or restore the file next to the game."},
 	"Franz": {"map_missing": "La carte %s n'est pas importée.\nL'importer dans l'éditeur avec le panneau ECM-GFX-MAP (%s).",
+		"map_old": "La carte %s ne peut pas être chargée (%s) : import ancien ou fichier endommagé.\nLa reconvertir dans l'éditeur (panneau ECM-GFX-MAP ou EXPORT).",
 		"model": "Le personnage n'a pas pu être construit : %s",
 		"map_not_here": "La région %s n'est pas encore convertie pour ce client (panneau ECM-GFX-MAP ou EXPORT).",
 		"gfx_missing": "Le moteur d'effets (fw_gfx) est absent ou ne peut pas être chargé sur ce système.\nLe jeu fonctionne sans effets. Réexportez le client ou restaurez le fichier à côté du jeu."},
@@ -808,6 +811,8 @@ func _load() -> String:
 		tiles.focus_point = at
 		tiles.update_at(at)
 		while not tiles.ready_at(at):
+			if not tiles.failed.is_empty(): # sonst endete der Ladebildschirm nie
+				return _texts()["map_old"] % [map_name, str(tiles.failed.values()[0]).get_file()]
 			await get_tree().process_frame
 		_lt("Kacheln (%d von %d)" % [tiles.loaded.size(), tiles.Tiles.size()])
 		print("Welt: Kacheln %s" % ", ".join(tiles.loaded.keys().map(func(k): return "%s Laden %d ms, Einhängen %.0f ms %s" % [

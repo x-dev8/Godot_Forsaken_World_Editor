@@ -75,6 +75,7 @@ var _frame_us = 16000.0 # übliche Bildzeit (gleitend, einzelne lange Bilder ged
 var focus: Node3D = null # Spiel: die eigene Figur (sonst focus_point, sonst die Kamera)
 var focus_point = null # Vector3 solange es keine Figur gibt (Ladebildschirm: der Startpunkt)
 var loaded = {} # Schlüssel -> Kachel-Knoten
+var failed = {} # Schlüssel -> Datei, die sich nicht laden ließ (z.B. Import von vor K1: die Skripte seiner Effekte gibt es seit K5 nicht mehr)
 var _jobs = {} # Schlüssel -> Job von angelica_tile_loader.gd (lädt in dessen Threads)
 var _next = 0.0
 var load_ms = {} # Schlüssel -> ms im Pool (Messung)
@@ -155,7 +156,7 @@ func update_at(pos: Vector3) -> void:
 			_unload(t)
 			_event("frei " + key)
 			tile_freed.emit(key)
-	var add = want.filter(func(k): return not loaded.has(k) and not _jobs.has(k) and not k in _sync and _opening.get("key", "") != k)
+	var add = want.filter(func(k): return not loaded.has(k) and not failed.has(k) and not _jobs.has(k) and not k in _sync and _opening.get("key", "") != k)
 	add.sort_custom(func(a, b): return _distance(a, pos) < _distance(b, pos))
 	if add.is_empty():
 		return
@@ -234,6 +235,8 @@ func _attach_one() -> void:
 			load_ms[key] = Time.get_ticks_msec() - t0
 			if scene != null:
 				_attach(key, scene, Stage_Budget_Us > 0)
+			else:
+				failed[key] = str(Tiles[key][0])
 		return
 	var best = ""
 	for k in _jobs:
@@ -254,6 +257,8 @@ func _attach_one() -> void:
 			return
 		_attach(best, job.scene, Stage_Budget_Us > 0, job)
 		return
+	if job.scene == null:
+		failed[best] = str(Tiles[best][0])
 	job.cancel()
 
 # Instanzieren bleibt auf dem Hauptthread: im Lade-Thread instanziert verdarben die Materialien / Körper der Kachel
