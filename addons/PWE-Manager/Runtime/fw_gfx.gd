@@ -50,6 +50,7 @@ const Sources = preload("../GFX/gfx_sources.gd")
 const Slot = preload("fw_gfx_slot.gd")
 const ModelHolder = preload("fw_gfx_model.gd")
 const EcmHolder = preload("fw_gfx_ecm.gd")
+const ModelMesh = preload("fw_gfx_mesh.gd")
 const IMPORT_GFX_DIR = "res://ECM_Import/gfx/" # importierte GFX-Szenen (Karten-Effekte), wie gfx_refresh.gd
 const GFX_PATH_META = &"gfx_path" # CoGfx (ecm_cogfx.gd): GfxPath der GFX
 const PARAM_NODE = "CoGfx_Param" # Blitz-Endpunkte an Haken (ecm_cogfx_param.gd): setzt danach der Platzhalter (links)
@@ -1331,6 +1332,7 @@ static func release() -> void:
 	_warm.clear()
 	_pwarm.clear()
 	_loop_streams.clear()
+	ModelMesh.release()
 
 static func spawn(data: PackedByteArray, textures: Callable = Callable()) -> Node3D:
 	if not available():
@@ -1564,7 +1566,8 @@ static func _set_copies(manager: Node3D, gfx_path: String, textures: Callable) -
 			if mats.size() == infos.size():
 				manager.set_copy_materials(sub, mats)
 
-# Modelle 160 einer Vorlage (S3d): je Element ein Halter mit dem Modell-Treiber der Knoten (fw_gfx_model.gd); das Modell
+# Modelle 160 einer Vorlage: je Element sein Netz für die Grafikkarte (G5, fw_gfx_mesh.gd); geht das nicht (gpu_models aus, Modell
+# anders aufgebaut), ein Halter mit dem Modell-Treiber der Knoten (S3d, fw_gfx_model.gd). ECModels 230 immer als Halter. Das Modell
 # kommt aus models (ModelPath -> PackedScene, im Client der Importer), sonst gfx_sources.gd
 static func _set_models(manager: Node3D, gfx_path: String, models: Callable, textures: Callable = Callable(), sounds: Callable = Callable(),
 		count: int = 0, _busy: Dictionary = {}) -> void:
@@ -1574,16 +1577,30 @@ static func _set_models(manager: Node3D, gfx_path: String, models: Callable, tex
 	if infos.is_empty():
 		return
 	var protos = []
+	var meshes = []
+	var gpu = bool(manager.get("gpu_models"))
 	for info in infos:
+		meshes.append(null)
 		var path = str(info["path"])
 		if bool(info.get("ecm", false)): # ECModel 230 (S3k)
 			var ready = func(p): return not has_ecm(manager, p) and prepare(manager, p, count, textures, sounds, models, _busy)
 			protos.append(_ecm_holder(info, models, ready))
 			continue
 		var res = models.call(path) if models.is_valid() else Sources.model(path)
+		if res == null and gpu:
+			protos.append(null) # das Modell gibt es in den Spieldaten nicht (28 Dateien): zeichnet nichts
+			continue
 		var ps: Dictionary = info.get("shader", {})
-		protos.append(ModelHolder.make(info, res, _model_shader_tex(ps, textures, models) if not ps.is_empty() else null))
+		var ps_tex = _model_shader_tex(ps, textures, models) if not ps.is_empty() else null
+		if gpu:
+			var data = {"RenderLayer": str(int(info.get("layer", 0))), "SrcBlend": "2" if bool(info.get("src_one", false)) else "5"}
+			data.merge(dissolve_data(ps))
+			meshes[-1] = ModelMesh.build(info, res, data, ps_tex)
+		protos.append(ModelHolder.make(info, res, ps_tex) if meshes[-1] == null else null)
 	manager.set_models(gfx_path, protos)
+	if gpu:
+		ModelMesh.rank(meshes)
+		manager.set_model_meshes(gfx_path, meshes)
 
 # Halter eines ECModels 230 (S3k, fw_gfx_ecm.gd): Szene der .ecm, ihre CoGfx nativ (Platzhalter, die der Halter startet), die
 # GFX-Ereignisse der Aktion vorbereitet; ready.call(Pfad) = GFX nativ vorbereiten

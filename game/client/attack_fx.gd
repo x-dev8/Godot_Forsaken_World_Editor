@@ -140,6 +140,8 @@ func warm_shaders(cam: Camera3D) -> int:
 	warmed = fx.warm(FwGfx.warm_materials(), at)
 	if fx.has_method("warm_particles") and fx.gpu_particles:
 		warmed += fx.warm_particles(FwGfx.warm_particle_materials(), at) # G3: GPU-Partikel-Shader
+	if fx.has_method("warm_models") and fx.gpu_models:
+		warmed += fx.warm_models(FwGfx.ModelMesh.warm_models(), at) # G5: Modelle auf der Grafikkarte
 	return warmed
 
 # Native GFX einer Szene (CoGfx eines Modells / einer Waffe) gegen Platzhalter -> neue Szene (ohne native dieselbe)

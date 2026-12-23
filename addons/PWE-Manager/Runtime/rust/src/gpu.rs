@@ -38,6 +38,9 @@ use crate::program::*;
 
 pub const PROG_W: usize = 256; // Texel je Zeile der Programm-Textur
 pub const EMIT_W: usize = 256; // Texel je Zeile der Emitter-Tabelle
+// Mindestgröße der Emitter-Tabelle (64 KB): wächst sie, bekommen alle Materialien die neue Textur (einmalig ~12 ms) - so fallen die
+// ersten Sprünge 1, 2, 4, 8 weg
+pub const EMIT_ROWS: usize = 16;
 pub const EMIT_ROW: usize = 8; // Texel je Emitter
 pub const P_HEAD: usize = 19; // Kopf eines Programm-Blocks (17: Affectors, Proben und Abstand der BindEle-Tabelle)
 pub const P_CTRL: usize = 10; // je CtrlMethod / Affector

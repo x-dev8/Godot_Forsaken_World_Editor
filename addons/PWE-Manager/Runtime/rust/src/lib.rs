@@ -27,6 +27,7 @@ pub mod compile;
 pub mod copies;
 pub mod draw;
 pub mod eval;
+pub mod gfxmodel;
 pub mod gpu;
 pub mod grid;
 mod heap;

@@ -55,13 +55,14 @@
 use std::collections::HashMap;
 
 use godot::classes::rendering_server::{LightBakeMode, LightParam};
-use godot::classes::{AudioStream, AudioStreamPlayer, AudioStreamPlayer3D, Camera3D, INode3D, Material, Node, Node3D,
+use godot::classes::{Animation, AudioStream, AudioStreamPlayer, AudioStreamPlayer3D, Camera3D, INode3D, Material, Mesh, Node, Node3D,
     RenderingServer, Skeleton3D};
 use godot::prelude::*;
 
 use crate::copies;
 use crate::draw::{Batch, HIDE_ALPHA};
-use crate::gpu::{self, DataTex, PBatch, EMIT_ROW, EMIT_W, PROG_W};
+use crate::gfxmodel::{self, ModelSet};
+use crate::gpu::{self, DataTex, PBatch, EMIT_ROW, EMIT_ROWS, EMIT_W, PROG_W};
 use crate::eval::{self, Quad};
 use crate::head::{self, Shake};
 use crate::kpeval::{self, KpState, LightState};
@@ -172,6 +173,7 @@ struct Template {
     sound_streams: Vec<Vec<Gd<AudioStream>>>, // S3a: je Klang-Element die Dateien (set_sounds; leer = stumm)
     model_protos: Vec<Option<Gd<Node3D>>>,    // S3d: je Modell-Element der Halter zum Kopieren (set_models; None = kein Modell)
     model_pool: Vec<Vec<Gd<Node3D>>>,         // S3d: je Modell-Element freie Halter (Kinder des Managers, versteckt)
+    model_sets: Vec<Option<ModelSet>>,        // G5: je Modell-Element seine Flächen auf der Grafikkarte (set_model_meshes)
 }
 
 enum Bind {
@@ -262,6 +264,18 @@ pub struct FwGfxManager {
     #[var]
     #[init(val = true)]
     gpu_copies: bool,
+    /// Modelle 160 auf der Grafikkarte (G5, gfxmodel.rs); false = Halter-Knoten wie vorher (nur zum Vergleich, vor prepare setzen)
+    #[var]
+    #[init(val = true)]
+    gpu_models: bool,
+    /// Modelle außerhalb des Bilds, die Schatten werfen, werden nur bis zu diesem Abstand zur Kamera (m) gezeichnet
+    #[var]
+    #[init(val = 120.0)]
+    model_shadow_range: f32,
+    warm_sets: Vec<(ModelSet, Transform3D)>, // warm_models(): im nächsten advance() gezeichnet
+    warm_old: Vec<ModelSet>,    // ... im Bild davor gezeichnet, jetzt frei
+    last_models: i64,           // im letzten advance() so gezeichnete Modelle
+    last_model_draws: i64,      // ... und ihre Zeichenaufrufe
     copy_sets: Vec<CopySet>,
     last_copies: i64,           // im letzten advance() so gezeichnete Kopien
     cost: Cost,
@@ -741,9 +755,23 @@ impl FwGfxManager {
         // S3d: Modelle aller lebenden Instanzen (Lage, Farbe, Aktion aus diesem Bild)
         for i in 0..self.insts.len() {
             if self.insts[i].live && !self.insts[i].models.is_empty() {
-                self.tick_models(i);
+                self.tick_models(i, cam, &frustum);
             }
         }
+        let mut models = 0;
+        for set in self.templates.iter_mut().flat_map(|t| t.model_sets.iter_mut().flatten()) {
+            models += set.append(&mut self.trail_data) as i64;
+        }
+        for mut set in std::mem::take(&mut self.warm_old) {
+            set.free();
+        }
+        for (set, xf) in self.warm_sets.iter_mut() {
+            for color in [[1.0, 1.0, 1.0, 0.5], [1.0; 4]].iter().take(set.layers.len()) { // beide Ebenen (voll, ausblendend)
+                set.push(xf, *color, 0.0, 0.0, cam, &[]);
+            }
+            models += set.append(&mut self.trail_data) as i64;
+        }
+        self.last_models = models;
         self.cost.stop(c_av, COST_AV, 1);
         if !self.warm_pending.is_empty() {
             let mut q = Quad::default();
@@ -814,6 +842,23 @@ impl FwGfxManager {
         n
     }
 
+    /// Modell-Shader vorwärmen (G5, Ladebildschirm): list wie set_model_meshes (fw_gfx_mesh.gd warm_models), jedes beim nächsten
+    /// advance() einmal an xform gezeichnet, danach frei -> Anzahl
+    #[func]
+    fn warm_models(&mut self, list: VarArray, xform: Transform3D) -> i32 {
+        if self.scenario().is_none() {
+            return 0;
+        }
+        let mut n = 0;
+        for d in list.iter_shared().filter_map(|v| v.try_to::<VarDictionary>().ok()) {
+            if let Some(set) = model_set(&d, -1, Vec::new) {
+                self.warm_sets.push((set, xform));
+                n += 1;
+            }
+        }
+        n
+    }
+
     /// G3: [GPU-Bündel, im letzten Bild gezeichnete Partikel-Plätze, Texel der Programm-Textur]
     #[func]
     fn gpu_stats(&self) -> PackedInt64Array {
@@ -870,6 +915,9 @@ impl FwGfxManager {
         self.pbatches.clear();
         self.pb_by_material.clear();
         self.pwarm_pending.clear();
+        for mut set in std::mem::take(&mut self.warm_sets).into_iter().map(|s| s.0).chain(std::mem::take(&mut self.warm_old)) {
+            set.free();
+        }
         if let Some(q) = self.quad_rid.take() {
             RenderingServer::singleton().free_rid(q);
         }
@@ -882,6 +930,9 @@ impl FwGfxManager {
         }
         self.emit = None;
         for tm in self.templates.iter_mut() {
+            for mut set in std::mem::take(&mut tm.model_sets).into_iter().flatten() {
+                set.free();
+            }
             for pool in std::mem::take(&mut tm.model_pool) {
                 for mut n in pool {
                     if n.is_instance_valid() {
@@ -1253,6 +1304,7 @@ impl FwGfxManager {
                 d.set("fade", m.mo(crate::program::MO_FADE));
                 d.set("index", m.index as i64);
                 d.set("layer", m.layer as i64);
+                d.set("mirror", m.keypoints.first().map(|k| k.scale < 0.0).unwrap_or(false)); // negativer Maßstab: gespiegelt
                 out.push(&d.to_variant());
             }
         }
@@ -1274,6 +1326,86 @@ impl FwGfxManager {
         }
         self.templates[t].model_pool = (0..n).map(|_| Vec::new()).collect();
         true
+    }
+
+    /// Modelle auf der Grafikkarte (G5): je Modell-Element null oder {layers: [[[Fläche, Material, Schatten], ...], ...], times (Zeit
+    /// in s je Zeile der Aktion), length (s), bounds (je Zeile Mitte und Radius der Kugel um das Modell), sort, cull, eps, rank (Platz unter den Modellen der GFX)} aus fw_gfx_mesh.gd
+    #[func]
+    fn set_model_meshes(&mut self, path: GString, list: VarArray) -> bool {
+        let Some(t) = self.template(&path.to_string()) else {
+            return false;
+        };
+        let mut sets = Vec::new();
+        for (j, v) in list.iter_shared().enumerate() {
+            let prog = &self.templates[t].prog;
+            let consts = || prog.shaders.iter().find(|s| s.list == crate::program::BL_MODEL && s.index as usize == j)
+                .map(|s| s.consts.clone()).unwrap_or_default();
+            sets.push(match (v.try_to::<VarDictionary>(), prog.models.get(j)) {
+                (Ok(d), Some(m)) => model_set(&d, m.loops, consts),
+                _ => None,
+            });
+        }
+        for mut old in std::mem::replace(&mut self.templates[t].model_sets, sets).into_iter().flatten() {
+            old.free();
+        }
+        true
+    }
+
+    /// Aktion eines Modells backen (gfxmodel.rs bake): je Bind Knochen, Bind-Pose, Mitte und Radius seines Netzes; parts = je Fläche [Binds, Mitte, Radius] -> {times (s je Zeile), length,
+    /// data (je Zeile je Bind 12 Werte), big (größter Betrag darin), bounds
+    /// (je Zeile Mitte und Radius der Kugel um das Modell)}, leer = geht nicht
+    #[func]
+    fn bake_action(skeleton: Gd<Skeleton3D>, animation: Option<Gd<Animation>>, bones: PackedInt32Array, binds: Array<Transform3D>,
+                   centers: PackedVector3Array, radii: PackedFloat32Array, parts: VarArray) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        let n = bones.len();
+        if n == 0 || binds.len() != n || centers.len() != n || radii.len() != n || bones.as_slice().iter().any(|b| *b < 0) {
+            return d;
+        }
+        let list: Vec<gfxmodel::Bind> = (0..n).map(|k| gfxmodel::Bind { bone: bones.as_slice()[k] as usize, pose: binds.at(k),
+            center: centers.as_slice()[k], radius: radii.as_slice()[k] }).collect();
+        let parts: Vec<gfxmodel::Part> = parts.iter_shared().filter_map(|v| v.try_to::<VarArray>().ok()).filter_map(|a| {
+            Some(gfxmodel::Part { binds: a.get(0)?.try_to::<PackedInt32Array>().ok()?.as_slice().iter().map(|b| (*b).max(0) as usize).collect(),
+                center: a.get(1)?.try_to::<Vector3>().ok()?, radius: a.get(2)?.try_to::<f64>().ok()? as f32 })
+        }).collect();
+        if let Some(b) = gfxmodel::bake(&skeleton, animation.as_ref(), &list, &parts) {
+            d.set("times", &PackedFloat32Array::from(b.times.as_slice()));
+            d.set("length", b.length);
+            d.set("data", &PackedFloat32Array::from(b.data.as_slice()));
+            d.set("big", b.data.iter().fold(0.0f32, |m, v| m.max(v.abs())));
+            d.set("bounds", &PackedFloat32Array::from(b.bounds.as_slice()));
+        }
+        d
+    }
+
+    /// Modelle auf der Grafikkarte im letzten advance(): [gezeichnete Modelle, Zeichenaufrufe]
+    #[func]
+    fn model_stats(&self) -> PackedInt64Array {
+        PackedInt64Array::from(&[self.last_models, self.last_model_draws])
+    }
+
+    /// Zustand des Modell-Elements j einer Instanz auf der Grafikkarte (Tests): {lage, farbe, zeile, zeilen, laenge, zeit, mitte, radius}, leer =
+    /// unsichtbar oder nicht auf der Grafikkarte
+    #[func]
+    fn model_state(&self, h: i64, j: i32) -> VarDictionary {
+        let mut d = VarDictionary::new();
+        let Some(i) = self.slot(h) else {
+            return d;
+        };
+        let (t, j) = (self.insts[i].tpl, j.max(0) as usize);
+        if let (Some(Some(set)), Some((world, c, action, el))) = (self.templates[t].model_sets.get(j), self.model_now(i, j)) {
+            d.set("lage", world);
+            d.set("farbe", Color::from_rgba(c[0], c[1], c[2], c[3]));
+            d.set("zeile", gfxmodel::action_row(action, set.length, &set.times, set.loops));
+            d.set("zeilen", set.times.len() as i64);
+            d.set("laenge", set.length);
+            d.set("zeit", el);
+            let k = (gfxmodel::action_row(action, set.length, &set.times, set.loops).round() as usize).min(set.bounds.len() / 4 - 1) * 4;
+            let b = &world.basis;
+            d.set("mitte", world * Vector3::new(set.bounds[k], set.bounds[k + 1], set.bounds[k + 2]));
+            d.set("radius", set.bounds[k + 3] * b.col_a().length().max(b.col_b().length()).max(b.col_c().length()));
+        }
+        d
     }
 
     /// Modell-Halter einer Instanz (Tests): je Modell-Element der Knoten oder null
@@ -1376,7 +1508,7 @@ impl FwGfxManager {
             radius: 0.0, learned_ms: 0.0, learn_need, trail_step_ms, gpu: false, elem_pbatch: Vec::new(), prog_off: Vec::new(),
             ring_pbatch: Vec::new(), ribbon_pbatch: Vec::new(), grid_pbatch: Vec::new(), ltn_pbatch: Vec::new(),
             reach_frame: u64::MAX, subs: None, dummy_elems, dummy_reach: 0.0, dummy_learned_ms: 0.0, sound_streams: Vec::new(),
-            model_protos: Vec::new(), model_pool: Vec::new(), copy_mats: Vec::new(), copy_set: None, copy_failed: false, rest_quads: Vec::new(),
+            model_protos: Vec::new(), model_pool: Vec::new(), model_sets: Vec::new(), copy_mats: Vec::new(), copy_set: None, copy_failed: false, rest_quads: Vec::new(),
         });
         let t = self.templates.len() - 1;
         self.by_hash.insert(h, t);
@@ -1932,7 +2064,7 @@ impl FwGfxManager {
 
     // G3: Emitter-Tabelle zusammensetzen (Kopf, Zeilen nach Bündeln, Lage-Geschichten), hochladen, Bündel zeichnen
     fn flush_gpu(&mut self, rs: &mut Gd<RenderingServer>) -> i64 {
-        if self.pbatches.is_empty() {
+        if self.pbatches.is_empty() && self.last_models == 0 && self.last_model_draws == 0 {
             return 0;
         }
         for (b, xf) in std::mem::take(&mut self.pwarm_pending) {
@@ -1961,7 +2093,7 @@ impl FwGfxManager {
         }
         em.data[0][0] = em.data.len() as f32;
         em.data.extend_from_slice(&self.trail_data);
-        em.upload(1);
+        em.upload(EMIT_ROWS);
         let replaced = em.replaced || self.prog.as_ref().map(|p| p.replaced).unwrap_or(false);
         if replaced {
             for b in 0..self.pbatches.len() {
@@ -1981,7 +2113,20 @@ impl FwGfxManager {
             draws += b.flush(rs, first[k]);
         }
         self.last_pslots = slots;
-        draws
+        // Modelle (G5): ihre Daten liegen hinter den Lage-Geschichten
+        let scenario = self.scenario();
+        let base = self.emit.as_ref().map(|e| e.data[0][0] as usize).unwrap_or(0);
+        let data = self.emit.as_ref().and_then(|e| e.tex.as_ref()).map(|t| t.get_rid());
+        let mut md = 0;
+        for set in self.templates.iter_mut().flat_map(|t| t.model_sets.iter_mut().flatten()) {
+            md += set.flush(rs, scenario, base, data, replaced);
+        }
+        for (mut set, _) in std::mem::take(&mut self.warm_sets) {
+            md += set.flush(rs, scenario, base, data, true);
+            self.warm_old.push(set);
+        }
+        self.last_model_draws = md;
+        draws + md
     }
 
     // Oberste Instanz ein Bild weiter: Zeit, Lebensdauer, Ausblenden, Ende, Bindung, Alpha -> false = beendet
@@ -2126,15 +2271,43 @@ impl FwGfxManager {
         Some(copy)
     }
 
-    // S3d: Modelle einer Instanz wie gfx_model_160.gd apply_time: aktiv, Keypoint-Lage (BindEle), Scale, Farbe mal Alpha der
-    // GFX, Aktionszeit -> Halter (fw_apply), sonst versteckt
-    fn tick_models(&mut self, i: usize) {
-        let t = self.insts[i].tpl;
+    // Modell-Element j einer Instanz in diesem Bild wie gfx_model_160.gd apply_time: (Lage in der Welt, Farbe mal Tönung und Alpha
+    // der GFX, Zeit der Aktion ms, Elementzeit ms); None = unsichtbar
+    fn model_now(&self, i: usize, j: usize) -> Option<(Transform3D, [f32; 4], f64, f64)> {
         let inst = &self.insts[i];
-        let (time, world, alpha, tint) = (inst.time_ms, inst.world, inst.eff_alpha, inst.tint);
-        let show = inst.shown && alpha > HIDE_ALPHA as f64;
-        let fading = inst.eff_fading;
-        let global_loop = if inst.once { NO_LOOP_MS } else { self.templates[t].prog.global_loop } as f64;
+        let prog = &self.templates[inst.tpl].prog;
+        let def = prog.models.get(j)?;
+        if !inst.shown || inst.eff_alpha <= HIDE_ALPHA as f64 || (inst.eff_fading && def.has(EL_NO_FADE)) {
+            return None;
+        }
+        let global_loop = if inst.once { NO_LOOP_MS } else { prog.global_loop } as f64;
+        let (local, c, action_ms, span) = model_state(def, inst.time_ms, global_loop)?;
+        let k = inst.tint;
+        Some((inst.world * local, [c[0] * k[0], c[1] * k[1], c[2] * k[2], c[3] * inst.eff_alpha as f32], action_ms, span))
+    }
+
+    // Modelle einer Instanz: auf der Grafikkarte (G5) nur ihre Daten ins ModelSet, sonst der Halter-Knoten (S3d: fw_apply)
+    fn tick_models(&mut self, i: usize, cam: Option<Vector3>, frustum: &[Plane]) {
+        let t = self.insts[i].tpl;
+        let near = self.insts[i].world.origin;
+        let range = self.model_shadow_range;
+        for j in 0..self.templates[t].model_sets.len() {
+            if self.templates[t].model_sets[j].is_none() {
+                continue;
+            }
+            let Some((world, color, action, el)) = self.model_now(i, j) else {
+                continue;
+            };
+            if let Some(set) = self.templates[t].model_sets[j].as_mut() {
+                // wer Schatten wirft, bleibt außerhalb des Bilds nur in der Nähe
+                let cull = set.cull || cam.is_some_and(|c| c.distance_to(near) > range);
+                set.push(&world, color, action, el, cam, if cull { frustum } else { &[] });
+            }
+        }
+        if self.insts[i].models.iter().all(|m| m.is_none()) {
+            return;
+        }
+        let world = self.insts[i].world;
         let nodes = std::mem::take(&mut self.insts[i].models);
         for (j, slot) in nodes.iter().enumerate() {
             let Some(n) = slot else {
@@ -2143,16 +2316,16 @@ impl FwGfxManager {
             if !n.is_instance_valid() {
                 continue;
             }
-            let def = &self.templates[t].prog.models[j];
-            let st = if show && !(fading && def.has(EL_NO_FADE)) { model_state(def, time, global_loop) } else { None };
             let mut n = n.clone();
-            match st {
-                Some((local, c, action_ms, span)) => {
-                    let color = Color::from_rgba(c[0] * tint[0], c[1] * tint[1], c[2] * tint[2], c[3] * alpha as f32);
+            let def = &self.templates[t].prog.models[j];
+            let global_loop = if self.insts[i].once { NO_LOOP_MS } else { self.templates[t].prog.global_loop } as f64;
+            match (self.model_now(i, j), model_state(def, self.insts[i].time_ms, global_loop)) {
+                (Some((_, c, action_ms, span)), Some((local, ..))) => {
+                    let color = Color::from_rgba(c[0], c[1], c[2], c[3]);
                     n.call("fw_apply", &[world.to_variant(), local.to_variant(), color.to_variant(), action_ms.to_variant(),
                         span.to_variant()]);
                 }
-                None => {
+                _ => {
                     if n.is_visible() {
                         n.set_visible(false);
                     }
@@ -3009,6 +3182,35 @@ pub(crate) fn facing_basis(dir: Vector3) -> Basis {
         (x, z.cross(x))
     };
     Basis::from_cols(x, y, z)
+}
+
+// ModelSet aus den Angaben von fw_gfx_mesh.gd (set_model_meshes); consts = PSConst-Spuren, wenn der Shader sie braucht (eps)
+fn model_set(d: &VarDictionary, loops: i32, consts: impl Fn() -> Vec<crate::program::PsTrack>) -> Option<ModelSet> {
+    let mut layers = Vec::new();
+    for l in d.get("layers")?.try_to::<VarArray>().ok()?.iter_shared() {
+        let mut layer = gfxmodel::Layer::default();
+        for s in l.try_to::<VarArray>().ok()?.iter_shared() {
+            let s = s.try_to::<VarArray>().ok()?;
+            layer.surfaces.push(gfxmodel::Surface::new(s.get(0)?.try_to::<Gd<Mesh>>().ok()?, s.get(1)?.try_to::<Gd<Material>>().ok()?,
+                s.get(2)?.try_to::<bool>().ok()?));
+        }
+        layers.push(layer);
+    }
+    if layers.is_empty() {
+        return None;
+    }
+    let flag = |k: &str| d.get(k).and_then(|v| v.try_to::<bool>().ok()).unwrap_or(false);
+    let num = |k: &str| d.get(k).and_then(|v| v.try_to::<f64>().ok().or_else(|| v.try_to::<i64>().ok().map(|i| i as f64)));
+    let has_eps = flag("eps");
+    let floats = |k: &str| d.get(k).and_then(|v| v.try_to::<PackedFloat32Array>().ok()).map(|a| a.to_vec());
+    let bounds = floats("bounds")?;
+    if bounds.len() < 4 {
+        return None;
+    }
+    Some(ModelSet {
+        layers, times: floats("times")?, length: num("length")?, loops, bounds, sort: flag("sort"), cull: flag("cull"), eps: if has_eps { consts() } else { Vec::new() }, has_eps,
+        rank: num("rank").unwrap_or(0.0).max(0.0) as usize,
+    })
 }
 
 // Modell 160 zur GFX-Zeit active (gfx_model_160.gd apply_time / _action_ms): (Lage im Raum der GFX = Scale * GetTranMatrix,

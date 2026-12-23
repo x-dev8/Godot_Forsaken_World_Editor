@@ -2365,3 +2365,87 @@ fn kopien_bestand() {
     }
     println!("KOPIEN {:?}", extra);
 }
+
+// Bestand der Modell-Elemente 160 / 230 über Pakete (nur mit FWGX_DUMP = Ordner mit .fwgx)
+#[test]
+fn modelle_bestand() {
+    let Ok(dir) = std::env::var("FWGX_DUMP") else {
+        return;
+    };
+    let packs: Vec<pack::Pack> = std::fs::read_dir(&dir).unwrap().filter_map(|e| {
+        let p = e.unwrap().path();
+        p.extension().is_some_and(|x| x == "fwgx").then(|| pack::Pack::open(std::fs::read(&p).unwrap()).unwrap())
+    }).collect();
+    if packs.is_empty() {
+        return;
+    }
+    let mut count: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut files: std::collections::BTreeMap<String, (usize, std::collections::BTreeSet<String>)> = Default::default();
+    let mut gfx = 0;
+    for k in &packs {
+        for i in 0..k.count() {
+            let p = k.program(i).unwrap();
+            gfx += !p.models.is_empty() as usize;
+            for (j, m) in p.models.iter().enumerate() {
+                let mut hit = |s: String| *count.entry(s).or_default() += 1;
+                let art = if m.mo(MO_ECM) { "230" } else { "160" };
+                hit(format!("{art} gesamt"));
+                if m.mo(MO_ECM) {
+                    println!("MODELL ECM {} | {} | {}", k.path(i), m.path, m.act);
+                    continue;
+                }
+                hit(format!("160 {}", if m.act.is_empty() { "ohne Aktion" } else { "mit Aktion" }));
+                hit(format!("160 loops {}", m.loops.max(-1).min(2)));
+                let sh = p.shaders.iter().any(|s| s.list == BL_MODEL && s.index as usize == j);
+                for (on, name) in [(m.mo(MO_FACING), "FacingDir"), (m.bind.is_some(), "BindEle"), (sh, "Pixel-Shader"), (m.has(EL_WARP), "Warp"),
+                    (m.has(EL_NO_ZTEST), "ohne Tiefentest"), (m.has(EL_SRC_ONE), "SrcBlend ONE"), (m.keypoints.is_empty(), "ohne Keypoint")] {
+                    if on {
+                        hit(format!("160 {name}"));
+                    }
+                }
+                hit(format!("160 Art: {}{}{}{}", if m.has(EL_BLEND_ADD) { "additiv" } else { "gemischt" }, if m.mo(MO_WRITE_Z) { " WriteZ" } else { "" },
+                    if m.mo(MO_FADE) { " blendet" } else { "" }, if m.mo(MO_ALPHA_CMP) { " AlphaCmp" } else { "" }));
+                if let Some(x) = p.shaders.iter().find(|s| s.list == BL_MODEL && s.index as usize == j) {
+                    hit(format!("160 sdr {}{}", x.sdr.replace('\\', "/").to_lowercase(), if x.tex.is_empty() { "" } else { " +tex" }));
+                }
+                let opaque = !m.has(EL_BLEND_ADD) && m.mo(MO_WRITE_Z) && !m.mo(MO_FADE);
+                if (0..60).any(|q| crate::kpeval::evaluate(&m.keypoints, q as f64 * 50.0).scale < 0.0) {
+                    hit(format!("160 Scale negativ{}", if opaque { " undurchsichtig" } else { "" }));
+                }
+                let e = files.entry(m.path.replace('\\', "/").to_lowercase()).or_default();
+                e.0 += 1;
+                e.1.insert(m.act.clone());
+            }
+        }
+    }
+    println!("MODELL {} GFX mit Modellen, {} verschiedene Modelle", gfx, files.len());
+    for (k, n) in count {
+        println!("MODELL {n:6} {k}");
+    }
+    for (k, e) in files {
+        println!("MODELLDATEI\t{}\t{}\t{}", k, e.0, e.1.into_iter().collect::<Vec<_>>().join("|"));
+    }
+}
+
+// G5: Zeile der Aktion eines Modells (gfx_model_160.gd _apply_action) und c0 - c4 der Pixel-Shader (gfx_parser.gd ps_consts_at)
+#[test]
+fn modell_aktion_und_konstanten() {
+    use crate::gfxmodel::{action_row, eps_at};
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 0.001, "{a} statt {b}");
+    let times = [0.0, 0.5, 1.5, 1.9999]; // ungleiche Abstände: Zeile 1,25 = 0,75 s
+    near(action_row(750.0, 2.0, &times, -1), 1.25);
+    near(action_row(2750.0, 2.0, &times, -1), 1.25); // endlos: von vorn
+    near(action_row(2750.0, 2.0, &times, 2), 1.25);
+    near(action_row(4000.0, 2.0, &times, 2), 3.0); // nach 2 Durchläufen das letzte Bild
+    near(action_row(9000.0, 2.0, &times, 0), 3.0); // 0 zählt wie 1
+    near(action_row(1999.99, 2.0, &times, -1), 3.0);
+    near(action_row(9000.0, 1.0, &[0.0], 1), 0.0); // ruhende Aktion: eine Zeile
+    let tr = |index, loops, targets: &[(i32, f32)]| PsTrack { index, value: [1.0; 4], loops, targets: targets.iter().map(|t| (t.0, [t.1; 4])).collect() };
+    let e = eps_at(&[tr(0, -1, &[(100, 3.0), (100, 1.0)]), tr(1, 1, &[(100, 3.0)]), tr(2, 0, &[]), tr(3, -1, &[(-100, 5.0), (100, 9.0)]),
+        tr(4, 1, &[(0, 10.0)]), tr(7, 1, &[])], 250.0);
+    near(e[0][0], 2.0); // 50 ms im zweiten Durchlauf: halb zwischen 1 und 3
+    near(e[1][0], 3.0); // fertig: letztes Ziel
+    near(e[2][0], 1.0);
+    near(e[3][0], 1.0); // negatives Intervall hält den Wert davor
+    near(e[4][0], 3.5); // Intervall 0: 10 je Sekunde
+}
