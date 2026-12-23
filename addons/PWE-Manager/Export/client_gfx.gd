@@ -40,9 +40,7 @@ const RUNTIME = "FwGfxRuntime"
 const SKILL_LIST = "res://addons/PWE-Manager/Data/skill_gfx.json"
 const OUT_DIR = Native.PACK_DIR
 const EXT = Native.PACK_EXT
-const PlaneEmitter = preload("../GFX/create_id_122.gd")
-const PhysEmitter = preload("../GFX/create_id_220.gd")
-const PhysDriver = preload("../GFX/gfx_phys_220.gd")
+const Extra = preload("gfx_extra_data.gd") # Werte außerhalb der .gfx (122, 220)
 const GROUP_SKILLS = "fertigkeiten" # Native.GROUPS
 const GROUP_OTHER = "uebrige"
 const REPORT = "res://Export/logs/gfx_pakete_bericht.txt"
@@ -369,8 +367,8 @@ func _collect(importer) -> void:
 	importer.written.clear()
 
 # Daten, die nicht in der .gfx stehen, als Zeilen ins Element (S3k; die Laufzeit liest nur den Text):
-#   RefModel (122)   Stichproben auf den Flächen des Modells wie create_id_122.gd: "RefPoint: x, y, z, nx, ny, nz"
-#   PhysDesc (220)   Werte aus der .gphy neben der GFX wie create_id_220.gd: "PhysParams: ..." (Reihenfolge: phys.rs)
+#   RefModel (122)   Stichproben auf den Flächen des Modells (gfx_extra_data.gd): "RefPoint: x, y, z, nx, ny, nz"
+#   PhysDesc (220)   Werte aus der .gphy neben der GFX (gfx_extra_data.gd): "PhysParams: ..." (Reihenfolge: phys.rs)
 func with_data(text: String, file: String, importer) -> String:
 	if not text.contains("\nRefModel: ") and not text.contains("\nPhysDesc: "):
 		return text
@@ -388,14 +386,13 @@ func ref_lines(ref_model: String, importer) -> PackedStringArray:
 	if ref_model == "":
 		return out
 	if not _ref_points.has(ref_model):
-		var gen = PlaneEmitter.new()
 		var mesh: Mesh
 		if ref_model.get_extension().to_lower() == "mox": # A3DMultiPlaneEmitter::LoadMox: Pfad unter models\, genau ein Netz
 			var src: String = importer.find_game_file("models/" + ref_model.replace("\\", "/"))
 			mesh = mox_mesh(Parser._decoder().get_bytes(src)) if src != "" else null
 		else:
-			mesh = gen._load_ref_mesh(ref_model)
-		_ref_points[ref_model] = gen._sample_mesh(mesh, hash(ref_model)) if mesh != null else [[], []]
+			mesh = Extra.ref_mesh(ref_model)
+		_ref_points[ref_model] = Extra.mesh_samples(mesh, hash(ref_model)) if mesh != null else [[], []]
 	var pts = _ref_points[ref_model]
 	for i in pts[0].size():
 		var p: Vector3 = pts[0][i]
@@ -429,20 +426,13 @@ static func mox_mesh(bytes: PackedByteArray) -> ArrayMesh:
 	return m
 
 func phys_line(file: String, desc: String) -> String:
-	var gen = PhysEmitter.new()
-	var gphy: String = gen._find_file_nocase(file.get_base_dir(), file.get_file().get_basename() + ".gphy")
-	var data: Dictionary = gen.read_gphy(gphy, desc) if gphy != "" else {}
-	if data.is_empty():
+	var data = Extra.phys_values(file, desc)
+	if not data["found"]:
 		warnings.append("GFX Phys: %s nicht gefunden (%s) -> PhysX-Standardwerte" % [desc, file.get_file()])
-	var n = PhysDriver.new()
-	gen._apply_phys(n, data)
-	var b: Basis = n.Emitter_Pose.basis
-	var v = [n.Max_Particles, n.Motion_Limit, n.Collision_Distance, n.Damping, n.External_Acceleration, n.Restitution, n.Dynamic_Friction,
-		n.Disable_Gravity, n.Ground_Collision, b.x, b.y, b.z, n.Emitter_Pose.origin, n.Emitter_Shape, n.Emitter_Dimension, n.Random_Pos,
-		n.Random_Angle, n.Velocity, n.Emitter_Max_Particles, n.Rate, n.Lifetime, n.Emitter_Enabled]
-	n.free()
+	if data["sph"]:
+		warnings.append("GFX Phys: %s (%s) nutzt SPH (Partikel-Wechselwirkung) -> ohne Wechselwirkung gerechnet" % [desc, file.get_file()])
 	var out = PackedStringArray()
-	for x in v:
+	for x in data["values"]:
 		for k in (3 if x is Vector3 else 2 if x is Vector2 else 1):
 			out.append("%f" % float(x[k] if x is Vector3 or x is Vector2 else x))
 	return "PhysParams: " + ", ".join(out)

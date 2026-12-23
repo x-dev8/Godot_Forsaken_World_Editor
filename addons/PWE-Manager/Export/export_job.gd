@@ -50,7 +50,7 @@ const ECM_CACHE_DIR = "user://cache/ecm" # angelica_player.gd
 const IMPORT_ROOT = "res://ECM_Import"
 const SHADER_DIR = Importer.SHADER_DIR
 const GFX_DIR = IMPORT_ROOT + "/gfx/"
-const GFX_ROOT_SCRIPT = "res://addons/PWE-Manager/GFX/gfx_data_node.gd" # Wurzel einer Knoten-GFX
+const GFX_ROOT_SCRIPT = "res://addons/PWE-Manager/GFX/gfx_data_node.gd" # Wurzel einer Knoten-GFX (Skript bis K5; alte Szenen in ECM_Import/gfx nennen es noch)
 const RESOURCE_EXT = ["tscn", "scn", "res", "tres"]
 
 

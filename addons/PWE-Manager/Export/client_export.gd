@@ -68,7 +68,8 @@ const INCLUDE = "*.json, *.bin, *.data, *.prmap, *.pdhmap, *.hmap, *.bht, *.cfg,
 # Code, von dem das Ergebnis einer Map-Umwandlung abhängt (Leisten / Docks nicht)
 const STAMP_DIRS = ["ECM", "GFX", "MAP", "Data"]
 const STAMP_FILES = ["Server/spawn_builder.gd", "Server/npcgen.gd", "Server/brushes.gd", "Export/export_job.gd", "Export/client_assets.gd",
-	"Export/client_tables.gd", "Export/client_ui.gd", "Export/client_sounds.gd", "Export/client_gfx.gd"]
+	"Export/client_tables.gd", "Export/client_ui.gd", "Export/client_sounds.gd", "Export/client_gfx.gd",
+	"Export/gfx_extra_data.gd"]
 const WEIGHT_SOUNDS = 1.0
 const GfxPacks = preload("client_gfx.gd")
 const Patcher = preload("client_patcher.gd")
@@ -80,7 +81,7 @@ const Assets = preload("client_assets.gd")
 const PART_EQUIP = 400 # Einträge der Ausrüstungs-Liste je Prozess
 const WEIGHT_FIGURES = 2.0
 const WEIGHT_PART = 1.0
-const STAMP_SKIP = ["_panel.gd", "_dock.gd", "gfx_buttons.gd"]
+const STAMP_SKIP = ["_panel.gd", "_dock.gd"]
 const WEIGHT_MAP = 1.0
 const WEIGHT_CLEANUP = 0.5
 const WEIGHT_EXPORT = 1.0
