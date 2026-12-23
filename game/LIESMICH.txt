@@ -135,7 +135,8 @@ Aufbau
                           fw_gfx.gd open_group), Paket nach Bedarf gelesen (open_file: nur Kopf und Verzeichnis im
                           Speicher, jede GFX wie aus dem ganzen Paket); Effekt-Manager FwGfxManager (Vorrat, Griffe, einmal, Bindung an Knoten /
                           Knochen, Ausblenden, Lebensdauer, Durchlauf-Länge, unsichtbarer Knoten); Platzhalter nativer
-                          GFX in Baum und Szene (fw_gfx.gd nativize_tree / nativize_scene, fw_gfx_slot.gd); G8a: Warp,
+                          GFX in Baum und Szene (fw_gfx.gd nativize_tree / nativize_scene, fw_gfx_slot.gd); Blitze an
+                          Knochen: am Drachen als GPU-Figur beide Enden auf ihren Haken; G8a: Warp,
                           Kamerawackeln ohne Dauer, Licht 130 wie das Knoten-Licht (200 Zeiten) und im Manager; G7: ungebundene
                           Partikel an einer bewegten GFX bleiben zurück (Lage-Geschichte des Managers); G3: GPU-Partikel
                           (Bündel, Plätze, Programm-Textur, Schalter gpu_particles); Container 200: Sichtbarkeit, Lage,
@@ -535,7 +536,8 @@ In der Welt
   GFX und Klang des Originals; Sammelpunkte einer laufenden Quest glitzern; Sammeln spielt die Sammel-Aktion (z.B.
   Bergbau, Pflücken: Anfang, Schleife, Ende; Gegenstände am Boden wie Lagerfeuer, Kürbis oder Heuhaufen nur die Schleife,
   wie im Original). Gerade Blitze rechnen ihren Ausschlag in Metern der Welt wie das Original (die langen orangen Zacken am
-  Drachen "Sturmschatten" waren der Ausschlag mal GFX-Größe 3 bzw. 10). Bildfolgen mit vertauschtem U / V (UVExchg) zeigen
+  Drachen "Sturmschatten" waren der Ausschlag mal GFX-Größe 3 bzw. 10). Blitze zwischen zwei Knochen eines Modells
+  (Drachen, Totems) folgen mit beiden Enden der laufenden Aktion, auch wenn die Grafikkarte die Figur bewegt. Bildfolgen mit vertauschtem U / V (UVExchg) zeigen
   ein Bild der Folge statt Stücke aller Bilder nebeneinander (der "Dreizack" aus vier Blitzen am Schwert beim
   Blitzschläger ist jetzt ein Blitz längs der Klinge). GFX aus älteren Map-Importen (NPC-Modelle und Karten-Effekte
   in ECM_Import) baut der Client beim Laden bzw. beim Erscheinen einmal mit dem aktuellen Stand neu - Verbesserungen an

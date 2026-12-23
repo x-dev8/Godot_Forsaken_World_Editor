@@ -142,6 +142,9 @@ an editor plugin that reads the original game data, plus a playable client/serve
   and trails. Lightning was the most expensive kind of effect left on the processor: the jagged path was computed anew in
   every frame although it only changes about ten times per second. The most expensive effect now takes 0.04 instead of
   1.1 ms per frame.
+- Lightning between two bones of a model (18 models, e.g. the dragons, totems and the god of war) now runs natively as
+  well. Since figures are animated by the graphics card, one end of each bolt had stayed at the resting pose of the model,
+  so the black dragon in Eclipse Hollow threw long bolts into the landscape. Both ends follow the bones again.
 - Needs a new **EXPORT** (the effect packs have a new version).
 
 **Settings**
