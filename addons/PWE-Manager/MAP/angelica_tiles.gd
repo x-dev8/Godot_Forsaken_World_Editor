@@ -32,6 +32,7 @@ const RANGE_EXTRA_META = &"range_extra" # zusammengelegte Gebäude (angelica_ter
 const Occluders = preload("angelica_occluders.gd") # Verdecker der Kachel (P6 E): angelegt erst hier auf dem Hauptthread
 const ModelLight = preload("../ECM/angelica_model_light.gd")
 const TILE_PARTS = ["Kollision", "KollisionGebaeude", "Terrain", "Buildings", "Objects"] # Reihenfolge beim Einhängen
+const COLLISION_PART = 1000 # Dreiecke: größere Kollisions-Formen kommen in solchen Scheiben (Jolt baut je Form einen Suchbaum, ~1 ms je 1.000)
 const FLAT_PARTS = ["Kollision", "KollisionGebaeude", "Terrain"] # Teile, deren Kinder einzeln eingehängt werden (sonst Enkel)
 
 ## Verzeichnis der Kacheln: "x_z" -> [Szene, Rect2 (x, z) in der Map]
@@ -65,8 +66,13 @@ const FLAT_PARTS = ["Kollision", "KollisionGebaeude", "Terrain"] # Teile, deren 
 			_apply_buildings(t)
 @export var Building_Margin: float = 16.0
 ## Nachgeladene Kacheln Stück für Stück einhängen: so viele µs je Bild (Kollision, Gelände, Gebäude, Objekte einzeln; das
-## Einhängen einer ganzen Kachel kostete 70 - 340 ms in einem Bild); 0 = auf einmal (Ladebildschirm)
+## Einhängen einer ganzen Kachel kostete 70 - 340 ms in einem Bild); 0 = auf einmal (Ladebildschirm). Das ist die Obergrenze:
+## es ist höchstens die halbe übliche Bildzeit (_budget) - bei 500 FPS wäre sonst jedes dieser Bilder ein Ruckler (H5)
 @export var Stage_Budget_Us: int = 4000
+
+const STAGE_MIN_US = 700
+var _opening = {} # Kachel, die gerade in Schritten geöffnet wird (_open): {key, scene, job, tile, step, us}
+var _frame_us = 16000.0 # übliche Bildzeit (gleitend, einzelne lange Bilder gedämpft)
 
 var focus: Node3D = null # Spiel: die eigene Figur (sonst focus_point, sonst die Kamera)
 var focus_point = null # Vector3 solange es keine Figur gibt (Ladebildschirm: der Startpunkt)
@@ -99,6 +105,12 @@ func _exit_tree() -> void:
 	for k in _jobs:
 		_jobs[k].cancel()
 	_jobs.clear()
+	if not _opening.is_empty():
+		if is_instance_valid(_opening["tile"]):
+			_opening["tile"].free()
+		if _opening["job"] != null:
+			_opening["job"].cancel()
+		_opening = {}
 	for s in _staging:
 		_free_units(s[2])
 	_staging.clear()
@@ -113,9 +125,10 @@ func _exit_tree() -> void:
 func _process(delta: float) -> void:
 	if Engine.is_editor_hint():
 		return
-	_free_some()
-	_stage()
-	_attach_one()
+	_frame_us = lerpf(_frame_us, minf(delta * 1000000.0, 2.0 * _frame_us), 0.05)
+	var one = Stage_Budget_Us > 0 and _budget() < Stage_Budget_Us # schneller Rechner: je Bild nur eines davon
+	if not (_free_some() and one) and not (_stage() and one):
+		_attach_one()
 	_next -= delta
 	if _next <= 0.0:
 		_next = UPDATE_INTERVAL
@@ -137,12 +150,12 @@ func update_at(pos: Vector3) -> void:
 			loaded.erase(key)
 			for i in range(_staging.size() - 1, -1, -1):
 				if _staging[i][0] == key:
-					_free_later(null, _staging[i][2].map(func(u): return u[1]))
+					_free_later(null, _staging[i][2].map(func(u): return u[1]).filter(func(n): return n is Node))
 					_staging.remove_at(i)
 			_unload(t)
 			_event("frei " + key)
 			tile_freed.emit(key)
-	var add = want.filter(func(k): return not loaded.has(k) and not _jobs.has(k) and not k in _sync)
+	var add = want.filter(func(k): return not loaded.has(k) and not _jobs.has(k) and not k in _sync and _opening.get("key", "") != k)
 	add.sort_custom(func(a, b): return _distance(a, pos) < _distance(b, pos))
 	if add.is_empty():
 		return
@@ -210,6 +223,9 @@ static func threads_ok() -> bool:
 
 # Eine fertig geladene Kachel je Bild einhängen (die nächste zuerst); ohne Fenster eine je Bild auf dem Hauptthread laden
 func _attach_one() -> void:
+	if not _opening.is_empty():
+		_open()
+		return
 	if not _sync.is_empty():
 		var key = _sync.pop_front()
 		if not loaded.has(key):
@@ -233,6 +249,9 @@ func _attach_one() -> void:
 		job.cancel() # fertig, aber die Figur ist schon weiter (sonst eingehängt und im selben Bild wieder frei)
 		return
 	if job.scene != null and not loaded.has(best):
+		if Stage_Budget_Us > 0 and _budget() < Stage_Budget_Us:
+			_opening = {"key": best, "scene": job.scene, "job": job, "tile": null, "step": 0, "us": [0, 0]}
+			return
 		_attach(best, job.scene, Stage_Budget_Us > 0)
 	job.cancel() # die Szene gibt der Lader frei, sobald kein Thread lädt
 
@@ -248,6 +267,8 @@ static func _take_units(tile: Node) -> Array:
 			continue
 		for c in p.get_children():
 			if part in FLAT_PARTS:
+				if c is CollisionShape3D and c.shape is ConcavePolygonShape3D and _slice_shape(p, c, units):
+					continue
 				units.append([p, c, c.owner])
 				p.remove_child(c)
 			else:
@@ -255,6 +276,71 @@ static func _take_units(tile: Node) -> Array:
 					units.append([c, u, u.owner])
 					c.remove_child(u)
 	return units
+
+# Ein Teil einer großen Kollisions-Form; die Form entsteht erst beim Einhängen
+class ShapeSlice extends RefCounted:
+	var faces: PackedVector3Array
+	var from = 0
+	var backface = false
+	var name = ""
+	var xf = Transform3D()
+
+	func make() -> CollisionShape3D:
+		var shape = ConcavePolygonShape3D.new()
+		shape.backface_collision = backface
+		shape.set_faces(faces.slice(from, from + COLLISION_PART * 3))
+		var cs = CollisionShape3D.new()
+		cs.name = name
+		cs.shape = shape
+		cs.transform = xf
+		return cs
+
+# Form c des Körpers p in Scheiben zerlegen (benachbarte Dreiecke stehen hintereinander: Gebäude für Gebäude). Ein 64-m-Block
+# der Stadt hat bis 19.000 Dreiecke und kostete am Stück bis 15 ms -> false: klein genug, bleibt ganz
+static func _slice_shape(p: Node, c: CollisionShape3D, units: Array) -> bool:
+	var faces: PackedVector3Array = c.shape.get_faces()
+	if faces.size() <= COLLISION_PART * 3:
+		return false
+	for i in range(0, faces.size(), COLLISION_PART * 3):
+		var s = ShapeSlice.new()
+		s.faces = faces
+		s.from = i
+		s.backface = c.shape.backface_collision
+		s.name = "%s_%d" % [c.name, i / (COLLISION_PART * 3)]
+		s.xf = c.transform
+		units.append([p, s, c.owner])
+	p.remove_child(c)
+	c.free()
+	return true
+
+# Eine Kachel in Schritten öffnen, je Bild einer (schneller Rechner): Shader teilen, instanzieren, native GFX tauschen, Teile
+# abnehmen und einhängen - zusammen 4 - 40 ms, sonst ein einziges langes Bild
+func _open() -> void:
+	var o = _opening
+	var t0 = Time.get_ticks_usec()
+	match int(o["step"]):
+		0:
+			if share_hook.is_valid():
+				share_hook.call(o["scene"])
+			o["us"][0] = Time.get_ticks_usec() - t0
+		1:
+			o["tile"] = o["scene"].instantiate()
+			o["us"][1] = Time.get_ticks_usec() - t0
+		2:
+			Guard.flush() # wie _attach
+			if tile_hook.is_valid():
+				tile_hook.call(o["tile"])
+			o["us"][1] += Time.get_ticks_usec() - t0
+		3:
+			var units = _take_units(o["tile"])
+			_opening = {}
+			var t2 = Time.get_ticks_usec()
+			var t1 = t2 - int(o["us"][1]) - (t2 - t0)
+			_insert(o["key"], o["tile"], units, true, t1 - int(o["us"][0]), t1, t2)
+			if o["job"] != null:
+				o["job"].cancel() # die Szene gibt der Lader frei, sobald kein Thread lädt
+			return
+	o["step"] += 1
 
 func _attach(key: String, scene: PackedScene, staged: bool) -> void:
 	var t0 = Time.get_ticks_usec()
@@ -284,9 +370,16 @@ func _insert(key: String, tile: Node3D, units: Array, _staged: bool, t0: int, t1
 	else:
 		_staging.append([key, tile, units])
 
-# Teile der Kacheln in Arbeit einhängen, bis Stage_Budget_Us verbraucht ist (mindestens eines je Bild)
-func _stage() -> void:
+# µs je Bild zum Einhängen / Freigeben (0 = ohne Grenze)
+func _budget() -> int:
+	return clampi(int(_frame_us * 0.5), mini(STAGE_MIN_US, Stage_Budget_Us), Stage_Budget_Us) if Stage_Budget_Us > 0 else 0
+
+# Teile der Kacheln in Arbeit einhängen, bis _budget verbraucht ist (mindestens eines je Bild) -> gab es etwas zu tun?
+func _stage() -> bool:
+	if _staging.is_empty():
+		return false
 	var t0 = Time.get_ticks_usec()
+	var budget = _budget()
 	while not _staging.is_empty():
 		var s = _staging[0]
 		var units: Array = s[2]
@@ -294,15 +387,17 @@ func _stage() -> void:
 			var u = units.pop_front()
 			if is_instance_valid(u[0]) and is_instance_valid(u[1]):
 				var tu = Time.get_ticks_usec()
-				u[0].add_child(u[1])
-				if u[2] != null and is_instance_valid(u[2]) and u[1].owner != u[2]:
-					u[1].owner = u[2]
-				_note_slow((Time.get_ticks_usec() - tu) / 1000.0, "%s/%s" % [u[0].name, u[1].name])
+				var n: Node = u[1].make() if u[1] is ShapeSlice else u[1]
+				u[0].add_child(n)
+				if u[2] != null and is_instance_valid(u[2]) and n.owner != u[2]:
+					n.owner = u[2]
+				_note_slow((Time.get_ticks_usec() - tu) / 1000.0, "%s/%s" % [u[0].name, n.name])
 				_event("teil")
-			if Stage_Budget_Us > 0 and Time.get_ticks_usec() - t0 > Stage_Budget_Us:
-				return
+			if budget > 0 and Time.get_ticks_usec() - t0 > budget:
+				return true
 		_staging.pop_front()
 		_complete(s[1])
+	return true
 
 # Kachel aus dem Bild nehmen und stückweise löschen (_free_some); ohne Budget sofort
 func _unload(t: Node) -> void:
@@ -327,21 +422,23 @@ func _free_later(tile, nodes: Array) -> void:
 		_free_since = Time.get_ticks_msec()
 	_freeing.append([tile, nodes])
 
-# Ausgehängte Kacheln löschen, bis Stage_Budget_Us verbraucht ist - nur, solange kein Thread lädt (angelica_tile_loader.gd
+# Ausgehängte Kacheln löschen, bis _budget verbraucht ist (-> wurde gelöscht?) - nur, solange kein Thread lädt (angelica_tile_loader.gd
 # begin_free). Das Laden hat Vorrang; nach FREE_PATIENCE_MS fangen die Threads keinen neuen Auftrag an, bis alles frei ist
-func _free_some() -> void:
+func _free_some() -> bool:
 	if _freeing.is_empty():
-		return
+		return false
 	var loader = Loader.of(get_tree()) if threads_ok() else null
 	if loader != null and not loader.begin_free(Time.get_ticks_msec() - _free_since > FREE_PATIENCE_MS):
-		return
+		return false
 	Guard.flush()
 	_free_batch()
 	if loader != null:
 		loader.end_free()
+	return true
 
 func _free_batch() -> void:
 	var t0 = Time.get_ticks_usec()
+	var budget = _budget()
 	while not _freeing.is_empty():
 		var f = _freeing[0]
 		var nodes: Array = f[1]
@@ -349,7 +446,7 @@ func _free_batch() -> void:
 			var n = nodes.pop_back()
 			if is_instance_valid(n):
 				n.free()
-			if Stage_Budget_Us > 0 and Time.get_ticks_usec() - t0 > Stage_Budget_Us:
+			if budget > 0 and Time.get_ticks_usec() - t0 > budget:
 				return
 		if is_instance_valid(f[0]):
 			f[0].free()
@@ -375,7 +472,7 @@ func _complete(tile: Node3D) -> void:
 
 static func _free_units(units: Array) -> void:
 	for u in units:
-		if is_instance_valid(u[1]):
+		if u[1] is Node and is_instance_valid(u[1]):
 			u[1].free()
 	units.clear()
 
